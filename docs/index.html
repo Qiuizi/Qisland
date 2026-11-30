@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Qisland · Windows 上的灵动岛 · 该知道的，抬眼就知道。</title>
-<meta name="description" content="Qisland 是面向 Windows 开发者与学生的轻量原生灵动岛：常驻屏幕顶部，平时只显示时间，有事才展开。Codex 命令审批、AI 额度、邮箱验证码、设备电量、封面取色的歌词卡、作业截止，数据都在本机。开源免费。">
+<meta name="description" content="Qisland 是面向 Windows 开发者与学生的轻量原生灵动岛：常驻屏幕顶部，平时只显示时间，有事才展开。Codex 命令审批、AI 额度、邮箱验证码、WorkBuddy 静默签到、设备电量、封面取色的歌词卡、作业截止，数据都在本机。开源免费。">
 <meta property="og:title" content="Qisland · 面向开发者与学生的 Windows 灵动岛">
 <meta property="og:description" content="该知道的，抬眼就知道。">
 <meta name="theme-color" content="#C9F23D">
@@ -20,7 +20,7 @@
   "name": "Qisland",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "5.0.0",
+  "softwareVersion": "5.1.0",
   "license": "https://opensource.org/licenses/MIT",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
   "downloadUrl": "https://github.com/Qiuizi/Qisland/releases/latest",
@@ -106,6 +106,7 @@
   <a class="rail-dot" href="#music" data-sec="music" aria-label="音乐歌词"><span class="rail-tip">音乐</span></a>
   <a class="rail-dot" href="#agent" data-sec="agent" aria-label="AI 审批"><span class="rail-tip">审批</span></a>
   <a class="rail-dot" href="#diy" data-sec="diy" aria-label="5.0：DIY 与插件"><span class="rail-tip">DIY</span></a>
+  <a class="rail-dot" href="#workbuddy" data-sec="workbuddy" aria-label="5.1：WorkBuddy 每日签到"><span class="rail-tip">签到</span></a>
   <a class="rail-dot" href="#homework" data-sec="homework" aria-label="课业雷达"><span class="rail-tip">课业</span></a>
   <a class="rail-dot" href="#schedule" data-sec="schedule" aria-label="日程与会议"><span class="rail-tip">日程</span></a>
   <a class="rail-dot" href="#api" data-sec="api" aria-label="本机推送接口"><span class="rail-tip">接口</span></a>
@@ -129,7 +130,7 @@
     <div class="hero-foot">
       <div class="lead-col">
         <p class="lead">面向 Windows 开发者与学生的轻量原生灵动岛。平时只是时钟；AI 命令审批、额度、验证码、歌词、作业截止，抬眼就看到。</p>
-        <p class="kicker"><span class="tag tag-ink">5.0.0</span><span class="tag">Windows 10 / 11</span><span class="tag">原生 .NET 8 · 可选自带运行时</span><span class="tag">开源 · MIT</span></p>
+        <p class="kicker"><span class="tag tag-ink">5.1.0</span><span class="tag">Windows 10 / 11</span><span class="tag">原生 .NET 8 · 可选自带运行时</span><span class="tag">开源 · MIT</span></p>
       </div>
       <div class="cta">
         <a class="btn btn-ink btn-lg" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
@@ -157,8 +158,8 @@
 <!-- 跑马灯 -->
 <div class="marquee" aria-hidden="true">
   <div class="mq-track">
-    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
-    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
+    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>WorkBuddy 签到</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
+    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>WorkBuddy 签到</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
   </div>
 </div>
 
@@ -348,6 +349,37 @@
         <p>除了两个 zip，还有一个不要管理员权限的安装包：默认装到用户目录，可选桌面快捷方式和开机自启，卸载时默认保留你的设置。</p>
       </article>
       <p class="fine">官方插件索引仓库还没上线，市场目前只显示内置目录；Setup.exe 的安装、升级、卸载还没逐项手动点验，遇到问题欢迎提 Issue。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 4.6 5.1：WorkBuddy 每日静默签到 -->
+<section class="band band-paper feat" id="workbuddy" data-island="small" aria-labelledby="wb-title">
+  <div class="wrap two">
+    <div>
+      <p class="eyebrow">5.1 新增</p>
+      <h2 id="wb-title" class="big">WorkBuddy，<br><span class="hl hl-pink">关着也能签</span>。</h2>
+      <p class="body">首次在腾讯页面绑定账号，此后只要 Qisland 运行且电脑联网，就能每天后台签到，<strong>WorkBuddy 可以一直关着</strong>（默认北京时间 09:00）。新安装与旧版升级默认关闭，不会未经同意替你绑定或领取。</p>
+      <div class="pill-slots">
+        <article class="feat-card feat-lime">
+          <span class="feat-mark">静默后台</span>
+          <h3>设置入口与绑定</h3>
+          <p>打开「设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台」开启开关并绑定；仅支持国内个人账号，失败不回退桌面弹窗。</p>
+        </article>
+      </div>
+    </div>
+    <div class="pill-slots">
+      <article class="feat-card feat-ink">
+        <span class="feat-mark">DPAPI 加密</span>
+        <h3>防重复，不写日志</h3>
+        <p>绑定凭据用 Windows 当前用户 DPAPI 加密存于本机，随时可点「断开」；独占文件锁与待核实记录避免同一天重复提交。</p>
+      </article>
+      <article class="feat-card feat-cobalt">
+        <span class="feat-mark">桌面窗口</span>
+        <h3>也保留桌面模式</h3>
+        <p>同页可切回「桌面窗口」做只读检查或自动点击；随包附带社区脚本与 MIT 许可，仅在明确读到当日标记时确认。</p>
+      </article>
+      <p class="fine">实测边界：已验证真实授权、服务端返回当日已领 100 积分、重复提交 0 次（当日实际领取由桌面模式完成）；首次跨日定时静默领取尚待实测。</p>
     </div>
   </div>
 </section>
@@ -589,6 +621,7 @@
       <li><b>只读</b><span>课程平台只读截止时间，不签到、不刷课、不答题。</span></li>
       <li><b>不读聊天内容</b><span>只知道「有新消息」，不看消息正文。</span></li>
       <li><b>令牌和邮箱只读</b><span>AI 额度只读本机令牌查用量、不改不刷新；邮箱只读、不标已读，两项都默认关。</span></li>
+      <li><b>WorkBuddy 静默凭据</b><span>默认关闭；仅在你绑定后以当前用户 DPAPI 加密存储，不写日志、随时可断开。</span></li>
     </ul>
   </div>
 </section>
@@ -632,7 +665,7 @@
       <a class="btn btn-ink btn-xl" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
       <a class="btn btn-line btn-lg" href="https://github.com/Qiuizi/Qisland/releases">全部版本</a>
     </div>
-    <p class="fine">5.0.0 · Windows 10 / 11（x64） · MIT 许可，开源免费</p>
+    <p class="fine">5.1.0 · Windows 10 / 11（x64） · MIT 许可，开源免费</p>
   </div>
 </section>
 </main>
@@ -641,7 +674,7 @@
   <img src="assets/logo-light.svg" alt="Qisland" width="135" height="30">
   <p>该知道的，抬眼就知道。</p>
   <p class="credit">基于 <a href="https://github.com/JudeKwong/WinIslands">WinIslands</a> 起步 · 动效与组件思路致谢 <a href="https://github.com/Renly1994/xiaotang-daozai">岛仔</a></p>
-  <p class="credit">5.0.0 · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="https://github.com/Qiuizi/Qisland/blob/main/README_EN.md">English</a></p>
+  <p class="credit">5.1.0 · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="https://github.com/Qiuizi/Qisland/blob/main/README_EN.md">English</a></p>
 </footer>
 
 <script src="app.js" defer></script>

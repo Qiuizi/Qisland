@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.0.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.1.0-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -35,6 +35,13 @@ Qisland turns a small capsule at the top of your screen into a status bar for th
 - **Hide per app.** The island steps aside while listed apps are in the foreground, optionally only when they actually cover it. Fullscreen games and videos already hide it automatically.
 - **Hide from screenshots and recordings** (off by default). The island stays visible to you but doesn't appear in screenshots, recordings or screen sharing.
 - **Local push API.** One `curl` to `http://127.0.0.1:9840` puts build progress or script results on the island. Listens on localhost only.
+
+## New in 5.1: WorkBuddy silent daily check-in
+
+- **Works with WorkBuddy closed**: bind your Tencent account once on the login page; afterward, whenever Qisland is running and online, it checks in daily in the background with **WorkBuddy completely closed** (no daily reopen or re-login needed; on expiry it prompts you to reconnect instead of falling back to desktop OCR).
+- **Settings path & default-off**: open **Settings → Integrations (`接入其他软件`) → WorkBuddy 每日签到 → 静默后台**, enable the toggles as needed, and bind your account; default schedule is **09:00 Beijing Time** (configurable). Off by default on both fresh installs and upgrades from 5.0 — Qisland never binds or claims on your behalf without opt-in.
+- **Encryption & desktop fallback**: supports China personal accounts (`codebuddy.cn`, blocks global `workbuddy.ai`), encrypts tokens locally with current-user Windows DPAPI (`%APPDATA%\Qisland\workbuddy-auth.bin`, never logged, disconnect anytime), and prevents duplicate claims via an exclusive file lock and pending-verification state. The "Desktop window" mode remains on the same page with bundled MIT scripts in `integrations/workbuddy-checkin/`; see [docs/workbuddy-daily-checkin.md](docs/workbuddy-daily-checkin.md) (Chinese).
+- **Verified boundary**: live OAuth binding and remote status check returning 100 points already claimed today with 0 duplicate submissions are verified on a real account (today's actual claim was done via desktop mode); first cross-day scheduled silent claim is still pending live verification.
 
 ## New in 5.0: DIY, plugins and an installer
 
@@ -81,6 +88,7 @@ All screenshots are rendered by the app's own `--snapshot` mode with demo data �
 - Email codes (off by default) open the inbox read-only and never write mail content to disk.
 - The local API listens on `127.0.0.1` only.
 - Qisland never touches Claude Code's `~/.claude/settings.json`; you run the Claude hook script yourself.
+- WorkBuddy check-in (off by default): only saves China personal account tokens (encrypted with current-user Windows DPAPI) after you manually click Bind; never logs tokens, never falls back to desktop popups, and can be disconnected anytime.
 
 ## Install
 
@@ -97,6 +105,7 @@ For the zips, unzip into a folder you can write to and run `Qisland.exe`. When a
 - Codex approval: tray → Codex → "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).
 - Claude Code: run `scripts\install-claude-hooks.ps1` yourself (`scripts/qisland-push` inside WSL2). You'll get a "waiting for you" notice on the island, but approvals stay in the terminal.
+- Doubao, Trae and WorkBuddy notifications work out of the box; for WorkBuddy silent daily check-in, opt in under Settings → Integrations (`接入其他软件`) → WorkBuddy 每日签到 → 静默后台.
 - Uninstall: turn off start-on-login in the tray (a scheduled task named Qisland), then delete the app folder and `%APPDATA%\Qisland\`. From 5.0, if you installed with Setup.exe, uninstall it from Windows Settings → Apps; it asks whether to remove your settings and data too.
 
 ## Island API
@@ -113,6 +122,7 @@ See [docs/push-api.md](docs/push-api.md) for all fields and endpoints.
 
 - Resident memory is dominated by WPF rendering itself and is still being worked on; it varies a lot between machines.
 - AI usage for Claude Code / Cursor / Gemini CLI / Kimi Code and email codes have not been verified with real accounts yet — feedback welcome.
+- WorkBuddy silent check-in has been live-tested for OAuth binding and remote status verification (100 points already claimed today, 0 duplicate claims); first cross-day scheduled silent claim with no client process still awaits live verification.
 - Battery levels depend on what Windows exposes over Bluetooth; some devices report nothing.
 - Only tested on a handful of machines. Please open an [issue](https://github.com/Qiuizi/Qisland/issues) if something breaks.
 

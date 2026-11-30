@@ -115,6 +115,7 @@
     music: '#features',
     agent: '#agent',
     diy: '#features',
+    workbuddy: '#features',
     homework: '#features',
     schedule: '#features',
     api: '#api',

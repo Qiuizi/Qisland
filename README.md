@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.0.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.1.0-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -33,6 +33,13 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 - **按程序隐藏**：名单里的程序在前台时岛自动让开，可选「只在挡住岛时才藏」；全屏游戏和视频本来就会自动让开。
 - **截图录屏时隐藏**（默认关）：截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示。
 - **本地推送 API**：`http://127.0.0.1:9840` 一行 curl 把构建进度、脚本结果推上岛，只监听本机。
+
+## 5.1 新增：WorkBuddy 每日静默签到
+
+- **关着客户端也能签**：首次在腾讯页面绑定账号，此后只要 Qisland 运行且电脑联网，就能每天后台签到，**WorkBuddy 可以一直关着**（也无需每天重新登录；授权失效时会通知并提示重新连接，失败不回退桌面 OCR）。
+- **设置入口与默认开关**：在「**设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台**」开启「每日状态检查」「自动领取积分」并点击「绑定腾讯账号」；默认时间为 **北京时间 `09:00`**（同页可改）。新安装及从 5.0 升级均默认关闭，不会未经同意替你绑定或领取。
+- **安全与桌面兼容**：绑定凭据仅支持国内个人账号（`codebuddy.cn`，拒绝国际版），使用 Windows 当前用户 DPAPI 加密存在 `%APPDATA%\Qisland\workbuddy-auth.bin`，不落盘明文、不写日志，随时可点「断开」；跨进程独占锁与待核实机制避免同一天重复提交。同页保留「桌面窗口」模式，随包附带社区脚本与 MIT 许可（`integrations/workbuddy-checkin/`），详情与隐私设计见 [docs/workbuddy-daily-checkin.md](docs/workbuddy-daily-checkin.md)。
+- **实测边界**：已验证真实授权、服务端返回当日已领 100 积分、重复提交 0 次（当天实际领取由桌面模式完成）；首次跨日定时静默领取尚待实测。
 
 ## 5.0 新增：DIY、插件和安装包
 
@@ -95,6 +102,7 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 - AI 额度（默认关）只读各工具登录时存在本机的令牌去查用量，不改、不刷新这些令牌，令牌和接口原文不写日志。
 - 邮箱验证码（默认关）只读收件箱、不标已读，邮件内容不落盘；授权码存在 Windows 凭据管理器。
 - 不碰 Claude Code 的 `~/.claude/settings.json`；Claude 的 hook 脚本需要你自己运行，Qisland 不会代劳。
+- WorkBuddy 每日签到（默认关）：仅在你手动点击「绑定腾讯账号」完成授权后以 Windows 当前用户 DPAPI 加密保存凭据，凭据和令牌不写日志、随时可断开；失败不回退桌面弹窗，同一活动日至多提交 1 次。
 
 ## 安装
 
@@ -111,7 +119,7 @@ zip 解压到一个你有写权限的文件夹（比如 `文档` 下），运行
 - Codex 审批：托盘 → Codex → 「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。
 - Claude Code：自己运行 `scripts\install-claude-hooks.ps1`（WSL2 里用 `scripts/qisland-push`）。装了之后，等你确认时岛上会弹出提示，但不能在岛上审批。
-- 豆包、Trae、WorkBuddy 不用装：它们的系统通知会被岛接住。
+- 豆包、Trae、WorkBuddy 的系统通知不用装即接住；如需启用 **WorkBuddy 每日静默签到**，在「设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台」开启开关并绑定腾讯账号即可。
 - 卸载：先在托盘关掉开机自启（一个名为 Qisland 的计划任务），再删掉程序文件夹和 `%APPDATA%\Qisland\`。5.0 起用 Setup.exe 安装的，在「设置 → 应用」里卸载即可，会问你要不要一起删掉设置和数据。
 
 ## 用法
@@ -158,6 +166,7 @@ curl -X DELETE http://127.0.0.1:9840/v1/island/push/build
 - 划词时，同一进程在几毫秒内连续复制两次，可能被误判为选区。
 - 液态玻璃的边缘磨砂是几圈叠出来的近似渐变，做不出真正的折射；Win10 上玻璃退回定时截屏模糊，背后画面变化快时会稍有滞后。
 - AI 额度（Claude Code / Cursor / Gemini CLI / Kimi Code）和邮箱验证码还没用真实账号验证过，遇到读不到或读错欢迎反馈。
+- WorkBuddy 静默签到已完成真实腾讯授权绑定与远端状态核对（返回当日已领 100 积分、重复提交 0 次），首次跨日无客户端进程时的定时静默领取尚待实测。
 - 只在少数几台机器上测过，遇到问题欢迎提 [Issue](https://github.com/Qiuizi/Qisland/issues)。
 
 ## 构建
