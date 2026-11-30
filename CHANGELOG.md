@@ -2,6 +2,17 @@
 
 每个版本的完整说明见 `docs/release-notes-*.md` 和 [Releases](https://github.com/Qiuizi/Qisland/releases)。
 
+## v5.1.0（2026-11-30）
+
+首次在腾讯页面绑定账号，此后只要 Qisland 运行且电脑联网，就能每天后台签到，**WorkBuddy 可以关着**（也无需每天重新登录；授权失效时会提醒重新连接，失败不回退桌面 OCR）。新功能默认全部关闭，新安装及从 5.0 升级均不会未经同意替用户绑定账号或领取积分，旧版配置、`widgets.txt`、`capsule-layout.txt` 和插件数据照常保留并兼容。
+
+- **WorkBuddy 静默后台签到**：入口为「**设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台**」，开启「每日状态检查」和「自动领取积分」后，首次点击「绑定腾讯账号」并在默认浏览器打开的腾讯页面完成国内个人账号（`codebuddy.cn`）授权（拒绝国际版 `workbuddy.ai`）。每日计划时间默认为 **北京时间 09:00**（同页可改 24 小时制时间）；若 09:00 时离线或未开机，当天联网 / 唤醒 / 解锁后会在同一活动日补查并最多提交 1 次。
+- **凭据加密与防重入**：授权凭据使用 Windows 当前用户 DPAPI 加密保存于 `%APPDATA%\Qisland\workbuddy-auth.bin`，凭据和令牌不写入日志，点击「断开」时记录撤销标记防止被占用文件恢复；跨进程独占文件锁、点击/请求前先写待核实记录、服务端缺字段即视为未知并零提交，避免重复提交。
+- **桌面窗口模式（保留）**：同页保留「桌面窗口」模式，需 WorkBuddy 可见并展开「Buddy 加油站」卡片，使用 Windows OCR 与随包脚本进行只读检查或可选自动点击；排除聊天引用和「已领 N 天」误判。支持命令行单次核对 `--workbuddy-checkin`。
+- **随包脚本、许可与文档**：打包包含 `integrations/workbuddy-checkin/`（`Qisland-Checkin.ps1`、`WorkBuddy-AutoCheckin.ps1` 及 MIT `LICENSE`）；`THIRD_PARTY.md` 补充了 `dinosaurlab/workbuddy-checkin v1.0.2` 与 `Maquer/workbuddy-checkin @ 433e0ec` 的许可证及说明；实现与实机记录见 `docs/workbuddy-daily-checkin.md`。
+- **自检与验证脚本**：`tests/Qisland.SelfTest` 新增 WorkBuddy 状态机、OCR/UIA 信号、并发锁、断网补跑、401/预刷新、12153 失效隔离和静默客户端自检用例；附带桌面只读对照脚本 `scripts/verify-workbuddy-readonly.ps1`。
+- **实测边界**：已验证真实授权、服务端返回当日已领 100 积分、重复提交 0 次（11 月 30 日当天实际领取由桌面模式完成）；首次跨日定时静默领取尚待实测。
+
 ## v5.0.0（2026-11-28）
 
 5.0 的主题是 DIY、插件和安装包，分三部分。第一部分是「零代码 DIY」：不写代码、不改文件也能把岛改成自己的样子。旧的 `widgets.txt` 和各项设置照常读，没有新配置文件时岛和 4.3 一模一样。

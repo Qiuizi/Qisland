@@ -1040,6 +1040,786 @@ void Eq<T>(T actual, T expected, string name)
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator).Any(d => { try { return File.Exists(Path.Combine(d, exe)) || File.Exists(Path.Combine(d, exe + ".exe")); } catch { return false; } });
 }
 
+// ───────────── WorkBuddy 每日签到状态机与防重复 ─────────────
+{
+    var cfg = WorkBuddyCheckinConfig.Parse("9:00");
+    Eq(cfg.Serialize(), "09:00", "WorkBuddy 默认 / 补零时间解析");
+    Check(WorkBuddyCheckinConfig.TryParseTime("08：30", out var tm) && tm == new TimeSpan(8, 30, 0), "WorkBuddy 支持全角冒号");
+    Check(!WorkBuddyCheckinConfig.TryParseTime("25:00", out _), "WorkBuddy 拒绝非法时间");
+
+    Eq(WorkBuddyCheckinEngine.ExtractExeFromCommand("\"C:\\Users\\x\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe\" \"%1\""),
+        @"C:\Users\x\AppData\Local\Programs\WorkBuddy\WorkBuddy.exe", "提取带引号的注册表命令行 exe");
+    Eq(WorkBuddyCheckinEngine.ExtractExeFromCommand("C:\\App\\WorkBuddy.exe %1"),
+        @"C:\App\WorkBuddy.exe", "提取不带引号的命令行 exe");
+    Check(WorkBuddyCheckinEngine.ExtractExeFromCommand("not-an-exe") == null, "无效命令行返回 null");
+
+    // 文本信号：历史天数 / 昨天已领绝不能冒充今天已领；多按钮拒绝点击
+    var sig1 = WorkBuddyUiSignals.Classify(["连续已领 6 天", "昨天已领"], ["立即领取"]);
+    Eq(sig1.Status, WorkBuddyProbeStatus.Claimable, "已领 6 天 + 昨天已领 + 今日可领判为可领取");
+    var sig2 = WorkBuddyUiSignals.Classify(["已领 6 天", "今日已领取 +100 积分"], ["明日再来"]);
+    Eq(sig2.Status, WorkBuddyProbeStatus.AlreadyClaimed, "明确今日已领判为已领取");
+    Eq(sig2.RewardPoints, 100, "从今日回执提取实际积分");
+    Eq(WorkBuddyUiSignals.Classify(["活动已结束"], ["立即领取"]).Status, WorkBuddyProbeStatus.ActivityEnded, "活动结束压过按钮");
+    Eq(WorkBuddyUiSignals.Classify(["Buddy 加油站"], ["立即领取", "立即领取"]).Status, WorkBuddyProbeStatus.Ambiguous, "多个领取按钮判为歧义");
+
+    static WorkBuddyEnvironment Env(DateTime bjTime, bool enabled = true, bool demo = false, bool unlocked = true, bool net = true, bool idle = true, bool focus = false, bool fullscreen = false, bool manual = false)
+        => new(DateTime.SpecifyKind(bjTime - WorkBuddyCheckinEngine.BeijingOffset, DateTimeKind.Utc), enabled, demo, unlocked, net, idle, focus, fullscreen, manual);
+
+    // 1. 首次未签：不到 09:00 不跑；到点且空闲解锁 -> 查询 1 次 + 写待核实 + 提交 1 次 + 复查 1 次；同日重跑 0 次
+    {
+        var json = "";
+        var client = new FakeWorkBuddyClient
+        {
+            Reads = [new(WorkBuddyProbeStatus.Claimable, "2026-11-29", null, "acct-a"), new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-a")],
+            ClaimResult = new(WorkBuddyClaimOutcome.SuccessConfirmed, Invoked: true),
+        };
+        WorkBuddyRunOutcome Run(WorkBuddyEnvironment e, bool canSave = true) =>
+            WorkBuddyCheckinEngine.ExecuteOnce(cfg, e, () => WorkBuddyCheckinState.Parse(json),
+                s => { if (!canSave) return false; json = s.Serialize(); return true; },
+                act => act(), client);
+
+        var rEarly = Run(Env(new(2026, 11, 29, 8, 59, 0)));
+        Check(!rEarly.Executed && client.ReadCalls == 0 && client.ClaimCalls == 0, "未到 09:00 不触碰客户端");
+
+        var rOk = Run(Env(new(2026, 11, 29, 9, 5, 0)));
+        Check(rOk.Executed && rOk.Submitted, "到点满足条件执行签到");
+        Eq(rOk.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "复查确认后状态为今日签到成功");
+        Eq(client.ReadCalls, 2, "查询 + 复查共读 2 次");
+        Eq(client.ClaimCalls, 1, "同一活动日仅提交 1 次");
+        Eq(WorkBuddyCheckinState.Parse(json).LastRewardPoints, 100, "落盘真实读到的奖励积分");
+        Check(!json.Contains("acct-a", StringComparison.Ordinal), "账号标记不落盘");
+
+        var rRepeat = Run(Env(new(2026, 11, 29, 10, 0, 0), manual: true));
+        Check(!rRepeat.Executed && client.ReadCalls == 2 && client.ClaimCalls == 1, "同日重启 / 立即签到不重复查询和提交");
+    }
+
+    // 2. 同日已手动签 + 锁占用并发保护
+    {
+        var json = "";
+        var client = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", null, "acct-a")] };
+        var rManual = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 10, 0)),
+            () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Eq(rManual.Phase, WorkBuddyCheckinPhase.ConfirmedAlready, "手动已签记录为今日已领取");
+        Eq(client.ClaimCalls, 0, "手动已签点击次数为 0");
+        Check(WorkBuddyCheckinState.Parse(json).LastRewardPoints == null, "没读到金额时不编造数值");
+
+        var busyClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rBusy = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 10, 0), manual: true),
+            () => new WorkBuddyCheckinState(), _ => true, _ => new(false, false, WorkBuddyCheckinPhase.None, "busy", 0, 0, 0), busyClient);
+        Check(!rBusy.Executed && busyClient.ReadCalls == 0 && busyClient.ClaimCalls == 0, "独占锁被占用时不读不点");
+    }
+
+    // 3. 回执超时 & 写入待核实后点击前崩溃：恢复只复查，提交 0 次
+    {
+        // 3a. 同进程同账号（A 发起 -> 回执超时 -> 稍后 A 返回今日已领）：保持内存账号绑定，复查后确认
+        var json = "";
+        (string Date, string? Tag)? memAcct = null;
+        WorkBuddyCheckinState LoadInProc()
+        {
+            var st = WorkBuddyCheckinState.Parse(json);
+            if (st.Phase == WorkBuddyCheckinPhase.PendingVerify && memAcct is { } m && m.Date == st.ActivityDate)
+                st.PendingAccountTag = m.Tag;
+            return st;
+        }
+        bool SaveInProc(WorkBuddyCheckinState s)
+        {
+            json = s.Serialize();
+            memAcct = s.Phase == WorkBuddyCheckinPhase.PendingVerify ? (s.ActivityDate, s.PendingAccountTag) : null;
+            return true;
+        }
+
+        var client = new FakeWorkBuddyClient
+        {
+            Reads =
+            [
+                new(WorkBuddyProbeStatus.Claimable, "2026-11-29", null, "acct-a"),
+                new(WorkBuddyProbeStatus.TransientError, Detail: "回执超时"),
+                new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-a"),
+            ],
+            ClaimResult = new(WorkBuddyClaimOutcome.UncertainAfterInvoke, Invoked: true),
+        };
+        var r1 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            LoadInProc, SaveInProc, a => a(), client);
+        Eq(r1.Phase, WorkBuddyCheckinPhase.PendingVerify, "回执超时保留待核实");
+        Eq(client.ClaimCalls, 1, "首次提交 1 次");
+
+        var r2 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 6, 0)),
+            LoadInProc, SaveInProc, a => a(), client);
+        Eq(r2.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "同进程原账号复查确认为成功");
+        Eq(client.ClaimCalls, 1, "复查不再触发提交");
+        Eq(r2.ReverifyCalls, 1, "复查计数 +1");
+
+        // 3b. 对照测试：A 发起领取、A 返回当天已领 -> 确认成功
+        var jsonAA = "";
+        var clientAA = new FakeWorkBuddyClient
+        {
+            Reads = [new(WorkBuddyProbeStatus.Claimable, "2026-11-29", null, "acct-a"), new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-a")],
+            ClaimResult = new(WorkBuddyClaimOutcome.SuccessConfirmed, Invoked: true),
+        };
+        var rAA = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            () => WorkBuddyCheckinState.Parse(jsonAA), s => { jsonAA = s.Serialize(); return true; }, a => a(), clientAA);
+        Eq(rAA.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "对照 A->A：原账号回执确认成功");
+        Check(WorkBuddyCheckinState.Parse(jsonAA).LastConfirmedAtUtc != null, "对照 A->A：写入上次确认时间");
+        Eq(clientAA.ClaimCalls, 1, "对照 A->A：提交 1 次");
+
+        // 3c. 对照测试：A 发起领取、B 返回当天已领 -> 保持待核实，后续只复查，重复提交 0
+        var jsonAB = "";
+        (string Date, string? Tag)? memAB = null;
+        WorkBuddyCheckinState LoadAB()
+        {
+            var st = WorkBuddyCheckinState.Parse(jsonAB);
+            if (st.Phase == WorkBuddyCheckinPhase.PendingVerify && memAB is { } m && m.Date == st.ActivityDate)
+                st.PendingAccountTag = m.Tag;
+            return st;
+        }
+        bool SaveAB(WorkBuddyCheckinState s)
+        {
+            jsonAB = s.Serialize();
+            memAB = s.Phase == WorkBuddyCheckinPhase.PendingVerify ? (s.ActivityDate, s.PendingAccountTag) : null;
+            return true;
+        }
+        var clientAB = new FakeWorkBuddyClient
+        {
+            Reads =
+            [
+                new(WorkBuddyProbeStatus.Claimable, "2026-11-29", null, "acct-a"),
+                new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-b"),
+                new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-b"),
+            ],
+            ClaimResult = new(WorkBuddyClaimOutcome.SuccessConfirmed, Invoked: true),
+        };
+        var rAB1 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            LoadAB, SaveAB, a => a(), clientAB);
+        Eq(rAB1.Phase, WorkBuddyCheckinPhase.PendingVerify, "对照 A->B：切号回执必须保持待核实");
+        Check(WorkBuddyCheckinState.Parse(jsonAB).LastConfirmedAtUtc == null, "对照 A->B：不得记为确认成功");
+        Eq(clientAB.ClaimCalls, 1, "对照 A->B：首次提交 1 次");
+
+        var rAB2 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 6, 0)),
+            LoadAB, SaveAB, a => a(), clientAB);
+        Eq(rAB2.Phase, WorkBuddyCheckinPhase.PendingVerify, "对照 A->B 后续复查：仍为 B 时继续保持待核实");
+        Eq(rAB2.ReverifyCalls, 1, "对照 A->B 后续复查：仅执行复查");
+        Eq(clientAB.ClaimCalls, 1, "对照 A->B 后续复查：重复提交为 0");
+        Check(WorkBuddyCheckinState.Parse(jsonAB).LastConfirmedAtUtc == null, "对照 A->B 后续复查：仍不得记为确认成功");
+
+        // 3d. 重启后（内存原账号标记已丢失，无法证明回执属于原账号）：即使返回今日已领也不得记为提交成功，且重复提交 0
+        var restartClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29", 100, "acct-a")] };
+        var rRestart = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 15, 0), manual: true),
+            () => WorkBuddyCheckinState.Parse(jsonAB), s => { jsonAB = s.Serialize(); return true; }, a => a(), restartClient);
+        Eq(rRestart.Phase, WorkBuddyCheckinPhase.PendingVerify, "重启后无法证明回执属于原账号，保持待核实");
+        Check(WorkBuddyCheckinState.Parse(jsonAB).LastConfirmedAtUtc == null, "重启后不得把未证明归属的回执记为上次提交成功");
+        Eq(rRestart.ReverifyCalls, 1, "重启后仅做复查");
+        Eq(restartClient.ClaimCalls, 0, "重启后重复提交为 0");
+        var withoutAccountId = WorkBuddyCheckinState.Parse(jsonAB);
+        Check(!WorkBuddyCheckinEngine.ShouldRun(withoutAccountId, cfg, Env(new(2026, 11, 29, 9, 25, 0)), out _),
+            "当前页面已领且无法核对账号时，当天不反复唤起 WorkBuddy");
+        Check(WorkBuddyCheckinEngine.ShouldRun(withoutAccountId, cfg, Env(new(2026, 11, 29, 9, 25, 0), manual: true), out _),
+            "允许手动复查页面回执");
+        Check(WorkBuddyCheckinEngine.ShouldRun(withoutAccountId, cfg, Env(new(2026, 11, 30, 9, 25, 0)), out _),
+            "前一天的页面回执不阻止次日定时签到");
+
+        // 模拟写入待核实后、点击前崩溃重启
+        var crashJson = new WorkBuddyCheckinState
+        {
+            ActivityDate = "2026-11-29",
+            Phase = WorkBuddyCheckinPhase.PendingVerify,
+            LastClaimActivityDate = "2026-11-29",
+            NextRetryAtUtc = new DateTime(2026, 11, 29, 1, 5, 0, DateTimeKind.Utc),
+        }.Serialize();
+        var crashClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rCrash = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 10, 0), manual: true),
+            () => WorkBuddyCheckinState.Parse(crashJson), s => { crashJson = s.Serialize(); return true; }, a => a(), crashClient);
+        Eq(rCrash.Phase, WorkBuddyCheckinPhase.PendingVerify, "崩溃恢复后未见已领回执仍保留待核实");
+        Eq(crashClient.ClaimCalls, 0, "写入待核实后崩溃恢复绝对不再提交");
+    }
+
+    // 4. 锁屏/离线/专注/全屏/非空闲不消耗重试；前置退避 5/30/120 分钟；跨日回执与时钟回拨保护
+    {
+        var json = "";
+        var client = new FakeWorkBuddyClient
+        {
+            Reads = [new(WorkBuddyProbeStatus.TransientError), new(WorkBuddyProbeStatus.TransientError), new(WorkBuddyProbeStatus.TransientError), new(WorkBuddyProbeStatus.Claimable)],
+        };
+        var rWait = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0), idle: false, focus: true, fullscreen: true, unlocked: false, net: false),
+            () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Check(!rWait.Executed && client.ReadCalls == 0, "未解锁/离线/专注/全屏/非空闲不操作");
+        Eq(WorkBuddyCheckinState.Parse(json).PreSubmitFailures, 0, "等待环境条件不消耗重试次数");
+
+        // 触发 3 档退避：5m, 30m, 120m
+        var t0 = new DateTime(2026, 11, 29, 10, 0, 0);
+        WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(t0), () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Eq(WorkBuddyCheckinState.Parse(json).PreSubmitFailures, 1, "第 1 次失败记录");
+        var blocked4m = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(t0.AddMinutes(4)), () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Check(!blocked4m.Executed, "5 分钟退避期内不重试");
+        WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(t0.AddMinutes(5)), () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Eq(WorkBuddyCheckinState.Parse(json).PreSubmitFailures, 2, "第 2 次失败记录（30m 档）");
+        WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(t0.AddMinutes(35)), () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Eq(WorkBuddyCheckinState.Parse(json).PreSubmitFailures, 3, "第 3 次失败记录（120m 档）");
+        var exhausted = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(t0.AddMinutes(156)), () => WorkBuddyCheckinState.Parse(json), s => { json = s.Serialize(); return true; }, a => a(), client);
+        Check(!exhausted.Executed, "3 档用尽后当日停止自动重试");
+
+        // 跨午夜迟到回执（昨天日期）不得算今天
+        var crossClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.AlreadyClaimed, "2026-11-29")] };
+        var crossJson = "";
+        var rCross = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 30, 9, 0, 0)),
+            () => WorkBuddyCheckinState.Parse(crossJson), s => { crossJson = s.Serialize(); return true; }, a => a(), crossClient);
+        Check(rCross.Phase != WorkBuddyCheckinPhase.ConfirmedAlready && rCross.Phase != WorkBuddyCheckinPhase.ConfirmedSuccess, "昨日回执不得归入今日已领");
+
+        // 时钟回拨保护
+        var futureState = new WorkBuddyCheckinState { ActivityDate = "2026-11-30", LastClaimActivityDate = "2026-11-30" }.Serialize();
+        var rbClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rRollback = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0), manual: true),
+            () => WorkBuddyCheckinState.Parse(futureState), s => { futureState = s.Serialize(); return true; }, a => a(), rbClient);
+        Check(!rRollback.Executed && rbClient.ClaimCalls == 0, "时钟回拨早于上次提交日期时暂停提交");
+    }
+
+    // 5. 运行中关开关、状态文件不可写、损坏只读、待验证适配器、演示/截图模式禁真跑
+    {
+        var unwriteClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rNoWrite = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            () => new WorkBuddyCheckinState(), _ => false, a => a(), unwriteClient);
+        Check(unwriteClient.ClaimCalls == 0 && !rNoWrite.Submitted, "无法写提交前记录时点击次数为 0");
+
+        var toggleOffClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)], DisableAfterRead = true };
+        var rOff = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            () => new WorkBuddyCheckinState(), _ => true, a => a(), toggleOffClient);
+        Eq(rOff.Phase, WorkBuddyCheckinPhase.PausedDisabled, "提交前关开关中止提交");
+        Eq(toggleOffClient.ClaimCalls, 0, "开关关闭后点击次数为 0");
+
+        var corruptState = WorkBuddyCheckinState.Parse("{bad json");
+        Eq(corruptState.Phase, WorkBuddyCheckinPhase.CorruptReadOnly, "坏 JSON 进入只读核对模式");
+        var savedAfterCorrupt = false;
+        var roClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rCorrupt = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0), manual: true),
+            () => corruptState, _ => { savedAfterCorrupt = true; return true; }, a => a(), roClient);
+        Check(!savedAfterCorrupt && roClient.ClaimCalls == 0 && roClient.ReadCalls == 1, "损坏状态仅只读核对，不覆盖不点击");
+
+        var unverifiedClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.UnverifiedClient)] };
+        var rUnver = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0)),
+            () => new WorkBuddyCheckinState(), _ => true, a => a(), unverifiedClient);
+        Eq(rUnver.Phase, WorkBuddyCheckinPhase.PendingRuleVerification, "未验证客户端阻断自动领取");
+        Eq(unverifiedClient.ClaimCalls, 0, "待验证状态点击次数为 0");
+
+        var demoClient = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable)] };
+        var rDemo = WorkBuddyCheckinEngine.ExecuteOnce(cfg, Env(new(2026, 11, 29, 9, 0, 0), demo: true, manual: true),
+            () => new WorkBuddyCheckinState(), _ => true, a => a(), demoClient);
+        Check(!rDemo.Executed && demoClient.ReadCalls == 0 && demoClient.ClaimCalls == 0, "演示/截图模式真实操作次数为 0");
+    }
+
+    // 6. 上游 OCR 规则复用与只读 IWorkBuddyClient.ReadToday 接入验证（收紧到 Buddy 加油站面板 + 反例回归）
+    {
+        // 6a. 去空白归一化：真实 Windows OCR 会在中文间插入空格；完整面板上下文才能判为今日已领
+        Eq(WorkBuddyOcrSignals.NormalizeLine("今 日 已 领 取"), "今日已领取", "OCR 去空白归一化");
+        var ocrDone = WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "已 领 6 天", "今 日 已 领 取"], "2026-11-29");
+        Eq(ocrDone.Status, WorkBuddyProbeStatus.AlreadyClaimed, "加油站面板内明确识别到今日已领取");
+        Check(!ocrDone.Detail!.Contains("已 领 6 天", StringComparison.Ordinal), "状态摘要不带出无关原始行");
+
+        // 6b. 面板内同时有说明文字「连续7天领取1000积分」，也不得把今日已领取误判为待领
+        var ocrDoneWithDesc = WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "连续 7 天 领 取 1000 积 分", "今 日 已 领 取"], "2026-11-29");
+        Eq(ocrDoneWithDesc.Status, WorkBuddyProbeStatus.AlreadyClaimed, "今日已领取优先于套餐说明中的领取积分文案");
+
+        // 6c. 保留关键负向回归：「已领 6 天」绝不能单独判定今天已领
+        var ocrHistOnly = WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "已 领 6 天"], "2026-11-29");
+        Check(ocrHistOnly.Status != WorkBuddyProbeStatus.AlreadyClaimed, "OCR「已领 6 天」不能单独判定今天已领");
+        Eq(ocrHistOnly.Status, WorkBuddyProbeStatus.UnverifiedClient, "仅见「已领 6 天」时提示打开加油站重新检查");
+        var ocrHistWithClaim = WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "已 领 6 天", "昨 天 已 领", "立 即 领 取"], "2026-11-29", readOnly: false);
+        Eq(ocrHistWithClaim.Status, WorkBuddyProbeStatus.Claimable, "面板内「已领 6 天」+「立即领取」判为可领取");
+
+        // 6d. 反例 1：普通 WorkBuddy 聊天出现「为什么页面显示“今日已领取”？」绝不能写入 ConfirmedAlready，且不带出整行聊天文字
+        var chatSentence = "为什么页面显示“今日已领取”？";
+        var chatJson = "";
+        var chatClient = new WorkBuddyReadOnlyOcrClient(
+            () => true,
+            _ => ([new WorkBuddyOcrLine("WorkBuddy 对话"), new WorkBuddyOcrLine(chatSentence, 120, 420, 420, 32)], 1560, 1040, null),
+            () => new DateTime(2026, 11, 29, 10, 34, 0, DateTimeKind.Utc));
+        var spyChat = new SpyWorkBuddyClient(chatClient);
+        var rChat = WorkBuddyCheckinEngine.ExecuteOnce(
+            cfg,
+            Env(new(2026, 11, 29, 18, 34, 0)),
+            () => WorkBuddyCheckinState.Parse(chatJson),
+            s => { chatJson = s.Serialize(); return true; },
+            a => a(),
+            spyChat);
+        Check(rChat.Phase != WorkBuddyCheckinPhase.ConfirmedAlready && rChat.Phase != WorkBuddyCheckinPhase.ConfirmedSuccess, "反例1：聊天出现「今日已领取」不得写入已完成");
+        Eq(rChat.Phase, WorkBuddyCheckinPhase.PendingRuleVerification, "反例1：聊天误触发时保持待确认状态");
+        Check(rChat.Summary.Contains("请打开「Buddy 加油站」后重新检查", StringComparison.Ordinal), "反例1：提示打开加油站后重新检查");
+        Check(!rChat.Summary.Contains("为什么页面显示", StringComparison.Ordinal) && !chatJson.Contains("为什么页面显示", StringComparison.Ordinal), "反例1：摘要与落盘不带出匹配到的整行聊天文字");
+        Eq(spyChat.ClaimCount, 0, "反例1：ClaimOnce 调用次数为 0");
+
+        // 6e. 反例 2：没有活动日期的「领取成功」（即使混在聊天或面板中）绝不能判成今天已领
+        var undatedJson = "";
+        var undatedClient = new WorkBuddyReadOnlyOcrClient(
+            () => true,
+            _ => ([new WorkBuddyOcrLine("Buddy 加 油 站", 500, 160, 180, 36), new WorkBuddyOcrLine("已 领 6 天", 520, 240, 120, 28), new WorkBuddyOcrLine("领 取 成 功", 520, 340, 140, 32)], 1560, 1040, null),
+            () => new DateTime(2026, 11, 29, 10, 34, 0, DateTimeKind.Utc));
+        var spyUndated = new SpyWorkBuddyClient(undatedClient);
+        var rUndated = WorkBuddyCheckinEngine.ExecuteOnce(
+            cfg,
+            Env(new(2026, 11, 29, 18, 34, 0)),
+            () => WorkBuddyCheckinState.Parse(undatedJson),
+            s => { undatedJson = s.Serialize(); return true; },
+            a => a(),
+            spyUndated);
+        Check(rUndated.Phase != WorkBuddyCheckinPhase.ConfirmedAlready && rUndated.Phase != WorkBuddyCheckinPhase.ConfirmedSuccess, "反例2：无活动日期的「领取成功」不得判成今天已领");
+        Check(!rUndated.Summary.Contains("领取成功", StringComparison.Ordinal), "反例2：摘要不泄露无日期匹配行");
+        Eq(spyUndated.ClaimCount, 0, "反例2：ClaimOnce 调用次数为 0");
+
+        // 6f. 带今日日期的面板回执（11月29日领取成功）才可确认；昨日日期回执不得确认
+        Eq(WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "已 领 6 天", "11月29日 领取成功"], "2026-11-29").Status, WorkBuddyProbeStatus.AlreadyClaimed, "明确今日日期的领取成功可确认");
+        Check(WorkBuddyOcrSignals.Classify(["Buddy 加 油 站", "已 领 6 天", "11月28日 领取成功"], "2026-11-29").Status != WorkBuddyProbeStatus.AlreadyClaimed, "昨日日期的领取成功不得确认今日");
+
+        // 6g. 空间隔离验证：聊天区域在面板范围外时，面板内正常状态仍准确识别且不串入聊天文本
+        var scopedLines = new[]
+        {
+            new WorkBuddyOcrLine("为什么页面显示“今日已领取”？", 60, 920, 420, 30),
+            new WorkBuddyOcrLine("Buddy 加 油 站", 620, 180, 180, 36),
+            new WorkBuddyOcrLine("已 领 6 天", 640, 260, 120, 28),
+            new WorkBuddyOcrLine("今 日 已 领 取", 640, 360, 160, 36),
+        };
+        var ocrJson = "";
+        var roClient = new WorkBuddyReadOnlyOcrClient(
+            () => true,
+            _ => (scopedLines, 1560, 1040, null),
+            () => new DateTime(2026, 11, 29, 10, 34, 0, DateTimeKind.Utc));
+        var spyDone = new SpyWorkBuddyClient(roClient);
+        var rOcrDone = WorkBuddyCheckinEngine.ExecuteOnce(
+            cfg,
+            Env(new(2026, 11, 29, 18, 34, 0)),
+            () => WorkBuddyCheckinState.Parse(ocrJson),
+            s => { ocrJson = s.Serialize(); return true; },
+            a => a(),
+            spyDone);
+        Eq(rOcrDone.Phase, WorkBuddyCheckinPhase.ConfirmedAlready, "真实加油站面板读到「今日已领取」记为今日已领取");
+        Eq(spyDone.ReadCount, 1, "只读 OCR 读取 1 次");
+        Eq(spyDone.ClaimCount, 0, "读到「今日已领取」时 ClaimOnce 调用次数为 0");
+        Check(!rOcrDone.Submitted, "只读 OCR 读到已领时 Submitted 为 false");
+        Check(!ocrJson.Contains("为什么页面显示", StringComparison.Ordinal), "落盘记录不带出背景聊天文字");
+
+        // 6h. 只读模式遇面板内「立即领取」同样不触发 ClaimOnce（调用次数为 0）
+        var claimJson = "";
+        var roClaimClient = new WorkBuddyReadOnlyOcrClient(
+            () => true,
+            _ => ([new WorkBuddyOcrLine("Buddy 加 油 站", 620, 180, 180, 36), new WorkBuddyOcrLine("已 领 6 天", 640, 260, 120, 28), new WorkBuddyOcrLine("立 即 领 取", 640, 360, 150, 36)], 1560, 1040, null),
+            () => new DateTime(2026, 11, 29, 10, 34, 0, DateTimeKind.Utc));
+        var spyClaim = new SpyWorkBuddyClient(roClaimClient);
+        var rOcrClaim = WorkBuddyCheckinEngine.ExecuteOnce(
+            cfg,
+            Env(new(2026, 11, 29, 18, 34, 0)),
+            () => WorkBuddyCheckinState.Parse(claimJson),
+            s => { claimJson = s.Serialize(); return true; },
+            a => a(),
+            spyClaim);
+        Eq(rOcrClaim.Phase, WorkBuddyCheckinPhase.PendingRuleVerification, "只读模式遇「立即领取」阻断自动点击");
+        Eq(spyClaim.ClaimCount, 0, "只读模式遇「立即领取」ClaimOnce 调用次数为 0");
+
+        // 6i. 面板标题旁含问号图标/关闭叉及同行合并状态、多窗口弹窗（Z-order 独立弹窗）与诊断计数验证
+        var (obsWithIcon, diagWithIcon) = WorkBuddyOcrSignals.ClassifyWithDiagnostics(
+        [
+            new WorkBuddyOcrLine("Buddy 加油站 ? ×", 400, 120, 220, 34),
+            new WorkBuddyOcrLine("今日已领取 · 明日再来", 420, 220, 210, 32),
+        ], "2026-11-29", readOnly: true, windowWidth: 1600, windowHeight: 1000);
+        Eq(obsWithIcon.Status, WorkBuddyProbeStatus.AlreadyClaimed, "带问号/关闭叉标题且同行含今日已领取时准确识别");
+        Check(diagWithIcon.AnchorCount >= 1 && diagWithIcon.PanelLineCount >= 1 && diagWithIcon.Stage == "already_claimed", "结构诊断计数不含原文且准确统计");
+
+        // 聊天里仅带问号提到加油站 + 引用已领文本，仍不得误判
+        var chatWithQ = WorkBuddyOcrSignals.Classify(
+        [
+            new WorkBuddyOcrLine("Buddy 加油站？", 120, 360, 160, 32),
+            new WorkBuddyOcrLine("为什么页面显示“今日已领取”？", 120, 410, 420, 32),
+        ], "2026-11-29", readOnly: true, windowWidth: 1600, windowHeight: 1000);
+        Eq(chatWithQ.Status, WorkBuddyProbeStatus.UnverifiedClient, "聊天中带问号提及加油站且无面板控件线索时拒绝误判");
+
+        // 多窗口场景：主聊天窗在后，独立加油站弹窗在前时仍能命中已领取
+        WorkBuddyOcrDiagnostics? recordedDiag = null;
+        var multiWinClient = new WorkBuddyReadOnlyOcrClient(
+            () => true,
+            _ => (
+            [
+                new WorkBuddyOcrWindowCapture([new WorkBuddyOcrLine("Buddy 加油站", 40, 20, 160, 32), new WorkBuddyOcrLine("今日已领取", 60, 110, 140, 30)], 720, 560),
+                new WorkBuddyOcrWindowCapture([new WorkBuddyOcrLine("WorkBuddy 对话", 40, 20, 180, 30), new WorkBuddyOcrLine(chatSentence, 60, 200, 420, 32)], 1920, 1080),
+            ], null),
+            () => new DateTime(2026, 11, 29, 10, 34, 0, DateTimeKind.Utc),
+            (_, d, count) => { if (count == 2) recordedDiag = d; });
+        var spyMulti = new SpyWorkBuddyClient(multiWinClient);
+        var multiJson = "";
+        var rMulti = WorkBuddyCheckinEngine.ExecuteOnce(
+            cfg,
+            Env(new(2026, 11, 29, 18, 34, 0)),
+            () => WorkBuddyCheckinState.Parse(multiJson),
+            s => { multiJson = s.Serialize(); return true; },
+            a => a(),
+            spyMulti);
+        Eq(rMulti.Phase, WorkBuddyCheckinPhase.ConfirmedAlready, "多窗口含独立加油站弹窗时可准确识别今日已领取");
+        Eq(spyMulti.ClaimCount, 0, "多窗口只读识别 ClaimOnce 调用次数为 0");
+        Check(recordedDiag?.Stage == "already_claimed", "多窗口诊断记录命中状态");
+    }
+
+    // 7. WorkBuddy 静默签到：授权解析、脱敏、字段缺失、零提交、并发、超时、刷新、跨日、互斥
+    {
+        static string Jwt(string payloadJson)
+        {
+            static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            return B64("{\"alg\":\"HS256\"}") + "." + B64(payloadJson) + ".sig";
+        }
+        static WorkBuddyEnvironment SilentEnv(DateTime bjTime, bool enabled = true, bool net = true, bool idle = false, bool focus = true, bool fullscreen = true, bool unlocked = false, bool manual = false)
+            => new(DateTime.SpecifyKind(bjTime - WorkBuddyCheckinEngine.BeijingOffset, DateTimeKind.Utc), enabled, false, unlocked, net, idle, focus, fullscreen, manual, Silent: true);
+
+        var t0Utc = new DateTime(2026, 11, 30, 1, 0, 0, DateTimeKind.Utc);
+        var cnJwt = Jwt("{\"iss\":\"https://copilot.tencent.com\",\"uid\":\"user-cn-001\",\"nickname\":\"小岛测试\",\"exp\":1900000000}");
+        var globalJwt = Jwt("{\"iss\":\"https://www.workbuddy.ai\",\"uid\":\"user-gl-001\",\"exp\":1900000000}");
+
+        // 7a. 交互授权解析、国际版拦截、脱敏、不落盘原始 UID/Token
+        var stOk = WorkBuddySilentProtocol.ParseAuthStateResponse(200, "{\"code\":0,\"data\":{\"state\":\"st-abc\",\"authUrl\":\"https://copilot.tencent.com/login?state=st-abc\"}}");
+        Check(stOk.Success && stOk.State == "st-abc" && stOk.AuthUrl!.StartsWith("https://", StringComparison.Ordinal), "静默授权 state 与 https authUrl 解析");
+        var stBadUrl = WorkBuddySilentProtocol.ParseAuthStateResponse(200, "{\"code\":0,\"data\":{\"state\":\"st-abc\",\"authUrl\":\"javascript:alert(1)\"}}");
+        Check(!stBadUrl.Success, "拒绝非 HTTPS 授权链接");
+
+        var pollWait = WorkBuddySilentProtocol.ParseAuthTokenPollResponse(200, "{\"code\":11217,\"msg\":\"waiting\"}", t0Utc);
+        Check(!pollWait.Success && pollWait.Pending && !pollWait.Expired, "授权轮询 11217 视为等待中");
+        var pollDead = WorkBuddySilentProtocol.ParseAuthTokenPollResponse(200, "{\"code\":12153,\"msg\":\"Offline user session not found\"}", t0Utc);
+        Check(pollDead.Expired && !pollDead.Success, "授权轮询 12153 视为过期");
+        var pollOk = WorkBuddySilentProtocol.ParseAuthTokenPollResponse(200, $"{{\"code\":0,\"data\":{{\"access_token\":\"{cnJwt}\",\"refresh_token\":\"rt-secret-xyz\",\"expires_in\":7200,\"domain\":\"codebuddy.cn\"}}}}", t0Utc);
+        Check(pollOk.Success && pollOk.AccessToken == cnJwt && pollOk.RefreshToken == "rt-secret-xyz", "授权轮询成功提取令牌");
+
+        var acct = WorkBuddySilentProtocol.ParseAccountInfo(200, "{\"code\":0,\"data\":{\"uid\":\"user-cn-001\",\"enterprise_id\":\"\",\"nickname\":\"小岛测试\"}}", cnJwt);
+        Eq(acct.Uid, "user-cn-001", "账号信息解析 UID");
+        var credCn = new WorkBuddySilentCredential { AccessToken = cnJwt, RefreshToken = "rt-secret-xyz", Uid = "user-cn-001", Domain = "codebuddy.cn" };
+        var credGlobal = new WorkBuddySilentCredential { AccessToken = globalJwt, RefreshToken = "rt-g", Uid = "user-gl-001", Domain = "workbuddy.ai" };
+        Check(!credCn.IsGlobal() && credGlobal.IsGlobal(), "正确区分国内账号与国际版账号");
+        Check(!credCn.ToString().Contains("rt-secret", StringComparison.Ordinal) && !credCn.ToString().Contains(cnJwt, StringComparison.Ordinal), "凭据 ToString 不含敏感令牌");
+        var sanitized = WorkBuddySilentProtocol.SanitizeMessage($"failed authUrl=https://x?state=secret123&token={cnJwt} Bearer rt_abcdefghijklmnopqrstuvwxyz123456");
+        Check(!sanitized.Contains(cnJwt, StringComparison.Ordinal) && !sanitized.Contains("secret123", StringComparison.Ordinal) && !sanitized.Contains("rt_abcdefgh", StringComparison.Ordinal), "错误脱敏过滤 JWT / state / Bearer 令牌");
+
+        // 7b. 状态字段缺失必须视为未知（绝不默认未签后去提交）
+        foreach (var (payload, desc) in new[]
+        {
+            ("{\"code\":0,\"data\":{}}", "空 data 对象"),
+            ("{\"code\":0,\"data\":{\"active\":true}}", "缺少 today_checked_in"),
+            ("{\"code\":0,\"data\":{\"today_checked_in\":false}}", "缺少 active"),
+            ("{\"code\":0,\"data\":{\"today_checked_in\":null,\"active\":true}}", "today_checked_in 为 null"),
+            ("{\"code\":0,\"data\":{\"today_checked_in\":\"maybe\",\"active\":true}}", "today_checked_in 非法字符串"),
+            ("{\"code\":0}", "缺少 data 字段"),
+        })
+        {
+            var parsed = WorkBuddySilentProtocol.ParseCheckinStatusResponse(200, payload, "2026-12-01", credCn.AccountTag);
+            Eq(parsed.Observation.Status, WorkBuddyProbeStatus.Ambiguous, "状态字段缺失视为未知: " + desc);
+        }
+        var inactiveParsed = WorkBuddySilentProtocol.ParseCheckinStatusResponse(200, "{\"code\":0,\"data\":{\"today_checked_in\":false,\"active\":false}}", "2026-12-01", credCn.AccountTag);
+        Eq(inactiveParsed.Observation.Status, WorkBuddyProbeStatus.ActivityEnded, "明确 inactive 返回活动未开启");
+        var doneNoActive = WorkBuddySilentProtocol.ParseCheckinStatusResponse(200, "{\"code\":0,\"data\":{\"today_checked_in\":true,\"today_credit\":100}}", "2026-12-01", credCn.AccountTag);
+        Eq(doneNoActive.Observation.Status, WorkBuddyProbeStatus.AlreadyClaimed, "明确今日已领即判为已领取（即使缺 active）");
+        Eq(doneNoActive.Observation.RewardPoints, 100, "从 today_credit 提取实际积分");
+
+        // 7c. 缺失字段端到端零提交 + 互不回退 OCR + 切换模式中止
+        {
+            var store = new MemoryWorkBuddyCredentialStore(credCn);
+            var handler = new StubSilentHttpHandler(_ => Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"active\":true}}")));
+            using var silent = new WorkBuddySilentClient(() => true, () => true, store, handler, () => t0Utc);
+            var desktop = new FakeWorkBuddyClient { Reads = [new(WorkBuddyProbeStatus.Claimable, "2026-12-01", null, "desk")] };
+            var dispatch = new WorkBuddyDispatchClient(() => true, silent, desktop);
+            var stateJson = "";
+            var rMissing = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 1, 9, 5, 0)),
+                () => WorkBuddyCheckinState.Parse(stateJson), s => { stateJson = s.Serialize(); return true; }, a => a(), dispatch);
+            Eq(rMissing.Phase, WorkBuddyCheckinPhase.UnsupportedVersion, "端到端缺字段视为未知并停止");
+            Eq(silent.ClaimRequests, 0, "端到端缺字段零提交");
+            Eq(desktop.ReadCalls + desktop.ClaimCalls, 0, "静默模式失败绝不回退桌面 OCR/点击");
+
+            // 模式在 ReadToday 与 ClaimOnce 之间切换时中止
+            var mode = true;
+            var okHandler = new StubSilentHttpHandler(_ => Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"active\":true,\"today_checked_in\":false}}")));
+            using var silent2 = new WorkBuddySilentClient(() => true, () => true, store, okHandler, () => t0Utc);
+            var dispatchFlip = new WorkBuddyDispatchClient(() => mode, silent2, desktop);
+            _ = dispatchFlip.ReadToday(CancellationToken.None);
+            mode = false;
+            var aborted = dispatchFlip.ClaimOnce(credCn.AccountTag, CancellationToken.None);
+            Check(!aborted.Invoked && aborted.Outcome == WorkBuddyClaimOutcome.AbortedBeforeInvoke, "模式切换后 ClaimOnce 中止不提交");
+            Eq(silent2.ClaimRequests, 0, "模式切换后静默请求为 0");
+        }
+
+        // 7d. 当前活动日已有桌面端记录：绑定后真实查远端、零提交、保留现有记录、区分远端与本地缓存，次日才首次真实静默领取
+        {
+            var deskStateJson = new WorkBuddyCheckinState
+            {
+                ActivityDate = "2026-11-30",
+                Phase = WorkBuddyCheckinPhase.PendingVerify,
+                LastAttemptAtUtc = new DateTime(2026, 11, 30, 8, 45, 9, DateTimeKind.Utc),
+                LastClaimSubmittedAtUtc = new DateTime(2026, 11, 30, 3, 10, 25, DateTimeKind.Utc),
+                LastClaimActivityDate = "2026-11-30",
+                ReasonCode = "account_unverified",
+                Detail = "当前页面显示今日已领取，回执未提供可核对的账号标识",
+            }.Serialize();
+            var nowUtc = new DateTime(2026, 11, 30, 9, 50, 0, DateTimeKind.Utc); // BJ 17:50
+            var claimedToday = true;
+            var store = new MemoryWorkBuddyCredentialStore(credCn);
+            var handler = new StubSilentHttpHandler(req =>
+            {
+                var p = req.RequestUri!.AbsolutePath;
+                if (p == WorkBuddySilentConstants.EpCheckinStatus)
+                    return Task.FromResult(StubSilentHttpHandler.Json(200, $"{{\"code\":0,\"data\":{{\"active\":true,\"today_checked_in\":{(claimedToday ? "true" : "false")},\"today_credit\":{(claimedToday ? 100 : 0)}}}}}"));
+                if (p == WorkBuddySilentConstants.EpDailyCheckin)
+                {
+                    claimedToday = true;
+                    return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"message\":\"ok\"}}"));
+                }
+                return Task.FromResult(StubSilentHttpHandler.Json(404, "{}"));
+            });
+            using var silent = new WorkBuddySilentClient(() => true, () => true, store, handler, () => nowUtc);
+
+            // 11-30 绑定后只读查状态 + 手动复查：均零提交，保留 03:10:25Z 原记录，记录远端查询源
+            var sBind = WorkBuddyCheckinState.Parse(deskStateJson);
+            var obsBind = silent.ReadToday(CancellationToken.None);
+            WorkBuddyCheckinEngine.ApplyRemoteBindProbe(sBind, obsBind, "2026-11-30", nowUtc);
+            deskStateJson = sBind.Serialize();
+            Eq(silent.StatusQueries, 1, "11-30 绑定后远端查询 1 次");
+            Eq(silent.ClaimRequests, 0, "11-30 绑定后零提交");
+            Eq(sBind.LastSource, "remote_api", "11-30 标记来源为远端实查");
+            Check(sBind.LastRemoteQueryAtUtc == nowUtc && sBind.LastClaimSubmittedAtUtc == new DateTime(2026, 11, 30, 3, 10, 25, DateTimeKind.Utc), "11-30 保留桌面端原提交时间且记录远端实查时间");
+            Check(sBind.LastConfirmedAtUtc == null, "11-30 不得误记为静默首次提交成功");
+
+            var rManual1130 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 11, 30, 17, 55, 0), manual: true),
+                () => WorkBuddyCheckinState.Parse(deskStateJson), s => { deskStateJson = s.Serialize(); return true; }, a => a(), silent);
+            Eq(rManual1130.ClaimCalls, 0, "11-30 手动复查仍零提交");
+            Eq(silent.ClaimRequests, 0, "11-30 HTTP 领取请求仍为 0");
+            Eq(WorkBuddyCheckinState.Parse(deskStateJson).LastClaimSubmittedAtUtc, new DateTime(2026, 11, 30, 3, 10, 25, DateTimeKind.Utc), "11-30 复查后仍保留原提交记录");
+
+            // 次日 12-01（非空闲+全屏+专注+锁屏）：不用等空闲/退出全屏，首次静默领取成功
+            claimedToday = false;
+            nowUtc = new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc); // BJ 09:00
+            var rNextDay = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 1, 9, 0, 0), idle: false, focus: true, fullscreen: true, unlocked: false),
+                () => WorkBuddyCheckinState.Parse(deskStateJson), s => { deskStateJson = s.Serialize(); return true; }, a => a(), silent);
+            Eq(rNextDay.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "次日 12-01 在非空闲/全屏/专注/锁屏下静默领取成功");
+            Eq(silent.ClaimRequests, 1, "次日 12-01 首次真实静默提交 1 次");
+            var s1201 = WorkBuddyCheckinState.Parse(deskStateJson);
+            Eq(s1201.LastClaimChannel, "silent", "12-01 记录静默渠道");
+            Eq(s1201.LastClaimActivityDate, "2026-12-01", "12-01 更新领取活动日");
+            Eq(s1201.LastRewardPoints, 100, "12-01 写入真实到账积分");
+
+            // 同日 12-01 再次执行：命中本地缓存，零远端查询、零提交
+            var preQ = silent.StatusQueries;
+            var rCacheHit = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 1, 10, 0, 0), manual: true),
+                () => WorkBuddyCheckinState.Parse(deskStateJson), s => { deskStateJson = s.Serialize(); return true; }, a => a(), silent);
+            Check(!rCacheHit.Executed && silent.StatusQueries == preQ && silent.ClaimRequests == 1, "同日再次触发命中本地缓存，不请求服务端也不重提");
+        }
+
+        // 7e. 令牌预刷新 + 401 自动刷新 + 原子替换 + 12153 会话失效与跨日不重复打扰
+        {
+            var nowUtc = new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc);
+            var expiringAt = new DateTimeOffset(nowUtc.AddDays(2)).ToUnixTimeSeconds(); // 5天阈值内
+            var credExpiring = new WorkBuddySilentCredential
+            {
+                AccessToken = "old-access-token",
+                RefreshToken = "old-refresh-token",
+                ExpiresAtUnix = expiringAt,
+                Uid = "user-cn-001",
+                Domain = "codebuddy.cn",
+            };
+            var store = new MemoryWorkBuddyCredentialStore(credExpiring);
+            var handler = new StubSilentHttpHandler(req =>
+            {
+                var p = req.RequestUri!.AbsolutePath;
+                if (p == WorkBuddySilentConstants.EpTokenRefresh)
+                {
+                    Check(req.Headers.GetValues("X-Refresh-Token").FirstOrDefault() == "old-refresh-token", "刷新头携带旧 refreshToken");
+                    return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"accessToken\":\"new-access-token\",\"refreshToken\":\"new-refresh-token\",\"expiresIn\":864000,\"domain\":\"codebuddy.cn\"}}"));
+                }
+                if (p == WorkBuddySilentConstants.EpCheckinStatus)
+                {
+                    var auth = req.Headers.Authorization?.Parameter;
+                    if (auth != "new-access-token")
+                        return Task.FromResult(StubSilentHttpHandler.Json(401, "{\"code\":401,\"msg\":\"expired\"}"));
+                    return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"active\":true,\"today_checked_in\":true}}"));
+                }
+                return Task.FromResult(StubSilentHttpHandler.Json(404, "{}"));
+            });
+            using var silent = new WorkBuddySilentClient(() => true, () => true, store, handler, () => nowUtc);
+            var obs = silent.ReadToday(CancellationToken.None);
+            Eq(obs.Status, WorkBuddyProbeStatus.AlreadyClaimed, "预刷新后成功查询状态");
+            Eq(silent.RefreshRequests, 1, "过期前 5 天内触发 1 次刷新");
+            Eq(store.SaveCount, 1, "刷新后原子替换保存 1 次");
+            Eq(store.Current!.AccessToken, "new-access-token", "新 accessToken 已替换");
+            Eq(store.Current.RefreshToken, "new-refresh-token", "轮换 refreshToken 已原子替换");
+
+            // 401 遇非 12153：自动刷新后重试 1 次成功
+            var cred401 = new WorkBuddySilentCredential { AccessToken = "stale-token", RefreshToken = "rt-1", ExpiresAtUnix = 0, Uid = "u2", Domain = "codebuddy.cn" };
+            var store401 = new MemoryWorkBuddyCredentialStore(cred401);
+            var h401 = new StubSilentHttpHandler(req =>
+            {
+                if (req.RequestUri!.AbsolutePath == WorkBuddySilentConstants.EpTokenRefresh)
+                    return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"accessToken\":\"fresh-token\",\"refreshToken\":\"rt-2\",\"expiresIn\":864000}}"));
+                var auth = req.Headers.Authorization?.Parameter;
+                if (auth == "stale-token")
+                    return Task.FromResult(StubSilentHttpHandler.Json(401, "{\"code\":401,\"msg\":\"token invalid\"}"));
+                return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"active\":true,\"today_checked_in\":true}}"));
+            });
+            using var s401 = new WorkBuddySilentClient(() => true, () => true, store401, h401, () => nowUtc);
+            Eq(s401.ReadToday(CancellationToken.None).Status, WorkBuddyProbeStatus.AlreadyClaimed, "401 后自动刷新重试成功");
+            Eq(s401.RefreshRequests, 1, "401 自动刷新 1 次");
+
+            // 12153 会话失效：标记 SessionExpired，进入 PausedLogin，跨日保持不重复请求
+            var credDead = new WorkBuddySilentCredential { AccessToken = "dead-tok", RefreshToken = "dead-rt", ExpiresAtUnix = 0, Uid = "u3", Domain = "codebuddy.cn" };
+            var storeDead = new MemoryWorkBuddyCredentialStore(credDead);
+            var hDead = new StubSilentHttpHandler(_ => Task.FromResult(StubSilentHttpHandler.Json(401, "{\"code\":12153,\"msg\":\"Offline user session not found\"}")));
+            using var sDead = new WorkBuddySilentClient(() => true, () => true, storeDead, hDead, () => nowUtc);
+            var deadJson = "";
+            var rDead = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 1, 9, 0, 0)),
+                () => WorkBuddyCheckinState.Parse(deadJson), s => { deadJson = s.Serialize(); return true; }, a => a(), sDead);
+            Eq(rDead.Phase, WorkBuddyCheckinPhase.PausedLogin, "12153 会话失效进入 PausedLogin");
+            Check(storeDead.Current!.SessionExpired, "12153 持久化标记 SessionExpired");
+            var qBefore = sDead.StatusQueries;
+            var rNextDayDead = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 2, 9, 0, 0)),
+                () => WorkBuddyCheckinState.Parse(deadJson), s => { deadJson = s.Serialize(); return true; }, a => a(), sDead);
+            Check(!rNextDayDead.Executed && sDead.StatusQueries == qBefore, "静默授权失效跨日不再反复请求服务端");
+        }
+
+        // 7f. 提交后超时：只查结果，不再重提；以及离线补查
+        {
+            var nowUtc = new DateTime(2026, 12, 2, 1, 0, 0, DateTimeKind.Utc);
+            var store = new MemoryWorkBuddyCredentialStore(credCn);
+            var serverHasClaimed = false;
+            var recheckShouldFail = true;
+            var hTimeout = new StubSilentHttpHandler(async (req, ct) =>
+            {
+                var p = req.RequestUri!.AbsolutePath;
+                if (p == WorkBuddySilentConstants.EpDailyCheckin)
+                {
+                    serverHasClaimed = true;
+                    await Task.Delay(200, ct); // 触发 40ms 请求超时
+                    return StubSilentHttpHandler.Json(200, "{\"code\":0}");
+                }
+                if (p == WorkBuddySilentConstants.EpCheckinStatus)
+                {
+                    if (recheckShouldFail)
+                        return StubSilentHttpHandler.Json(503, "{\"code\":503,\"msg\":\"busy\"}");
+                    return StubSilentHttpHandler.Json(200, $"{{\"code\":0,\"data\":{{\"active\":true,\"today_checked_in\":{(serverHasClaimed ? "true" : "false")},\"today_credit\":100}}}}");
+                }
+                return StubSilentHttpHandler.Json(404, "{}");
+            });
+            using var sTimeout = new WorkBuddySilentClient(() => true, () => true, store, hTimeout, () => nowUtc, requestTimeout: TimeSpan.FromMilliseconds(40));
+            var toJson = "";
+            (string Date, string? Tag)? memTag = null;
+            WorkBuddyCheckinState LoadTo()
+            {
+                var st = WorkBuddyCheckinState.Parse(toJson);
+                if (st.Phase == WorkBuddyCheckinPhase.PendingVerify && memTag is { } m && m.Date == st.ActivityDate) st.PendingAccountTag = m.Tag;
+                return st;
+            }
+            bool SaveTo(WorkBuddyCheckinState st)
+            {
+                toJson = st.Serialize();
+                memTag = st.Phase == WorkBuddyCheckinPhase.PendingVerify ? (st.ActivityDate, st.PendingAccountTag) : null;
+                return true;
+            }
+            // 先允许首次状态查询成功（仅在 Claim 后模拟状态接口短暂 503）
+            var preReadCount = 0;
+            var hTimeoutSeq = new StubSilentHttpHandler(async (req, ct) =>
+            {
+                var p = req.RequestUri!.AbsolutePath;
+                if (p == WorkBuddySilentConstants.EpDailyCheckin)
+                {
+                    serverHasClaimed = true;
+                    await Task.Delay(200, ct);
+                    return StubSilentHttpHandler.Json(200, "{\"code\":0}");
+                }
+                if (p == WorkBuddySilentConstants.EpCheckinStatus)
+                {
+                    preReadCount++;
+                    if (preReadCount == 2 && recheckShouldFail)
+                        return StubSilentHttpHandler.Json(503, "{\"code\":503,\"msg\":\"busy\"}");
+                    return StubSilentHttpHandler.Json(200, $"{{\"code\":0,\"data\":{{\"active\":true,\"today_checked_in\":{(serverHasClaimed ? "true" : "false")},\"today_credit\":100}}}}");
+                }
+                return StubSilentHttpHandler.Json(404, "{}");
+            });
+            serverHasClaimed = false;
+            using var sTo = new WorkBuddySilentClient(() => true, () => true, store, hTimeoutSeq, () => nowUtc, requestTimeout: TimeSpan.FromMilliseconds(40));
+            var rTo1 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 2, 9, 0, 0)), LoadTo, SaveTo, a => a(), sTo);
+            Eq(rTo1.Phase, WorkBuddyCheckinPhase.PendingVerify, "提交后超时且首次复查失败保留 PendingVerify");
+            Eq(sTo.ClaimRequests, 1, "提交超时记录提交 1 次");
+
+            recheckShouldFail = false;
+            nowUtc = nowUtc.AddMinutes(6);
+            var rTo2 = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 2, 9, 6, 0)), LoadTo, SaveTo, a => a(), sTo);
+            Eq(rTo2.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "提交超时后复查仅查询状态即确认成功");
+            Eq(sTo.ClaimRequests, 1, "提交超时后复查不再二次提交");
+
+            // 离线错过 09:00，当天恢复联网后补查领取
+            var offJson = "";
+            var offClaimed = false;
+            var hOff = new StubSilentHttpHandler(req =>
+            {
+                if (req.RequestUri!.AbsolutePath == WorkBuddySilentConstants.EpDailyCheckin) { offClaimed = true; return Task.FromResult(StubSilentHttpHandler.Json(200, "{\"code\":0}")); }
+                return Task.FromResult(StubSilentHttpHandler.Json(200, $"{{\"code\":0,\"data\":{{\"active\":true,\"today_checked_in\":{(offClaimed ? "true" : "false")},\"today_credit\":100}}}}"));
+            });
+            using var sOff = new WorkBuddySilentClient(() => true, () => true, new MemoryWorkBuddyCredentialStore(credCn), hOff, () => new DateTime(2026, 12, 3, 6, 30, 0, DateTimeKind.Utc));
+            var rOffline = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 3, 9, 5, 0), net: false),
+                () => WorkBuddyCheckinState.Parse(offJson), s => { offJson = s.Serialize(); return true; }, a => a(), sOff);
+            Check(!rOffline.Executed && sOff.StatusQueries == 0 && WorkBuddyCheckinState.Parse(offJson).PreSubmitFailures == 0, "离线不发请求也不消耗退避次数");
+            var rOnline = WorkBuddyCheckinEngine.ExecuteOnce(cfg, SilentEnv(new(2026, 12, 3, 14, 30, 0), net: true),
+                () => WorkBuddyCheckinState.Parse(offJson), s => { offJson = s.Serialize(); return true; }, a => a(), sOff);
+            Eq(rOnline.Phase, WorkBuddyCheckinPhase.ConfirmedSuccess, "当天恢复联网后补查并领取成功");
+            Eq(sOff.ClaimRequests, 1, "补查仅提交 1 次");
+        }
+
+        // 7g. 并发保护：8 路并发 ExecuteOnce 只提交 1 次；4 路并发 ReadToday 仅刷新 1 次
+        {
+            var nowUtc = new DateTime(2026, 12, 4, 1, 0, 0, DateTimeKind.Utc);
+            var credExp = new WorkBuddySilentCredential
+            {
+                AccessToken = "exp-tok",
+                RefreshToken = "exp-rt",
+                ExpiresAtUnix = new DateTimeOffset(nowUtc.AddHours(12)).ToUnixTimeSeconds(),
+                Uid = "u-conc",
+                Domain = "codebuddy.cn",
+            };
+            var storeConc = new MemoryWorkBuddyCredentialStore(credExp);
+            var claimedConc = false;
+            var hConc = new StubSilentHttpHandler(async (req, ct) =>
+            {
+                var p = req.RequestUri!.AbsolutePath;
+                if (p == WorkBuddySilentConstants.EpTokenRefresh)
+                {
+                    await Task.Delay(25, ct);
+                    return StubSilentHttpHandler.Json(200, "{\"code\":0,\"data\":{\"accessToken\":\"conc-tok-2\",\"refreshToken\":\"conc-rt-2\",\"expiresIn\":864000}}");
+                }
+                if (p == WorkBuddySilentConstants.EpDailyCheckin)
+                {
+                    await Task.Delay(25, ct);
+                    claimedConc = true;
+                    return StubSilentHttpHandler.Json(200, "{\"code\":0}");
+                }
+                await Task.Delay(15, ct);
+                return StubSilentHttpHandler.Json(200, $"{{\"code\":0,\"data\":{{\"active\":true,\"today_checked_in\":{(claimedConc ? "true" : "false")},\"today_credit\":100}}}}");
+            });
+            using var sConc = new WorkBuddySilentClient(() => true, () => true, storeConc, hConc, () => nowUtc);
+
+            // 4 路并发 ReadToday 触发凭据门控，仅 1 次 refresh
+            var readTasks = Enumerable.Range(0, 4).Select(_ => Task.Run(() => sConc.ReadToday(CancellationToken.None))).ToArray();
+            var readResults = Task.WhenAll(readTasks).GetAwaiter().GetResult();
+            Check(readResults.All(o => o.Status == WorkBuddyProbeStatus.Claimable), "并发状态读取全部成功");
+            Eq(sConc.RefreshRequests, 1, "并发过期读取仅触发 1 次令牌刷新");
+
+            // 8 路并发 ExecuteOnce（模拟互斥锁抢占）仅 1 次 Claim
+            var stateJson = "";
+            var gate = new object();
+            var execTasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+                WorkBuddyCheckinEngine.ExecuteOnce(
+                    cfg,
+                    SilentEnv(new(2026, 12, 4, 9, 5, 0)),
+                    () => { lock (gate) return WorkBuddyCheckinState.Parse(stateJson); },
+                    st => { lock (gate) { stateJson = st.Serialize(); return true; } },
+                    act =>
+                    {
+                        if (!Monitor.TryEnter(gate))
+                            return new(false, false, WorkBuddyCheckinPhase.None, "busy", 0, 0, 0);
+                        try { return act(); }
+                        finally { Monitor.Exit(gate); }
+                    },
+                    sConc))).ToArray();
+            var execResults = Task.WhenAll(execTasks).GetAwaiter().GetResult();
+            Eq(sConc.ClaimRequests, 1, "8 路并发执行全天仅 1 次真实提交");
+            Eq(execResults.Count(r => r.Submitted), 1, "8 路并发仅 1 路报告提交");
+        }
+    }
+}
+
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");
@@ -1110,4 +1890,96 @@ sealed class FakeImap : Stream
     public override void Flush() { }
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
+}
+
+sealed class FakeWorkBuddyClient : IWorkBuddyClient
+{
+    public List<WorkBuddyObservation> Reads { get; init; } = [];
+    public WorkBuddyClaimResult ClaimResult { get; init; } = new(WorkBuddyClaimOutcome.SuccessConfirmed, true);
+    public bool Enabled { get; set; } = true;
+    public bool DisableAfterRead { get; init; }
+    public int ReadCalls { get; private set; }
+    public int ClaimCalls { get; private set; }
+    private int _idx;
+
+    public bool IsEnabled() => Enabled;
+
+    public WorkBuddyObservation ReadToday(CancellationToken ct)
+    {
+        ReadCalls++;
+        if (DisableAfterRead) Enabled = false;
+        if (Reads.Count == 0) return new(WorkBuddyProbeStatus.Ambiguous);
+        return Reads[Math.Min(_idx++, Reads.Count - 1)];
+    }
+
+    public WorkBuddyClaimResult ClaimOnce(string? expectedAccountTag, CancellationToken ct)
+    {
+        if (ClaimResult.Invoked) ClaimCalls++;
+        return ClaimResult;
+    }
+}
+
+sealed class SpyWorkBuddyClient(IWorkBuddyClient inner) : IWorkBuddyClient
+{
+    public int ReadCount { get; private set; }
+    public int ClaimCount { get; private set; }
+    public bool IsEnabled() => inner.IsEnabled();
+    public WorkBuddyObservation ReadToday(CancellationToken ct) { ReadCount++; return inner.ReadToday(ct); }
+    public WorkBuddyClaimResult ClaimOnce(string? expectedAccountTag, CancellationToken ct) { ClaimCount++; return inner.ClaimOnce(expectedAccountTag, ct); }
+}
+
+sealed class MemoryWorkBuddyCredentialStore(WorkBuddySilentCredential? initial = null) : IWorkBuddyCredentialStore
+{
+    private readonly object _gate = new();
+    private WorkBuddySilentCredential? _cred = initial?.Clone();
+    public int SaveCount { get; private set; }
+
+    public WorkBuddySilentCredential? Current { get { lock (_gate) return _cred?.Clone(); } }
+
+    public WorkBuddyCredentialLoadResult Load()
+    {
+        lock (_gate)
+        {
+            return _cred == null
+                ? new(WorkBuddyCredentialLoadStatus.None, null)
+                : new(WorkBuddyCredentialLoadStatus.Ok, _cred.Clone());
+        }
+    }
+
+    public bool TrySave(WorkBuddySilentCredential credential, out string? error)
+    {
+        lock (_gate)
+        {
+            error = null;
+            _cred = credential.Clone();
+            SaveCount++;
+            return true;
+        }
+    }
+
+    public LogoutOutcome Clear(IEnumerable<string> knownCredentialIds)
+    {
+        lock (_gate)
+        {
+            _cred = null;
+            return LogoutOutcome.Removed;
+        }
+    }
+}
+
+sealed class StubSilentHttpHandler : HttpMessageHandler
+{
+    private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _fn;
+
+    public StubSilentHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> fn)
+        => _fn = (req, _) => fn(req);
+
+    public StubSilentHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> fn)
+        => _fn = fn;
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        => _fn(request, cancellationToken);
+
+    public static HttpResponseMessage Json(int status, string json) =>
+        new((System.Net.HttpStatusCode)status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 }

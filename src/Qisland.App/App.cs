@@ -53,6 +53,7 @@ public sealed partial class App : Application
     private MailOtpService? _mail;
     private PeripheralWatcher? _devices;
     private CalendarWatcher? _cal;
+    private WorkBuddyCheckinService? _workBuddy;
     private Updater _upd = null!;
     private DateTime _day = DateTime.Today;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -71,6 +72,7 @@ public sealed partial class App : Application
     public static int Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "hook") return HookRelay.Run(args[1], args.Contains("--approve"));
+        if (args.Length == 1 && args[0] == "--workbuddy-checkin") return WorkBuddyCheckinService.CheckFromCommandLine();
         var snapshot = args.Contains("--snapshot");
         using var mutex = new Mutex(true, snapshot ? @"Local\Qisland.Snapshot" : @"Local\Qisland.Island", out var first);
         if (!first)
@@ -269,8 +271,9 @@ public sealed partial class App : Application
                 _media?.Reconnect();
                 _net?.OnResume();
                 _ykt?.OnResume();
-                await Task.Delay(TimeSpan.FromSeconds(20));   // 等网络
+                await Task.Delay(TimeSpan.FromSeconds(21));   // 等网络（略大于 NetReady 的 20 秒门槛）
                 Interlocked.Exchange(ref _wake, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+                _workBuddy?.OnWake();
             });
         };
         // 改了时区 / 系统时间：DateTime.Now 用的是缓存的时区，不清的话岛上的钟会一直按旧时区走
@@ -280,12 +283,13 @@ public sealed partial class App : Application
             TimeZoneInfo.ClearCachedData();
             Log($"系统时间 / 时区变了：{TimeZoneInfo.Local.Id}");
             _window?.OnResume();
+            _workBuddy?.OnWake();
         });
         // 解锁 / 远程桌面连回来：重新摆位置、确认置顶
         Microsoft.Win32.SystemEvents.SessionSwitch += (_, e) =>
         {
             if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect or Microsoft.Win32.SessionSwitchReason.RemoteConnect)
-                Dispatcher.BeginInvoke(() => _window?.OnResume());
+                Dispatcher.BeginInvoke(() => { _window?.OnResume(); _workBuddy?.OnWake(); });
         };
     }
 
@@ -380,6 +384,8 @@ public sealed partial class App : Application
         catch (Exception ex) { Log("外设电量: " + ex.Message); }
         try { _todo = new TodoFile(_store); _window.Todo = _todo; _todo.Changed += () => _window.SetTodos(_todo.Open); _window.SetTodos(_todo.Open); }
         catch (Exception ex) { Log("待办: " + ex.Message); }
+        try { _workBuddy = new WorkBuddyCheckinService(_store, a => Dispatcher.BeginInvoke(a), () => _window?.SnapshotMode == true || _args.Contains("--demo")); }
+        catch (Exception ex) { Log("WorkBuddy 签到: " + ex.Message); }
         _ime = new ImeWatch();
         _ime.Changed += () => _window.SetIme(_ime.State);
         _ime.Apply();
@@ -415,6 +421,7 @@ public sealed partial class App : Application
             try { _calls?.Tick(_tickN); } catch (Exception ex) { Log("通话: " + ex.Message); }
             if (_tickN % 30 == 3) { try { _cal?.Tick(); } catch (Exception ex) { Log("日历: " + ex.Message); } }
             if (_tickN % 60 == 13) { try { _bt?.Tick(); } catch (Exception ex) { Log("蓝牙: " + ex.Message); } }
+            if (_tickN % 60 == 17) { try { _workBuddy?.Tick(); } catch (Exception ex) { Log("WorkBuddy 签到: " + ex.Message); } }
             if (_tickN % 10 == 9 && FocusMode.Poll()) _window.OnFocusModeChanged();
         };
         _tick.Start();
@@ -479,6 +486,9 @@ public sealed partial class App : Application
             case Features.LockKeys: _volume?.WatchLockKeys(on); break;
             case Features.Calendar: _cal?.Tick(); _window?.OnCalendarChanged(); if (on) _cal?.RefreshNow(); break;
             case Features.Focus: FocusMode.Poll(); _window?.OnFocusModeChanged(); break;
+            case Features.WorkBuddyCheckin: _workBuddy?.OnToggle(); break;
+            case Features.WorkBuddyAutoClaim: _workBuddy?.OnToggle(); break;
+            case Features.WorkBuddySilent: _workBuddy?.OnToggle(); break;
         }
     }
 
@@ -539,6 +549,11 @@ public sealed partial class App : Application
     {
         if (a.Id is "ykt:expired" or "ykt:expired-note") { Dispatcher.BeginInvoke(YuketangLoginOrOut); return true; }
         if (a.Id is "xxt:expired" or "xxt:expired-note") { Dispatcher.BeginInvoke(XuexitongLoginOrOut); return true; }
+        if (a.Id == WorkBuddyCheckinService.ActivityId && _workBuddy?.SilentMode == true)
+        {
+            Dispatcher.BeginInvoke(() => OpenSettings(SettingsWindow.WorkBuddyCategoryIndex));
+            return true;
+        }
         return false;
     }
 
@@ -1044,6 +1059,7 @@ public sealed partial class App : Application
         _privacy?.Dispose();
         _net?.Dispose();
         _bt?.Stop();
+        _workBuddy?.Dispose();
         _inboxWatcher?.Dispose();
         Shutdown();
     }

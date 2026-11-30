@@ -23,6 +23,7 @@ public sealed partial class SettingsWindow : Window
     private readonly ScrollViewer _scroll;
     private readonly List<(string Name, string Glyph, Action<StackPanel> Build)> _cats;
     private int _cat;
+    internal const int WorkBuddyCategoryIndex = 13;
     private static readonly MethodInfo? Opening = typeof(Forms.ToolStripDropDownItem).GetMethod("OnDropDownOpening", BindingFlags.NonPublic | BindingFlags.Instance);
 
     public SettingsWindow(App app, Forms.ContextMenuStrip tray, int category = 0)
@@ -43,7 +44,7 @@ public sealed partial class SettingsWindow : Window
             ("AI 额度", "\uE9D2", AiQuota),
             ("邮箱验证码", "\uE715", MailOtpPage),
             ("设备与状态", "\uE772", DevicesStatus),
-            ("接入其他软件", "\uE71B", p => { Mirror(p, "Codex"); Mirror(p, "接入其他 AI 工具"); Mirror(p, "对其他软件的改动"); }),
+            ("接入其他软件", "\uE71B", p => { Mirror(p, "Codex"); WorkBuddyCheckinSection(p); Mirror(p, "接入其他 AI 工具"); Mirror(p, "对其他软件的改动"); }),
             ("其他", "\uE712", Other),
         ];
         _cat = Math.Clamp(category, 0, _cats.Count - 1);

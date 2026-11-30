@@ -34,6 +34,9 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Qisland.Core\Qisland.Core.csproj" />
+    <Content Include="..\..\integrations\workbuddy-checkin\*.ps1;..\..\integrations\workbuddy-checkin\LICENSE"
+             Link="integrations\workbuddy-checkin\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\qisland.ico" LogicalName="qisland.ico" />

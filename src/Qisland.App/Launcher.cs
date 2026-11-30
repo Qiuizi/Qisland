@@ -37,7 +37,7 @@ public static class Launcher
 
     /// <summary>Hotkey：软件自带的「显示主窗口」快捷键（微信 Ctrl+Alt+W、QQ Ctrl+Alt+Z）。
     /// 这类软件在运行时绝不能再启动一次 exe：微信 4.x 支持多开，会弹出一个新的登录窗口。</summary>
-    private sealed record Target(string[] Processes, string[] Exes, string? Lnk = null, string? Shell = null, byte Hotkey = 0, string? MainTitle = null);
+    private sealed record Target(string[] Processes, string[] Exes, string? Lnk = null, string? Shell = null, byte Hotkey = 0, string? MainTitle = null, string? Scheme = null);
 
     private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
@@ -48,7 +48,7 @@ public static class Launcher
         "deepseek-harness" or "deepseek" => new(["DeepSeek Harness"], [@"D:\Program Files (x86)\DSH\DeepSeek Harness.exe"], "DeepSeek Harness"),
         "doubao" => new(["Doubao", "doubao"], [Path.Combine(Local, "Doubao", "Application", "Doubao.exe")], "豆包"),
         "trae" => new(["Trae", "Trae CN"], [Path.Combine(Local, "Programs", "Trae", "Trae.exe"), Path.Combine(Local, "Programs", "Trae CN", "Trae CN.exe")], "Trae"),
-        "workbuddy" => new(["WorkBuddy"], [Path.Combine(Local, "Programs", "WorkBuddy", "WorkBuddy.exe")], "WorkBuddy"),
+        "workbuddy" => new(["WorkBuddy"], [Path.Combine(Local, "Programs", "WorkBuddy", "WorkBuddy.exe")], "WorkBuddy", Scheme: "workbuddy"),
         "info-station" or "info-deadline" => new(["info-station"], [Path.Combine(Local, "信息监控站", "info-station.exe")], "信息监控站"),
         "coursedesk" or "course" => new(["CourseDesk"], [], "CourseDesk"),
         "jarvis" => new(["CourseWorkspace"], [], "Course Workspace"),
@@ -76,18 +76,37 @@ public static class Launcher
     /// <summary>调试用：只解析跳转目标、写日志，不切前台、不启动、不按快捷键。</summary>
     [ThreadStatic] public static bool DryRun;
 
-    /// <summary>这个来源对应软件的 exe：优先取正在运行的进程，其次登记的安装路径，最后开始菜单快捷方式指向的目标。</summary>
+    /// <summary>这个来源对应软件的 exe：优先取正在运行的进程，其次登记的安装路径、协议注册路径，最后开始菜单快捷方式指向的目标。</summary>
     public static string? ExePath(string source)
     {
         var t = For(source);
         if (t is null) return null;
+        if (RunningExe(t) is { } running) return running;
+        foreach (var exe in t.Exes) if (File.Exists(exe)) return exe;
+        if (SchemeExe(t.Scheme) is { } regExe) return regExe;
+        if (t.Lnk is { } name2 && FindShortcut(name2) is { } lnk) return lnk; // 快捷方式本身也带着同一个图标
+        return null;
+    }
+
+    private static string? RunningExe(Target t)
+    {
         foreach (var name in t.Processes)
             foreach (var p in Process.GetProcessesByName(name))
                 using (p)
                     if (AppIcons.ProcessPath(p.Id) is { } path && File.Exists(path)) return path;
-        foreach (var exe in t.Exes) if (File.Exists(exe)) return exe;
-        if (t.Lnk is { } name2 && FindShortcut(name2) is { } lnk) return lnk; // 快捷方式本身也带着同一个图标
         return null;
+    }
+
+    private static string? SchemeExe(string? scheme)
+    {
+        if (string.IsNullOrEmpty(scheme)) return null;
+        try
+        {
+            using var k = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey($@"{scheme}\shell\open\command");
+            var exe = WorkBuddyCheckinEngine.ExtractExeFromCommand(k?.GetValue("") as string);
+            return exe != null && File.Exists(exe) ? exe : null;
+        }
+        catch { return null; }
     }
 
     /// <summary>
@@ -235,6 +254,12 @@ public static class Launcher
                     App.Log($"打开 {source}: 启动 {exe}");
                     return true;
                 }
+            if ((RunningExe(t) ?? SchemeExe(t.Scheme)) is { } resolved)
+            {
+                Process.Start(new ProcessStartInfo(resolved) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(resolved)! });
+                App.Log($"打开 {source}: 启动 {resolved}");
+                return true;
+            }
             if (t.Shell is { } sh)
             {
                 Process.Start(new ProcessStartInfo("explorer.exe", sh) { UseShellExecute = true });

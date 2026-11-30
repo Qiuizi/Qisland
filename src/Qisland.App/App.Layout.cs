@@ -52,6 +52,7 @@ public sealed partial class App
     internal AiUsageService? UsageService => _usage;
     internal MailOtpService? MailService => _mail;
     internal PeripheralWatcher? DeviceService => _devices;
+    internal WorkBuddyCheckinService? WorkBuddyService => _workBuddy;
     internal IslandWindow? Island => _window;
 
     /// <summary>--snapshot：把精简后的托盘右键菜单离屏画成 PNG（不弹菜单、不建托盘图标）：没有新版本 / 有新版本两张。</summary>
