@@ -1820,6 +1820,52 @@ void Eq<T>(T actual, T expected, string name)
     }
 }
 
+// ───────────── 崩溃诊断 / 自启去重（Qisland.Core/CrashDiagnostics.cs） ─────────────
+{
+    // 转储保留策略：留最新几份、总量封顶、0 字节清掉、别的文件不碰
+    var dir = Path.Combine(Path.GetTempPath(), "qisland-selftest-dumps-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var t0 = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 5; i++)
+        {
+            var f = Path.Combine(dir, $"qisland-crash-{i}.dmp");
+            File.WriteAllBytes(f, new byte[1000 * (i + 1)]);
+            File.SetLastWriteTimeUtc(f, t0.AddMinutes(i));
+        }
+        File.WriteAllBytes(Path.Combine(dir, "qisland-crash-empty.dmp"), []);
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "qisland-crash-empty.dmp"), t0.AddMinutes(10));
+        File.WriteAllBytes(Path.Combine(dir, "qisland-ui-0.dmp"), new byte[500]);
+        File.WriteAllText(Path.Combine(dir, "notes.txt"), "keep");
+        var n = DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, long.MaxValue);
+        Eq(n, 3, "转储保留：删掉 0 字节的 + 超出 3 份的最旧 2 份");
+        Check(File.Exists(Path.Combine(dir, "qisland-crash-4.dmp")) && File.Exists(Path.Combine(dir, "qisland-crash-3.dmp")) && File.Exists(Path.Combine(dir, "qisland-crash-2.dmp")), "转储保留：留下最新 3 份");
+        Check(!File.Exists(Path.Combine(dir, "qisland-crash-0.dmp")) && !File.Exists(Path.Combine(dir, "qisland-crash-1.dmp")) && !File.Exists(Path.Combine(dir, "qisland-crash-empty.dmp")), "转储保留：最旧的和空文件被删");
+        Check(File.Exists(Path.Combine(dir, "qisland-ui-0.dmp")) && File.Exists(Path.Combine(dir, "notes.txt")), "转储保留：别的前缀 / 别的文件不碰");
+        // 总量封顶：5000 + 4000 > 6000，只留最新的 5000（最新一份总是保留）
+        Eq(DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, 6000), 2, "转储保留：总量封顶删旧的");
+        Check(Directory.GetFiles(dir, "qisland-crash-*.dmp").Length == 1 && File.Exists(Path.Combine(dir, "qisland-crash-4.dmp")), "转储保留：封顶后只剩最新一份");
+        Eq(DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, 1), 0, "转储保留：最新一份即使超过封顶也保留");
+        Eq(DumpRetention.Prune(Path.Combine(dir, "nope"), "*.dmp", 3, 1), 0, "转储保留：目录不存在返回 0");
+    }
+    finally { try { Directory.Delete(dir, true); } catch { } }
+    Eq(DumpRetention.SafeReason("unhandled"), "unhandled", "转储原因：普通字母原样");
+    Eq(DumpRetention.SafeReason(@"..\..\evil path"), "evilpath", "转储原因：路径分隔符和空格被去掉");
+    Eq(DumpRetention.SafeReason(""), "unknown", "转储原因：空给 unknown");
+
+    // 运行标记
+    var started = new DateTime(2026, 12, 2, 9, 11, 17, DateTimeKind.Local);
+    var mk = RunMarker.Format(36304, started, "5.1.0");
+    var pm = RunMarker.Parse(mk);
+    Check(pm is { Pid: 36304, Version: "5.1.0" } && pm.Value.Started == started, "运行标记：写出再读回");
+    Check(RunMarker.Parse(null) is null && RunMarker.Parse("") is null && RunMarker.Parse("garbage\nx=1") is null, "运行标记：空 / 损坏读不出");
+    Check(RunMarker.Leftover(null, (_, _) => false, null) is null, "运行标记：没有标记不报");
+    Check(RunMarker.Leftover("garbage", (_, _) => false, null) is null, "运行标记：损坏不报");
+    Check(RunMarker.Leftover(mk, (_, _) => true, null) is null, "运行标记：进程还活着不报（重启竞争）");
+    var left = RunMarker.Leftover(mk, (pid, st) => pid == 1, new DateTime(2026, 12, 2, 23, 30, 0));
+    Check(left != null && left.Contains("pid 36304") && left.Contains("v5.1.0") && left.Contains("2026-12-02 23:30:00") && left.Contains("没有走完正常退出流程"), "运行标记：进程没了就说清上次异常退出");
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");

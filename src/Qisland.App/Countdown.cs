@@ -218,7 +218,9 @@ public static class Autostart
         try { RegisterApplicationRestart("--restarted", 0); } catch { }
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
+            App.Crashing = true;
             App.Log("崩溃，自动重启: " + e.ExceptionObject);
+            CrashDumps.TryWrite("unhandled");   // 先留转储（只存本机），再拉起新进程
             RestartSelf();
         };
     }
