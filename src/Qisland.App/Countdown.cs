@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+using System.Globalization;
+using Qisland.Core;
 using System.IO;
 using System.Windows.Threading;
 
@@ -134,14 +135,43 @@ public static class Autostart
 
     private static bool TaskExists() { Schtasks($"/query /tn {TaskName}", out var c); return c == 0; }
 
-    /// <summary>默认打开；用户在托盘里关掉过就尊重他的选择。启动时从不弹 UAC，只在托盘里切换时弹。</summary>
+    /// <summary>
+    /// 默认打开；用户在托盘里关掉过就尊重他的选择。启动时从不弹 UAC，只在托盘里切换时弹。
+    /// 计划任务 \Qisland 和 Run 键里的 Qisland 项只留一个：任务指向当前 exe 或另一个还在的安装，Run 项就是重复的，清掉；
+    /// 没有可用的任务时，Run 项缺失或指向别的路径（比如跑过的测试构建、挪走的旧目录）就改成当前 exe。只动名字叫 Qisland、程序名是 Qisland.exe 的那一项。
+    /// </summary>
     public static void EnsureDefault()
     {
-        if (File.Exists(OffFlag)) return;
-        if (TaskOk()) { if (RunOk()) SetRun(false); return; }
-        if (!RunOk()) SetRun(true);
+        try
+        {
+            var xml = Schtasks($"/query /tn {TaskName} /xml", out var code);
+            var task = code == 0 ? AutostartPolicy.ClassifyTask(xml, Exe, File.Exists) : TaskTarget.None;
+            var run = ReadRun();
+            switch (AutostartPolicy.DecideRun(File.Exists(OffFlag), task, run, Exe))
+            {
+                case RunAction.Delete:
+                    SetRun(false);
+                    App.Log($"自启：清掉了重复 / 过期的 Run 项（原来指向 {AutostartPolicy.ExePathOf(run)}；计划任务：{task}，自启{(File.Exists(OffFlag) ? "已关" : "开着")}）");
+                    break;
+                case RunAction.SetCurrent:
+                    SetRun(true);
+                    App.Log($"自启：Run 项改为当前程序（原来：{(run is null ? "没有" : AutostartPolicy.ExePathOf(run))}；计划任务：{task}）");
+                    break;
+            }
+            if (task == TaskTarget.OtherMissing) App.Log("自启：计划任务指向的程序已经不存在，登录时拉不起来；在托盘里重新打开一次「开机自启」可以改成当前位置");
+        }
+        catch (Exception ex) { App.Log("自启检查: " + ex.Message); }
     }
 
+    private static string? ReadRun()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey);
+            return k?.GetValue(Name) as string;
+        }
+        catch { return null; }
+    }
     private static bool CreateTask()
     {
         var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;

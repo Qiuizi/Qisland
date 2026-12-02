@@ -1865,6 +1865,42 @@ void Eq<T>(T actual, T expected, string name)
     Check(RunMarker.Leftover(mk, (_, _) => true, null) is null, "运行标记：进程还活着不报（重启竞争）");
     var left = RunMarker.Leftover(mk, (pid, st) => pid == 1, new DateTime(2026, 12, 2, 23, 30, 0));
     Check(left != null && left.Contains("pid 36304") && left.Contains("v5.1.0") && left.Contains("2026-12-02 23:30:00") && left.Contains("没有走完正常退出流程"), "运行标记：进程没了就说清上次异常退出");
+
+    // Run 项 / 计划任务命令解析
+    Eq(AutostartPolicy.ExePathOf("\"D:\\a b\\Qisland.exe\" --autostart"), "D:\\a b\\Qisland.exe", "Run 值：带引号的路径（含空格）");
+    Eq(AutostartPolicy.ExePathOf("C:\\x\\Qisland.exe --autostart"), "C:\\x\\Qisland.exe", "Run 值：不带引号");
+    Check(AutostartPolicy.ExePathOf("") is null && AutostartPolicy.ExePathOf(null) is null && AutostartPolicy.ExePathOf("\"unterminated") is null && AutostartPolicy.ExePathOf("notanexe") is null, "Run 值：空 / 残缺返回 null");
+    var xml = "<Task><Actions><Exec><Command>D:\\p &amp; q\\Qisland.exe</Command><Arguments>--autostart</Arguments></Exec></Actions></Task>";
+    Eq(AutostartPolicy.TaskCommand(xml), "D:\\p & q\\Qisland.exe", "任务 XML：Command 解 XML 转义");
+    Check(AutostartPolicy.TaskCommand("<Task/>") is null && AutostartPolicy.TaskCommand(null) is null, "任务 XML：没有 Command 返回 null");
+    Check(AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.EndsWith("\\x.exe") && !AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.Contains('%'), "任务 XML：展开环境变量");
+    Check(AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "d:\\a\\qisland.EXE") && !AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "D:\\B\\Qisland.exe") && !AutostartPolicy.SamePath(null, "x"), "路径比较：忽略大小写、不同目录不等");
+
+    const string cur = @"C:\Apps\Qisland\app\Qisland.exe";
+    const string stale = @"C:\Dev\Qisland\bin\Verify\Qisland.exe";
+    string TaskXml(string exe) => $"<Task><Actions><Exec><Command>{exe}</Command></Exec></Actions></Task>";
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(cur), cur, _ => true), TaskTarget.Current, "任务：指向当前 exe");
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, p => p == stale), TaskTarget.OtherExisting, "任务：指向另一个还在的安装");
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, _ => false), TaskTarget.OtherMissing, "任务：指向已不存在的路径");
+    Eq(AutostartPolicy.ClassifyTask(null, cur, _ => true), TaskTarget.None, "任务：不存在");
+
+    // Run 项决策矩阵（本次真实现场：任务指向 app\，Run 指向另一处的旧验证构建）
+    var staleRun = $"\"{stale}\" --autostart"; var curRun = $"\"{cur}\" --autostart";
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, staleRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向旧构建 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, curRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向当前（重复）→ 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, null, cur), RunAction.Leave, "决策：任务正常 + 没有 Run → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur), RunAction.Delete, "决策：任务属于另一个安装 + 本程序的 Run 重复 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur), RunAction.SetCurrent, "决策：没有任务 + Run 指向旧构建 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, staleRun, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 + Run 过期 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, null, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 → 补 Run");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, staleRun, cur), RunAction.Delete, "决策：自启关着 + Run 残留 → 清掉");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, null, cur), RunAction.Leave, "决策：自启关着 + 没有 Run → 不补");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"C:\\Other\\NotMine.exe\" --x", cur), RunAction.Leave, "决策：名字叫 Qisland 但程序不是 Qisland.exe → 不碰");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.Current, "garbage", cur), RunAction.Leave, "决策：值解析不出程序 → 不碰");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"c:\\APPS\\QISLAND\\APP\\QISLAND.EXE\"", cur), RunAction.Leave, "决策：大小写不同的同一路径视为当前");
 }
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;

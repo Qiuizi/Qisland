@@ -79,3 +79,70 @@ public static class RunMarker
         return $"上次运行（pid {m.Value.Pid}{ver}，启动于 {started}）没有走完正常退出流程，日志最后写入 {last}：多半是被结束进程 / 断电 / 系统强杀，或原生层崩溃（没有托管异常记录）";
     }
 }
+
+/// <summary>开机自启的去重规则：计划任务 \Qisland 和 HKCU\...\Run 里的 Qisland 项只留一个，且 Run 项不能指向别的 Qisland.exe。</summary>
+public enum TaskTarget { None, Current, OtherExisting, OtherMissing }
+public enum RunAction { Leave, Delete, SetCurrent }
+
+public static class AutostartPolicy
+{
+    private static readonly Regex CommandRx = new(@"<Command>\s*(.*?)\s*</Command>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>从 Run 项的值（<c>"C:\x\Qisland.exe" --autostart</c> 或不带引号的路径）里取出 exe 路径。</summary>
+    public static string? ExePathOf(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return null;
+        var s = command.Trim();
+        if (s[0] == '"')
+        {
+            var end = s.IndexOf('"', 1);
+            return end > 1 ? s[1..end] : null;
+        }
+        var i = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return i > 0 ? s[..(i + 4)] : null;
+    }
+
+    /// <summary>计划任务 XML 里 <c>&lt;Command&gt;</c> 的程序路径（解 XML 转义、展开环境变量）。</summary>
+    public static string? TaskCommand(string? taskXml)
+    {
+        if (string.IsNullOrWhiteSpace(taskXml)) return null;
+        var m = CommandRx.Match(taskXml);
+        if (!m.Success) return null;
+        var v = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim().Trim('"');
+        return v.Length == 0 ? null : Environment.ExpandEnvironmentVariables(v);
+    }
+
+    public static bool SamePath(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
+        catch { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+    }
+
+    public static TaskTarget ClassifyTask(string? taskXml, string currentExe, Func<string, bool> exists)
+    {
+        var cmd = TaskCommand(taskXml);
+        if (cmd is null) return TaskTarget.None;
+        if (SamePath(cmd, currentExe)) return TaskTarget.Current;
+        return exists(cmd) ? TaskTarget.OtherExisting : TaskTarget.OtherMissing;
+    }
+
+    /// <summary>
+    /// 启动时对 Run 项该做什么。只处理名字叫 Qisland、程序名也是 Qisland.exe 的那一项（别的软件写的不碰）。
+    /// 自启关着：残留的 Run 项清掉。计划任务指向当前 exe 或另一个还在的安装：Run 项是重复的，清掉。
+    /// 没有可用的计划任务：Run 项缺失或指向别的路径时，改成当前 exe。
+    /// </summary>
+    public static RunAction DecideRun(bool autostartOff, TaskTarget task, string? runValue, string currentExe)
+    {
+        var has = !string.IsNullOrWhiteSpace(runValue);
+        if (has)
+        {
+            var exe = ExePathOf(runValue);
+            if (exe is null || !string.Equals(Path.GetFileName(exe), "Qisland.exe", StringComparison.OrdinalIgnoreCase)) return RunAction.Leave;
+        }
+        if (autostartOff) return has ? RunAction.Delete : RunAction.Leave;
+        if (task is TaskTarget.Current or TaskTarget.OtherExisting) return has ? RunAction.Delete : RunAction.Leave;
+        if (!has) return RunAction.SetCurrent;
+        return SamePath(ExePathOf(runValue), currentExe) ? RunAction.Leave : RunAction.SetCurrent;
+    }
+}
