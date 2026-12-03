@@ -13,9 +13,9 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\qisland.ico</ApplicationIcon>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>5.1.1</Version>
-    <FileVersion>5.1.1.0</FileVersion>
-    <InformationalVersion>5.1.1</InformationalVersion>
+    <Version>5.2.0</Version>
+    <FileVersion>5.2.0.0</FileVersion>
+    <InformationalVersion>5.2.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Qisland</Product>
     <Company>Qisland.App</Company>
