@@ -24,21 +24,28 @@ public sealed partial class SettingsWindow
     internal static readonly Color L2Color = Color.FromRgb(0x40, 0xC8, 0xE0);
     internal static readonly Color L3Color = Color.FromRgb(0xFF, 0x9F, 0x0A);
     private static Brush Br(Color c, byte a = 0xFF) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, c.R, c.G, c.B)));
+    /// <summary>浅色背景下适当加深青/绿/橙前景，避免亮色底看字发虚。</summary>
+    internal static Color ReadableAccent(Color c)
+    {
+        if (DialogKit.Dark) return c;
+        return Color.FromRgb((byte)(c.R * 0.62), (byte)(c.G * 0.62), (byte)(c.B * 0.62));
+    }
 
     /// <summary>分级徽章：青色盾牌 = L2 安全卡片；琥珀色感叹号 = L3 高级插件。</summary>
     internal static Border TierBadge(PluginTier tier, bool compact = false)
     {
         var l2 = tier == PluginTier.Declarative;
         var c = l2 ? L2Color : L3Color;
+        var fg = ReadableAccent(c);
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        sp.Children.Add(new TextBlock { Text = l2 ? "\uEA18" : "\uE7BA", FontFamily = DialogKit.Icons, FontSize = 10.5, Foreground = Br(c), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 5, 0) });
-        var t = DialogKit.Text(l2 ? (compact ? "安全卡片 · L2" : "安全卡片 · L2 · 纯配置") : (compact ? "高级插件 · L3" : "高级插件 · L3 · 未沙箱"), 11, FontWeights.SemiBold, Br(c));
+        sp.Children.Add(new TextBlock { Text = l2 ? "\uEA18" : "\uE7BA", FontFamily = DialogKit.Icons, FontSize = 10.5, Foreground = Br(fg), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 5, 0) });
+        var t = DialogKit.Text(l2 ? (compact ? "安全卡片 · L2" : "安全卡片 · L2 · 纯配置") : (compact ? "高级插件 · L3" : "高级插件 · L3 · 未沙箱"), 11, FontWeights.SemiBold, Br(fg));
         t.TextWrapping = TextWrapping.NoWrap;
         sp.Children.Add(t);
         return new Border
         {
             Child = sp, CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2.5, 8, 3), Margin = new Thickness(0, 0, 6, 4),
-            Background = Br(c, 0x22), BorderBrush = Br(c, 0x55), BorderThickness = new Thickness(0.8),
+            Background = Br(c, DialogKit.Dark ? (byte)0x22 : (byte)0x1E), BorderBrush = Br(fg, 0x55), BorderThickness = new Thickness(0.8),
             ToolTip = l2 ? "无代码：Qisland 只按 plugin.json 的声明去拉数据、画卡片，只能访问它声明的 ≤3 个 HTTPS 域名" : "会在你的电脑上运行脚本或程序，没有沙箱，只安装你信任来源的插件",
         };
     }
@@ -93,23 +100,26 @@ public sealed partial class SettingsWindow
 
         // 操作
         var bar = new WrapPanel { Margin = new Thickness(-8, 0, 0, 4) };
-        bar.Children.Add(DialogKit.Button("导入 ZIP…", () =>
+        bar.Children.Add(DialogKit.Button("导入 ZIP / JSON…", () =>
         {
-            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Qisland 插件 (*.zip)|*.zip", Title = "导入插件" };
+            var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "Qisland 插件 (*.zip;plugin.json;*.json)|*.zip;*.json", Title = "导入插件 ZIP 或 plugin.json" };
             if (dlg.ShowDialog(this) != true) return;
-            _plMsg = host.Import(dlg.FileName);
+            _plMsg = host.ImportAny(dlg.FileName);
             _plMsgBad = !_plMsg.StartsWith("已", StringComparison.Ordinal);
             Render();
         }, primary: true));
-        bar.Children.Add(DialogKit.Button("新建卡片模板", () =>
+        bar.Children.Add(DialogKit.Button("做一个插件", () =>
         {
-            try { var id = host.CreateTemplate(); _plOpen = id; _plMsg = $"已在插件文件夹建好 {id}\\plugin.json（纯 JSON，默认关闭）"; _plMsgBad = false; }
-            catch (Exception ex) { _plMsg = "新建失败：" + ex.Message; _plMsgBad = true; }
-            Render();
+            PluginWorkshopWindow.ForNewFromTemplate(host, this, () =>
+            {
+                _plMsg = "已保存插件草稿";
+                _plMsgBad = false;
+                if (IsLoaded) Render();
+            }).ShowDialog();
         }));
         bar.Children.Add(DialogKit.Button("打开插件文件夹", () =>
         {
-            try { Directory.CreateDirectory(PluginHost.UserDir); Process.Start(new ProcessStartInfo(PluginHost.UserDir) { UseShellExecute = true }); }
+            try { Directory.CreateDirectory(host.PluginRootDir); Process.Start(new ProcessStartInfo(host.PluginRootDir) { UseShellExecute = true }); }
             catch (Exception ex) { App.Log("打开插件文件夹: " + ex.Message); }
         }));
         bar.Children.Add(DialogKit.Button("重新扫描", () => { host.Reload(); _plMsg = null; Render(); }));
@@ -120,8 +130,8 @@ public sealed partial class SettingsWindow
             p.Children.Add(new Border { Child = m, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 6, 0, 2), Background = _plMsgBad ? Br(Color.FromRgb(0xFF, 0x45, 0x3A), 0x1C) : DialogKit.Faint });
         }
 
-        var official = host.Installed.Where(e => e.Official).ToList();
-        var mine = host.Installed.Where(e => !e.Official).ToList();
+        var official = host.Installed.Where(host.IsOfficialOrigin).ToList();
+        var mine = host.Installed.Where(e => !host.IsOfficialOrigin(e)).ToList();
         p.Children.Add(Section(official.Count > 0 ? $"官方 · {official.Count} 张安全卡片（默认关闭，打开就能用）" : "官方"));
         if (official.Count == 0)
         {
@@ -168,17 +178,23 @@ public sealed partial class SettingsWindow
 
         var chips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
         chips.Children.Add(TierBadge(m.Tier, compact: true));
-        if (e.Official) chips.Children.Add(Chip("\uE73E", "官方", Br(Color.FromRgb(0x0A, 0x84, 0xFF)), Br(Color.FromRgb(0x0A, 0x84, 0xFF), 0x1E)));
-        if (e.Receipt is { } rc) chips.Children.Add(rc.Verified ? Chip("\uEA18", "市场 · 已验签", Br(Color.FromRgb(0x0A, 0x84, 0xFF)), Br(Color.FromRgb(0x0A, 0x84, 0xFF), 0x1E)) : Chip("\uE7BA", "第三方源 · 未验签", Br(L3Color), Br(L3Color, 0x1C)));
+        if (host.IsOfficialOrigin(e)) chips.Children.Add(Chip("\uE73E", "官方制作", Br(ReadableAccent(Color.FromRgb(0x0A, 0x84, 0xFF))), Br(Color.FromRgb(0x0A, 0x84, 0xFF), 0x1E)));
+        else if (host.IsCommunityVerified(e)) chips.Children.Add(Chip("\uEA18", "社区制作 · 已审核", Br(ReadableAccent(Color.FromRgb(0x30, 0xD1, 0x58))), Br(Color.FromRgb(0x30, 0xD1, 0x58), 0x1C)));
+        else if (e.Receipt is { } rc) chips.Children.Add(rc.Verified ? Chip("\uEA18", rc.SourceName + " · 已验签", Br(ReadableAccent(Color.FromRgb(0x0A, 0x84, 0xFF))), Br(Color.FromRgb(0x0A, 0x84, 0xFF), 0x1E)) : Chip("\uE7BA", "第三方源 · 未验签", Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C)));
+        else chips.Children.Add(Chip("\uE70F", "本机自制"));
+        chips.Children.Add(m.UsageMode == "companion"
+            ? Chip("\uE71B", "需要配套程序产生事件", Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C))
+            : Chip("\uE73E", "安装即可用", Br(ReadableAccent(Color.FromRgb(0x30, 0xD1, 0x58))), Br(Color.FromRgb(0x30, 0xD1, 0x58), 0x1A)));
+        if (m.DerivedFrom is { } df) chips.Children.Add(Chip("\uE8C8", "基于模板 " + df.Id));
         if (m.Tier == PluginTier.Declarative)
         {
-            if (m.Domains.Count == 0 && m.LocalSources.Count == 0) chips.Children.Add(Chip("\uE8CE", "不联网", Br(Color.FromRgb(0x30, 0xD1, 0x58)), Br(Color.FromRgb(0x30, 0xD1, 0x58), 0x1C)));
+            if (m.Domains.Count == 0 && m.LocalSources.Count == 0) chips.Children.Add(Chip("\uE8CE", "不联网", Br(ReadableAccent(Color.FromRgb(0x30, 0xD1, 0x58))), Br(Color.FromRgb(0x30, 0xD1, 0x58), 0x1C)));
             foreach (var d in m.Domains) chips.Children.Add(Chip("\uE774", d));
-            foreach (var l in m.LocalSources) chips.Children.Add(Chip("\uE977", "本机 " + l, Br(L3Color), Br(L3Color, 0x1C)));
+            foreach (var l in m.LocalSources) chips.Children.Add(Chip("\uE977", "本机 " + l, Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C)));
         }
         else
         {
-            chips.Children.Add(Chip("\uE756", "运行 " + m.Entry, Br(L3Color), Br(L3Color, 0x1C)));
+            chips.Children.Add(Chip("\uE756", "运行 " + m.Entry, Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C)));
             chips.Children.Add(Chip("\uE72E", m.Sha256.Length > 0 ? "SHA-256 已声明" : "未声明 SHA-256"));
         }
         info.Children.Add(chips);
@@ -250,16 +266,12 @@ public sealed partial class SettingsWindow
     {
         var m = e.Manifest;
         var sp = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-        // 预览：和岛上一样的卡片底色
+        // 预览：和当前岛的外观完全一致的胶囊 + 卡片衬底
         if (host.View(e) is { } view)
         {
-            var preview = new Border
-            {
-                Width = 372, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(Theme.CardRadius), Padding = new Thickness(14, 12, 14, 12),
-                Background = Theme.IsGlass ? Br(Color.FromRgb(0x2C, 0x2C, 0x2E)) : Theme.Card,
-                Child = CardRenderer.Build(view, a => { if (a.Kind == "refresh") { host.Refresh(e); RenderSoon(); } else CardRenderer.Open(a); }),
-            };
-            var frame = new Border { Child = preview, Background = Br(Colors.Black, DialogKit.Dark ? (byte)0x40 : (byte)0xE0), CornerRadius = new CornerRadius(Theme.CardRadius + 8), Padding = new Thickness(8), HorizontalAlignment = HorizontalAlignment.Left };
+            var frame = CardRenderer.WrapPreview(
+                CardRenderer.Build(view, a => { if (a.Kind == "refresh") { host.Refresh(e); RenderSoon(); } else CardRenderer.Open(a); }),
+                372);
             sp.Children.Add(frame);
             var cap = Small(e.Tier == PluginTier.Declarative ? "预览 · 打开后它会作为整行组件出现在岛的组件页，可在「布局与 DIY」里拖动排序" : "预览 · 高级插件的卡片来自它程序的输出");
             cap.FontSize = 11; cap.Margin = new Thickness(2, 6, 0, 0);
@@ -275,11 +287,7 @@ public sealed partial class SettingsWindow
                 FrameworkElement input;
                 if (f.Type == "select")
                 {
-                    var cb = new ComboBox { Width = 200, Height = 30, FontFamily = Theme.Text, FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center };
-                    foreach (var o in f.Options) cb.Items.Add(o);
-                    cb.SelectedItem = values.TryGetValue(f.Key, out var cur) ? cur : f.Default;
-                    cb.SelectionChanged += (_, _) => values[f.Key] = cb.SelectedItem as string ?? f.Default;
-                    input = cb;
+                    input = DialogKit.Combo(f.Options, values.TryGetValue(f.Key, out var cur) ? cur : f.Default, v => values[f.Key] = v, 200);
                 }
                 else
                 {
@@ -301,6 +309,27 @@ public sealed partial class SettingsWindow
                 Render();
             }, primary: true));
         if (host.IsEnabled(e)) bar.Children.Add(DialogKit.Button("立即刷新", () => { host.Refresh(e); RenderSoon(); }));
+        if (e.Tier == PluginTier.Declarative && host.GetManifestJson(e) is { } cloneJson)
+            bar.Children.Add(DialogKit.Button("复制并修改", () =>
+            {
+                new PluginWorkshopWindow(host, cloneJson, isCloningFromExisting: true, owner: this, onSaved: () =>
+                {
+                    _plMsg = $"已基于「{m.Name}」创建新插件草稿"; _plMsgBad = false;
+                    if (IsLoaded) Render();
+                }).ShowDialog();
+            }));
+        if (e.Tier == PluginTier.Declarative && !host.IsOfficialOrigin(e) && host.GetManifestJson(e) is { } editJson)
+            bar.Children.Add(DialogKit.Button("在工坊编辑", () =>
+            {
+                new PluginWorkshopWindow(host, editJson, isCloningFromExisting: false, owner: this, onSaved: () =>
+                {
+                    _plMsg = $"已更新「{m.Name}」"; _plMsgBad = false;
+                    if (IsLoaded) Render();
+                }, editingExistingId: e.Id, assetSourceDir: e.Dir).ShowDialog();
+            }));
+        if (!host.IsOfficialOrigin(e) && e.Dir != null)
+            bar.Children.Add(DialogKit.Button("导出投稿…", () => new PluginExportWindow(host, e, this).ShowDialog()));
+        bar.Children.Add(DialogKit.Button("反馈问题", () => OpenInstalledFeedback(host, e)));
         if (e.Dir != null) bar.Children.Add(DialogKit.Button("打开插件目录", () =>
         {
             try { Process.Start(new ProcessStartInfo(e.Dir) { UseShellExecute = true })?.Dispose(); }
@@ -317,6 +346,33 @@ public sealed partial class SettingsWindow
         }, danger: true));
         if (bar.Children.Count > 0) sp.Children.Add(bar);
         return sp;
+    }
+
+    private void OpenInstalledFeedback(PluginHost host, PluginEntry e)
+    {
+        var m = e.Manifest;
+        var market = _app.Market;
+        if (market != null && market.Listings.FirstOrDefault(x => string.Equals(x.Item.Id, e.Id, StringComparison.OrdinalIgnoreCase)) is { } found)
+        {
+            new PluginMarketDetailWindow(found, market.StateOf(found), Updater.Current, this).ShowDialog();
+            return;
+        }
+        var isOfficial = host.IsOfficialOrigin(e);
+        var isCommunityVerified = host.IsCommunityVerified(e);
+        var item = new MarketItem(
+            m.Id, m.Name, m.Version, m.Tier,
+            string.IsNullOrEmpty(m.Category) ? "productivity" : m.Category,
+            m.Author, m.Description, m.Icon, "", e.PackageSha256,
+            new MarketPermissions(m.Domains, m.LocalSources, m.Tier == PluginTier.Process),
+            "5.0.0", m.Homepage,
+            isOfficial ? "official" : "community",
+            m.UsageMode, m.CompanionNote, m.Maintainer, m.IsTemplate, false, m.DerivedFrom?.Id ?? "");
+        var src = e.Receipt is { } rc
+            ? new MarketSource(rc.SourceName, rc.SourceUrl, isOfficial || isCommunityVerified)
+            : new MarketSource("本机安装", "", isOfficial);
+        var synthetic = new MarketListing(item, src, isOfficial || isCommunityVerified, e.Bundled);
+        var st = new MarketService.ItemState(MarketState.Installed, m.Version, e, null, host.IsEnabled(e), null);
+        new PluginMarketDetailWindow(synthetic, st, Updater.Current, this).ShowDialog();
     }
 
     // ───────────── 权限确认弹窗 ─────────────
@@ -433,6 +489,8 @@ public sealed partial class SettingsWindow
         async Task Save(UIElement content, string name, double width)
         {
             var host2 = new Border { Background = DialogKit.Surface, Padding = new Thickness(22, 20, 22, 14), Child = content, CornerRadius = new CornerRadius(18), Width = width };
+            TextOptions.SetTextFormattingMode(host2, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(host2, TextRenderingMode.Grayscale);
             host2.Measure(new Size(width, double.PositiveInfinity));
             host2.Arrange(new Rect(host2.DesiredSize));
             host2.UpdateLayout();

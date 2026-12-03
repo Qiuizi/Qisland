@@ -25,6 +25,8 @@ internal sealed class PluginEntry
     public string? LoadError { get; init; }
     /// <summary>5.0 市场：包的 SHA-256（JSON 按规整字节，zip 按安装时记下的原包），撤销名单按它精确命中。</summary>
     public string PackageSha256 { get; init; } = "";
+    /// <summary>安装目录下真实内容（不含 .market.json / plugins-state.json）的确定性内容指纹。</summary>
+    public string DirContentDigest { get; init; } = "";
     /// <summary>从插件市场装的才有：来源、验没验签、包哈希。手动导入 / 新建的为 null。</summary>
     public MarketReceipt? Receipt { get; init; }
     /// <summary>编进程序里的官方插件（没有目录，不能删除，只能「卸载」= 从已安装里隐藏）。</summary>
@@ -41,9 +43,20 @@ internal sealed class PluginEntry
     public string? LastError { get; set; }
     public DateTime? LastOk { get; set; }
     public bool Running { get; set; }
+    public Task? ActiveRun { get; set; }
     public string Signature { get; set; } = "";
     public string BodyHash { get; set; } = "";
 }
+
+/// <summary>宿主专属保存的市场已验证安装记录：与磁盘实际内容摘要绑定，防止落盘修改或旁挂假回执冒充。</summary>
+internal sealed record VerifiedInstallRecord(
+    string Id,
+    string Version,
+    string PackageSha256,
+    string ContentDigest,
+    string SourceUrl,
+    bool OfficialSource,
+    string Origin);
 
 /// <summary>每个插件的用户状态：开关、上次确认的授权、参数、逐项同意的本机数据源。存在 plugins-state.json。</summary>
 internal sealed class PluginUserState
@@ -56,10 +69,20 @@ internal sealed class PluginUserState
     public bool Hidden { get; set; }
     /// <summary>命中撤销名单时的原因；不为空就强制停用、不能再打开。</summary>
     public string? Revoked { get; set; }
+    /// <summary>经官方/市场验签安装时由宿主记下的内容指纹与版本绑定记录；本地导入或修改时清空。</summary>
+    public VerifiedInstallRecord? VerifiedInstall { get; set; }
 }
 
 /// <summary>插件目录里的 .market.json：从哪个索引源装的、验没验签、原包哈希。</summary>
-internal sealed record MarketReceipt(string SourceName, string SourceUrl, bool Verified, string Sha256, string Version, DateTimeOffset InstalledAt)
+internal sealed record MarketReceipt(
+    string SourceName,
+    string SourceUrl,
+    bool Verified,
+    string Sha256,
+    string Version,
+    DateTimeOffset InstalledAt,
+    bool OfficialSource = false,
+    string Origin = "community")
 {
     public const string FileName = ".market.json";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -89,11 +112,20 @@ internal sealed class PluginHost
     public static string UserDir => Path.Combine(App.DataDir, "plugins");
     private static string StateFile => Path.Combine(App.DataDir, "plugins-state.json");
     public static readonly string[] OfficialIds = ["github-repo-radar", "countdown-milestone", "exchange-rate-watch", "hn-top-pulse", "npm-package-stats", "quick-dev-links"];
+    public static readonly string[] StarterIds = ["my-days-countdown", "software-release-watch", "long-task-watch", "ai-task-handoff"];
+
+    public static bool IsReservedOfficialId(string id) =>
+        OfficialIds.Contains(id, StringComparer.OrdinalIgnoreCase) || StarterIds.Contains(id, StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions StateJson = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly string UserAgent = $"Qisland/{Updater.Current} (+https://github.com/Qiuizi/Qisland; declarative-card)";
 
     private readonly Dispatcher _ui;
+    private readonly string _dataDir;
+    private string InstanceUserDir => Path.Combine(_dataDir, "plugins");
+    private string InstanceStateFile => Path.Combine(_dataDir, "plugins-state.json");
+    public string PluginRootDir => InstanceUserDir;
+
     private readonly List<PluginEntry> _all = [];
     private Dictionary<string, PluginUserState> _state = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _tick;
@@ -111,10 +143,13 @@ internal sealed class PluginHost
 
     public IReadOnlyList<PluginEntry> All => _all;
 
-    public PluginHost(Dispatcher ui)
+    public PluginHost(Dispatcher ui) : this(ui, null) { }
+
+    internal PluginHost(Dispatcher ui, string? dataDir = null)
     {
         _ui = ui;
-        Current = this;
+        _dataDir = string.IsNullOrWhiteSpace(dataDir) ? App.DataDir : dataDir;
+        if (string.IsNullOrWhiteSpace(dataDir)) Current = this;
         _tick = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromSeconds(15) };
         _tick.Tick += (_, _) => _ = Tick();
     }
@@ -155,18 +190,18 @@ internal sealed class PluginHost
             }
             catch (Exception ex) { App.Log($"插件: 官方 {id} " + ex.Message); }
         }
-        if (!_demo && Directory.Exists(UserDir))
+        if (!_demo && Directory.Exists(InstanceUserDir))
         {
-            foreach (var dir in Directory.EnumerateDirectories(UserDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+            foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
                 if (Path.GetFileName(dir).StartsWith('.')) continue;
                 var e = LoadDir(dir);
                 if (e == null) continue;
                 var same = _all.FindIndex(x => string.Equals(x.Id, e.Id, StringComparison.OrdinalIgnoreCase));
-                if (same >= 0 && _all[same].Bundled && e.Receipt is { Verified: true } && e.Manifest.IsValid && SemVer.Compare(e.Manifest.Version, _all[same].Manifest.Version) > 0)
+                if (same >= 0 && _all[same].Bundled && IsOfficialReceipt(e) && e.Manifest.IsValid && SemVer.Compare(e.Manifest.Version, _all[same].Manifest.Version) > 0)
                 {
                     // 官方索引（验过签）里的新版官方插件：盖过编进程序的旧版；卸载它就回到内置版本
-                    _all[same] = new PluginEntry { Manifest = e.Manifest, Dir = e.Dir, Official = true, EntryHash = e.EntryHash, LoadError = e.LoadError, PackageSha256 = e.PackageSha256, Receipt = e.Receipt };
+                    _all[same] = new PluginEntry { Manifest = e.Manifest, Dir = e.Dir, Official = true, EntryHash = e.EntryHash, LoadError = e.LoadError, PackageSha256 = e.PackageSha256, DirContentDigest = e.DirContentDigest, Receipt = e.Receipt };
                     continue;
                 }
                 if (same >= 0) { App.Log($"插件: {e.Id} 和已有插件重名，跳过 {dir}"); continue; }
@@ -201,11 +236,36 @@ internal sealed class PluginHost
             }
             return new PluginEntry
             {
-                Manifest = m, Dir = dir, EntryHash = hash, LoadError = error.Length > 0 ? error : null, Receipt = receipt,
+                Manifest = m, Dir = dir, Official = false,
+                EntryHash = hash, LoadError = error.Length > 0 ? error : null, Receipt = receipt,
                 PackageSha256 = receipt?.Sha256 is { Length: 64 } rs ? rs : raw != null ? MarketTrust.PackageSha256(raw) : "",
+                DirContentDigest = ComputeDirectoryContentDigest(dir),
             };
         }
         catch (Exception ex) { App.Log("插件: 读取 " + dir + ": " + ex.Message); return null; }
+    }
+
+    /// <summary>计算插件目录下真实文件的确定性摘要（排除 .market.json 与状态文件），安装后任何篡改都会改变此值。</summary>
+    internal static string ComputeDirectoryContentDigest(string dir)
+    {
+        if (!Directory.Exists(dir)) return "";
+        var root = Path.GetFullPath(dir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        var files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+            .Select(f => (Full: f, Rel: Path.GetRelativePath(root, f).Replace('\\', '/')))
+            .Where(x => !x.Rel.Split('/').Any(seg => seg.StartsWith('.')))
+            .Where(x => !string.Equals(Path.GetFileName(x.Full), MarketReceipt.FileName, StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(Path.GetFileName(x.Full), "plugins-state.json", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.Rel, StringComparer.Ordinal)
+            .ToList();
+        using var inc = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var (full, rel) in files)
+        {
+            var data = File.ReadAllBytes(full);
+            var head = Encoding.UTF8.GetBytes($"{rel}\n{data.Length}\n");
+            inc.AppendData(head);
+            inc.AppendData(data);
+        }
+        return Convert.ToHexString(inc.GetHashAndReset()).ToLowerInvariant();
     }
 
     private static string? ResolveEntry(string dir, string entry)
@@ -219,11 +279,11 @@ internal sealed class PluginHost
         catch { return null; }
     }
 
-    private static Dictionary<string, PluginUserState> LoadState()
+    private Dictionary<string, PluginUserState> LoadState()
     {
         try
         {
-            var text = DiyFiles.Read(StateFile);
+            var text = DiyFiles.Read(InstanceStateFile);
             if (text != null && JsonSerializer.Deserialize<Dictionary<string, PluginUserState>>(text) is { } d)
                 return new Dictionary<string, PluginUserState>(d, StringComparer.OrdinalIgnoreCase);
         }
@@ -234,7 +294,7 @@ internal sealed class PluginHost
     private void SaveState()
     {
         if (_demo) return;
-        DiyFiles.Write(StateFile, JsonSerializer.Serialize(_state, StateJson));
+        DiyFiles.Write(InstanceStateFile, JsonSerializer.Serialize(_state, StateJson));
     }
 
     private PluginUserState StateOf(string id) => _state.TryGetValue(id, out var s) ? s : _state[id] = new PluginUserState();
@@ -309,24 +369,124 @@ internal sealed class PluginHost
 
     // ───────────── 导入 / 新建 / 删除 ─────────────
 
-    /// <summary>从 zip 导入（或更新）插件。返回给用户看的结果；更新后能力变多会自动停用，等用户重新确认。</summary>
-    public string Import(string zipPath) => Import(zipPath, null, null);
+    public Func<PluginEntry, bool>? OfficialOriginCheck { get; set; }
+    public Func<PluginEntry, bool>? VerifiedMarketCheck { get; set; }
+    public Func<int>? HostApiPort { get; set; }
+    public Func<string?>? HostApiToken { get; set; }
+    public Func<string, string?>? InternalLocalSource { get; set; }
 
-    private string Import(string zipPath, MarketItem? item, MarketReceipt? receipt)
+    public bool HasIntactVerifiedInstall(PluginEntry e, out VerifiedInstallRecord? verified)
     {
-        var staging = Path.Combine(UserDir, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        verified = null;
+        if (e.Bundled || e.Dir == null || e.LoadError != null) return false;
+        if (e.Receipt is not { Verified: true } rc) return false;
+        if (!_state.TryGetValue(e.Id, out var st) || st.VerifiedInstall is not { } vi) return false;
+        if (!string.Equals(vi.Id, e.Id, StringComparison.OrdinalIgnoreCase)) return false;
+        if (SemVer.Compare(vi.Version, e.Manifest.Version) != 0) return false;
+        if (!string.Equals(vi.PackageSha256, rc.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.IsNullOrEmpty(e.DirContentDigest) || !string.Equals(vi.ContentDigest, e.DirContentDigest, StringComparison.OrdinalIgnoreCase)) return false;
+        verified = vi;
+        return true;
+    }
+
+    private bool IsOfficialReceipt(PluginEntry e) =>
+        HasIntactVerifiedInstall(e, out var vi)
+        && (vi!.OfficialSource
+            || string.Equals(vi.SourceUrl, MarketSources.Official.Url, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(vi.SourceUrl, MarketService.BuiltinSource.Url, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(vi.SourceUrl, MarketSources.OfficialPreviewRegistry, StringComparison.OrdinalIgnoreCase))
+        && (OfficialCatalog.IsOfficialPluginOrStarterId(e.Id) || string.Equals(vi.Origin, "official", StringComparison.OrdinalIgnoreCase));
+
+    public bool IsOfficialOrigin(PluginEntry e) =>
+        OfficialOriginCheck != null
+            ? OfficialOriginCheck(e)
+            : e.Bundled || IsOfficialReceipt(e);
+
+    public bool IsCommunityVerified(PluginEntry e) =>
+        !IsOfficialOrigin(e)
+        && (VerifiedMarketCheck != null
+            ? VerifiedMarketCheck(e)
+            : HasIntactVerifiedInstall(e, out var vi)
+              && (vi!.OfficialSource
+                  || string.Equals(vi.SourceUrl, MarketSources.Official.Url, StringComparison.OrdinalIgnoreCase)
+                  || string.Equals(vi.SourceUrl, MarketSources.OfficialPreviewRegistry, StringComparison.OrdinalIgnoreCase)));
+
+    public static string? ReadEmbeddedManifest(string id)
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        foreach (var prefix in new[] { "plugin.official.", "plugin.starter." })
+        {
+            using var s = asm.GetManifestResourceStream(prefix + id + ".json");
+            if (s == null) continue;
+            using var r = new StreamReader(s, Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+        return null;
+    }
+
+    public string? GetManifestJson(PluginEntry e)
+    {
+        if (e.Dir != null)
+        {
+            var path = Path.Combine(e.Dir, "plugin.json");
+            if (File.Exists(path)) return File.ReadAllText(path, Encoding.UTF8);
+        }
+        return ReadEmbeddedManifest(e.Id);
+    }
+
+    /// <summary>导入 .zip 或单个 plugin.json（自动包装校验）。</summary>
+    public string ImportAny(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase))
+            return Import(path);
+        return ImportManifestFile(path);
+    }
+
+    public string ImportManifestFile(string jsonPath)
+    {
+        try
+        {
+            var fi = new FileInfo(jsonPath);
+            if (!fi.Exists) return "文件不存在";
+            if (fi.Length > CardLimits.MaxManifestBytes) return $"plugin.json 超过 {CardLimits.MaxManifestBytes / 1024} KB 上限";
+            var bytes = File.ReadAllBytes(jsonPath);
+            var m = PluginManifest.Parse(Encoding.UTF8.GetString(bytes));
+            if (!m.IsValid) return "plugin.json 不合格：\n· " + string.Join("\n· ", m.Errors.Take(6));
+            var tmp = Path.Combine(Path.GetTempPath(), "qisland-json-import-" + Guid.NewGuid().ToString("N")[..8] + ".zip");
+            try
+            {
+                using (var fs = File.Create(tmp))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    var en = zip.CreateEntry("plugin.json");
+                    using var w = en.Open();
+                    w.Write(bytes);
+                }
+                return Import(tmp, null, null).Message;
+            }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+        catch (Exception ex) { return "导入 plugin.json 失败：" + ex.Message; }
+    }
+
+    /// <summary>从 zip 导入（或更新）插件。返回给用户看的结果；更新后能力变多会自动停用，等用户重新确认。</summary>
+    public string Import(string zipPath) => Import(zipPath, null, null).Message;
+
+    private (bool Ok, string Message) Import(string zipPath, MarketItem? item, MarketReceipt? receipt)
+    {
+        var staging = Path.Combine(InstanceUserDir, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
             var fi = new FileInfo(zipPath);
-            if (!fi.Exists) return "文件不存在";
-            if (fi.Length > 32L * 1024 * 1024) return "压缩包超过 32 MB";
+            if (!fi.Exists) return (false, "文件不存在");
+            if (fi.Length > 32L * 1024 * 1024) return (false, "压缩包超过 32 MB");
             Directory.CreateDirectory(staging);
             var prefix = Path.GetFullPath(staging).TrimEnd('\\') + Path.DirectorySeparatorChar;
             using (var zip = ZipFile.OpenRead(zipPath))
             {
                 var manifest = zip.Entries.FirstOrDefault(x => x.FullName.Equals("plugin.json", StringComparison.OrdinalIgnoreCase))
                     ?? zip.Entries.Where(x => x.FullName.EndsWith("/plugin.json", StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.FullName.Length).FirstOrDefault();
-                if (manifest == null) return "压缩包里没有 plugin.json";
+                if (manifest == null) return (false, "压缩包里没有 plugin.json");
                 var baseFolder = manifest.FullName.Length > "plugin.json".Length ? manifest.FullName[..^"plugin.json".Length] : "";
                 long total = 0;
                 var count = 0;
@@ -334,26 +494,34 @@ internal sealed class PluginHost
                 {
                     if (x.FullName.EndsWith('/')) continue;
                     if (baseFolder.Length > 0 && !x.FullName.StartsWith(baseFolder, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (++count > 200) return "压缩包里的文件太多（最多 200 个）";
-                    total += x.Length;
-                    if (total > 64L * 1024 * 1024) return "解压后超过 64 MB";
                     var rel = x.FullName[baseFolder.Length..].Replace('/', Path.DirectorySeparatorChar);
+                    var fileName = Path.GetFileName(rel);
+                    // 绝不从压缩包带入市场回执或本机配置状态，防止伪造「官方制作 / 已审核」身份
+                    if (string.Equals(fileName, MarketReceipt.FileName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(fileName, "plugins-state.json", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (++count > 200) return (false, "压缩包里的文件太多（最多 200 个）");
+                    total += x.Length;
+                    if (total > 64L * 1024 * 1024) return (false, "解压后超过 64 MB");
                     var dest = Path.GetFullPath(Path.Combine(staging, rel));
-                    if (!dest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return "压缩包里有越界路径，已拒绝";
+                    if (!dest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return (false, "压缩包里有越界路径，已拒绝");
                     Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                     x.ExtractToFile(dest, overwrite: true);
                 }
             }
+            var forgedReceipt = Path.Combine(staging, MarketReceipt.FileName);
+            if (File.Exists(forgedReceipt)) try { File.Delete(forgedReceipt); } catch { }
             var fresh = LoadDir(staging);
-            if (fresh == null) return "plugin.json 读不出来";
-            if (!fresh.Manifest.IsValid) return "plugin.json 不合格：\n· " + string.Join("\n· ", fresh.Manifest.Errors.Take(6));
-            if (fresh.LoadError != null) return fresh.LoadError;
+            if (fresh == null) return (false, "plugin.json 读不出来");
+            if (!fresh.Manifest.IsValid) return (false, "plugin.json 不合格：\n· " + string.Join("\n· ", fresh.Manifest.Errors.Take(6)));
+            if (fresh.LoadError != null) return (false, fresh.LoadError);
             if (item != null && MarketGate.ManifestMismatch(item, fresh.Manifest) is { Count: > 0 } bad)
-                return "包的内容和索引里的声明对不上，已拒绝安装：\n· " + string.Join("\n· ", bad);
-            var officialOverride = item != null && receipt is { Verified: true } && OfficialIds.Contains(fresh.Id, StringComparer.OrdinalIgnoreCase);
-            if (!officialOverride && OfficialIds.Contains(fresh.Id, StringComparer.OrdinalIgnoreCase)) return $"{fresh.Id} 是官方插件的 id，不能被覆盖";
+                return (false, "包的内容和索引里的声明对不上，已拒绝安装：\n· " + string.Join("\n· ", bad));
+            var officialOverride = item != null && receipt is { Verified: true } && (receipt.OfficialSource || string.Equals(receipt.SourceUrl, MarketSources.Official.Url, StringComparison.OrdinalIgnoreCase) || string.Equals(receipt.SourceUrl, MarketService.BuiltinSource.Url, StringComparison.OrdinalIgnoreCase) || string.Equals(receipt.SourceUrl, MarketSources.OfficialPreviewRegistry, StringComparison.OrdinalIgnoreCase)) && IsReservedOfficialId(fresh.Id);
+            if (!officialOverride && IsReservedOfficialId(fresh.Id)) return (false, $"{fresh.Id} 是官方插件的 id，不能被覆盖；请改用新的自定义 ID");
+            var stagedContentDigest = ComputeDirectoryContentDigest(staging);
             receipt?.Write(staging);
-            var target = Path.Combine(UserDir, fresh.Id);
+            var target = Path.Combine(InstanceUserDir, fresh.Id);
             var old = Find(fresh.Id);
             string note;
             if (officialOverride && !Directory.Exists(target))
@@ -371,17 +539,125 @@ internal sealed class PluginHost
             }
             else
             {
-                if (Directory.Exists(target)) return "插件目录已存在：" + fresh.Id;
+                if (Directory.Exists(target)) return (false, "插件目录已存在：" + fresh.Id);
                 Directory.Move(staging, target);
                 note = item != null ? $"已安装 {fresh.Manifest.Name} {fresh.Manifest.Version}" : $"已导入 {fresh.Manifest.Name}（默认关闭，打开时会让你确认权限）";
+            }
+            if (item != null && receipt is { Verified: true })
+            {
+                var vst = StateOf(fresh.Id);
+                vst.VerifiedInstall = new VerifiedInstallRecord(fresh.Id, fresh.Manifest.Version, receipt.Sha256, stagedContentDigest, receipt.SourceUrl, receipt.OfficialSource, item.Origin);
+                vst.Hidden = false;
+                SaveState();
+            }
+            else if (_state.TryGetValue(fresh.Id, out var clearSt) && clearSt.VerifiedInstall != null)
+            {
+                clearSt.VerifiedInstall = null;
+                SaveState();
             }
             Reload();
             if (Find(fresh.Id) is { } now && IsEnabled(now) && PendingConsent(now) is { Count: > 0 } why)
                 note += "\n新版本申请了更多能力，已暂停，确认后才会生效：\n· " + string.Join("\n· ", why);
-            return note;
+            return (true, note);
         }
-        catch (Exception ex) { App.Log("插件: 导入 " + ex); return "导入失败：" + ex.Message; }
+        catch (Exception ex) { App.Log("插件: 导入 " + ex); return (false, "导入失败：" + ex.Message); }
         finally { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { } }
+    }
+
+    /// <summary>保存创作工坊编辑的 L2 卡片到本机用户目录；可选直接启用。修改后的插件会移除旧市场回执，诚实标为本地制作。</summary>
+    public (bool Ok, string? Error, PluginEntry? Entry) SaveCustomPlugin(string manifestJson, bool enableImmediately = false, bool allowOverwrite = true)
+    {
+        var bytes = Encoding.UTF8.GetBytes(manifestJson ?? "");
+        if (bytes.Length == 0 || bytes.Length > CardLimits.MaxManifestBytes)
+            return (false, $"plugin.json 不能为空且不能超过 {CardLimits.MaxManifestBytes / 1024} KB", null);
+        var m = PluginManifest.Parse(manifestJson!);
+        if (!m.IsValid) return (false, "清单格式不完整：\n· " + string.Join("\n· ", m.Errors.Take(6)), null);
+        if (m.Tier != PluginTier.Declarative) return (false, "创作工坊当前仅保存 L2 安全声明式卡片；L3 程序插件请通过目录/ZIP 导入", null);
+        if (IsReservedOfficialId(m.Id)) return (false, $"{m.Id} 是官方插件保留 ID，请使用新的自定义 ID", null);
+
+        var target = Path.Combine(InstanceUserDir, m.Id);
+        if (Directory.Exists(target) && !allowOverwrite) return (false, $"插件目录已存在：{m.Id}", null);
+        Directory.CreateDirectory(target);
+        var manifestPath = Path.Combine(target, "plugin.json");
+        var tmp = manifestPath + ".tmp";
+        File.WriteAllText(tmp, manifestJson!.Replace("\r\n", "\n"), new UTF8Encoding(false));
+        File.Move(tmp, manifestPath, true);
+        var oldReceipt = Path.Combine(target, MarketReceipt.FileName);
+        if (File.Exists(oldReceipt)) { try { File.Delete(oldReceipt); } catch { } }
+
+        var st = StateOf(m.Id);
+        st.Hidden = false;
+        st.Revoked = null;
+        st.VerifiedInstall = null;
+        SaveState();
+        Reload();
+        var entry = Find(m.Id);
+        if (entry != null && enableImmediately)
+        {
+            if (entry.Manifest.LocalSources.Count == 0 && PendingConsent(entry).Count == 0)
+            {
+                st = StateOf(entry.Id);
+                st.Grant = PluginGrant.Of(entry.Manifest, entry.EntryHash);
+                st.Enabled = true;
+                entry.NextRun = DateTime.MinValue;
+                entry.Failures = 0;
+                SaveState();
+                ListChanged?.Invoke();
+                _ = RunNow(entry);
+            }
+            else
+            {
+                SetEnabled(entry, true);
+            }
+        }
+        return (true, null, entry);
+    }
+
+    public ExportInspection InspectForExport(PluginEntry e) =>
+        GetManifestJson(e) is { } json
+            ? InspectDraft(json, e.Dir)
+            : new ExportInspection(false, PluginManifest.Parse(""), [], [], ["找不到 plugin.json"], [], [], "");
+
+    public ExportResult ExportPluginZip(PluginEntry e, string destZipPath) =>
+        GetManifestJson(e) is { } json
+            ? ExportDraftZip(json, destZipPath, e.Dir)
+            : new ExportResult(false, "找不到 plugin.json", "", "", InspectForExport(e));
+
+    public ExportInspection InspectDraft(string manifestJson, string? assetSourceDir = null) =>
+        WithTempDraftDir(manifestJson, assetSourceDir, "inspect", (dir, reserved) => PluginAuthoring.InspectDirectory(dir, reserved));
+
+    public ExportResult ExportDraftZip(string manifestJson, string destZipPath, string? assetSourceDir = null) =>
+        WithTempDraftDir(manifestJson, assetSourceDir, "export", (dir, reserved) => PluginAuthoring.ExportZip(dir, destZipPath, reserved));
+
+    private static T WithTempDraftDir<T>(string manifestJson, string? assetSourceDir, string tag, Func<string, string[], T> run)
+    {
+        var reserved = OfficialIds.Concat(StarterIds).ToArray();
+        var tmp = Path.Combine(Path.GetTempPath(), $"qisland-{tag}-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(tmp);
+            if (!string.IsNullOrWhiteSpace(assetSourceDir) && Directory.Exists(assetSourceDir))
+            {
+                var root = Path.GetFullPath(assetSourceDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                foreach (var srcFile in Directory.EnumerateFiles(assetSourceDir, "*", SearchOption.AllDirectories))
+                {
+                    var rel = Path.GetRelativePath(root, srcFile);
+                    var topSeg = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+                    if (topSeg.StartsWith('.')) continue;
+                    var name = Path.GetFileName(srcFile);
+                    if (string.Equals(name, "plugin.json", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, MarketReceipt.FileName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, "plugins-state.json", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var dst = Path.Combine(tmp, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                    File.Copy(srcFile, dst, overwrite: true);
+                }
+            }
+            File.WriteAllText(Path.Combine(tmp, "plugin.json"), (manifestJson ?? "").Replace("\r\n", "\n"), new UTF8Encoding(false));
+            return run(tmp, reserved);
+        }
+        finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 
     /// <summary>在用户插件目录新建一个最小 L2 卡片模板（纯 JSON，零权限），方便照着改。</summary>
@@ -389,8 +665,8 @@ internal sealed class PluginHost
     {
         var n = 1;
         string id;
-        do id = n == 1 ? "my-card" : $"my-card-{n}"; while ((Find(id) != null || Directory.Exists(Path.Combine(UserDir, id))) && n++ < 99);
-        var dir = Path.Combine(UserDir, id);
+        do id = n == 1 ? "my-card" : $"my-card-{n}"; while ((Find(id) != null || Directory.Exists(Path.Combine(InstanceUserDir, id))) && n++ < 99);
+        var dir = Path.Combine(InstanceUserDir, id);
         Directory.CreateDirectory(dir);
         var json = $$$"""
         {
@@ -440,7 +716,7 @@ internal sealed class PluginHost
             }
             if (e.Dir == null) return false;
             Directory.Delete(e.Dir, true);
-            if (!OfficialIds.Contains(e.Id, StringComparer.OrdinalIgnoreCase)) _state.Remove(e.Id);
+            if (!IsReservedOfficialId(e.Id)) _state.Remove(e.Id);
             SaveState();
             Reload();
             return true;
@@ -511,9 +787,8 @@ internal sealed class PluginHost
                 using var w = en.Open();
                 w.Write(bytes);
             }
-            var receipt = new MarketReceipt(l.Source.Name, l.Source.Url, l.Verified, MarketTrust.PackageSha256(bytes), item.Version, DateTimeOffset.Now);
-            var msg = Import(tmp, item, receipt);
-            var ok = msg.StartsWith("已", StringComparison.Ordinal);
+            var receipt = new MarketReceipt(l.Source.Name, l.Source.Url, l.Verified, MarketTrust.PackageSha256(bytes), item.Version, DateTimeOffset.Now, l.Source.Official, item.Origin);
+            var (ok, msg) = Import(tmp, item, receipt);
             if (ok && Find(item.Id) is { } now) StateOf(now.Id).Hidden = false;
             if (ok) SaveState();
             return (ok, msg);
@@ -552,6 +827,7 @@ internal sealed class PluginHost
     // ───────────── 调度 ─────────────
 
     private bool CanFetch() => !_demo && !_locked && Active() && App.NetReady();
+    private bool CanFetchLocal() => !_demo && !_locked && Active();
 
     private async Task Tick()
     {
@@ -559,10 +835,11 @@ internal sealed class PluginHost
         foreach (var e in _all.Where(Runnable).ToList())
         {
             if (e.Running) continue;
-            var net = e.Tier == PluginTier.Process || e.Manifest.Sources.Any(s => s.Type is "https" or "local");
-            if (!net) { Changed(e); continue; }   // 纯本地卡片：只重新求值（倒计时、日期）
+            var hasHttps = e.Manifest.Sources.Any(s => s.Type == "https");
+            var hasLocal = e.Manifest.Sources.Any(s => s.Type == "local");
+            if (e.Tier == PluginTier.Declarative && !hasHttps && !hasLocal) { Changed(e); continue; }   // 纯本地卡片：只重新求值（倒计时、日期）
             if (DateTime.Now < e.NextRun) continue;
-            if (e.Tier == PluginTier.Declarative && !CanFetch()) continue;
+            if (e.Tier == PluginTier.Declarative && !(hasHttps ? CanFetch() : CanFetchLocal())) continue;
             if (e.Tier == PluginTier.Process && (_locked || !Active())) continue;
             await RunNow(e);
         }
@@ -578,9 +855,25 @@ internal sealed class PluginHost
         _ = RunNow(e);
     }
 
-    private async Task RunNow(PluginEntry e)
+    internal async Task RefreshAndWaitAsync(PluginEntry e)
     {
-        if (_demo || e.Running || !Runnable(e)) { if (!_demo) Changed(e); return; }
+        if (e.ActiveRun is { IsCompleted: false } inflight)
+            await inflight;
+        e.NextRun = DateTime.MinValue;
+        e.Failures = 0;
+        await RunNow(e);
+    }
+
+    private Task RunNow(PluginEntry e)
+    {
+        if (_demo || e.Running || !Runnable(e)) { if (!_demo) Changed(e); return Task.CompletedTask; }
+        var task = RunNowCore(e);
+        e.ActiveRun = task;
+        return task;
+    }
+
+    private async Task RunNowCore(PluginEntry e)
+    {
         if (e.Tier == PluginTier.Declarative && !e.Manifest.Sources.Any(s => s.Type is "https" or "local")) { Changed(e, force: true); return; }
         e.Running = true;
         try
@@ -638,7 +931,7 @@ internal sealed class PluginHost
                 allOk = false;
                 continue;
             }
-            var (json, err, body) = await Fetch(m, s, uri);
+            var (json, err, body) = await FetchSourceAsync(m, s, uri);
             e.States.TryGetValue(s.Id, out var old);
             if (json is { } j)
             {
@@ -702,7 +995,46 @@ internal sealed class PluginHost
     /// <summary>本机数据源（用户逐项同意过的）：不走代理、不跟随重定向。</summary>
     private static readonly HttpClient LocalHttp = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false, Credentials = null, ConnectTimeout = CardLimits.RequestTimeout }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    private static async Task<(JsonElement? json, string? error, string body)> Fetch(PluginManifest m, CardSource s, Uri uri)
+    private static bool IsAllowedHostReadOnlyPath(string absPath) =>
+        string.Equals(absPath, "/v1/island/tasks", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(absPath, "/v1/agent/handoff", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<(JsonElement? json, string? error, string body)> FetchSourceAsync(PluginManifest m, CardSource s, Uri uri)
+    {
+        if (s.Type == "local")
+        {
+            var absPath = uri.AbsolutePath.TrimEnd('/');
+            // 仅白名单只读任务接口可读取宿主进程内脱敏快照或受控适配；其他本机路径绝不转发宿主 Token，也不改写端口
+            if (IsAllowedHostReadOnlyPath(absPath))
+            {
+                var hostPort = HostApiPort?.Invoke() ?? 0;
+                var targetsHost = uri.IsLoopback && ((hostPort > 0 && uri.Port == hostPort) || uri.Port == App.DefaultPort);
+                if (targetsHost && InternalLocalSource != null)
+                {
+                    try
+                    {
+                        if (InternalLocalSource(absPath) is { } internalJson)
+                        {
+                            var bytes = Encoding.UTF8.GetBytes(internalJson);
+                            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = CardLimits.MaxJsonDepth });
+                            return (doc.RootElement.Clone(), null, Convert.ToHexString(SHA256.HashData(bytes))[..16]);
+                        }
+                    }
+                    catch (Exception ex) { return (null, PluginManifestShort(ex.Message), ""); }
+                }
+                if (hostPort > 0 && uri.IsLoopback && (uri.Port == hostPort || uri.Port == App.DefaultPort))
+                {
+                    if (uri.Port == App.DefaultPort && hostPort != App.DefaultPort)
+                        uri = new UriBuilder(uri) { Port = hostPort }.Uri;
+                    var tok = uri.Port == hostPort ? HostApiToken?.Invoke() : null;
+                    return await Fetch(m, s, uri, tok);
+                }
+            }
+        }
+        return await Fetch(m, s, uri, null);
+    }
+
+    private static async Task<(JsonElement? json, string? error, string body)> Fetch(PluginManifest m, CardSource s, Uri uri, string? hostToken = null)
     {
         using var cts = new CancellationTokenSource(CardLimits.RequestTimeout);
         try
@@ -719,6 +1051,8 @@ internal sealed class PluginHost
                 using var req = new HttpRequestMessage(HttpMethod.Get, cur);
                 req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                 req.Headers.TryAddWithoutValidation("Accept", "application/json");
+                if (s.Type == "local" && !string.IsNullOrEmpty(hostToken))
+                    req.Headers.TryAddWithoutValidation("X-Qisland-Token", hostToken);
                 foreach (var (k, v) in s.Headers)
                 {
                     if (!UrlPolicy.IsHeaderAllowed(k, v, out _)) continue;
@@ -759,6 +1093,59 @@ internal sealed class PluginHost
         catch (JsonException) { return (null, "返回的不是合法 JSON", ""); }
         catch (HttpRequestException ex) { return (null, "网络错误：" + PluginManifestShort(ex.Message), ""); }
         catch (Exception ex) { return (null, PluginManifestShort(ex.Message), ""); }
+    }
+
+    /// <summary>工坊实时预览：沿用正式卡片求值器与安全 HTTPS/本机抓取通道，返回实时 CardView（不写入磁盘状态）。</summary>
+    public async Task<(CardView View, string? Error, bool UsedLiveData)> PreviewEvaluateAsync(
+        PluginManifest m,
+        IReadOnlyDictionary<string, string>? configOverrides,
+        bool fetchLive,
+        Func<string, bool>? confirmLocalSource = null)
+    {
+        var cfg = m.EffectiveConfig(configOverrides);
+        var data = CardEvaluator.LocalData(m, cfg, DateTime.Now);
+        var states = new Dictionary<string, SourceState>(StringComparer.OrdinalIgnoreCase);
+        string? firstErr = null;
+        var usedLive = false;
+
+        if (fetchLive && m.Tier == PluginTier.Declarative)
+        {
+            foreach (var s in m.Sources.Where(s => s.Type is "https" or "local"))
+            {
+                if (s.Type == "local")
+                {
+                    var auth = UrlAuthority(s.Url) ?? "";
+                    if (confirmLocalSource == null || !confirmLocalSource(auth))
+                    {
+                        var whyLocal = "未确认允许读取本机数据源 " + auth;
+                        states[s.Id] = new SourceState(null, whyLocal, DateTime.Now);
+                        firstErr ??= whyLocal;
+                        continue;
+                    }
+                }
+                var uri = CardEvaluator.SourceUrl(m, s, cfg, data, out var why);
+                if (uri == null)
+                {
+                    states[s.Id] = new SourceState(null, why ?? "网址无效", DateTime.Now);
+                    firstErr ??= why ?? "网址无效";
+                    continue;
+                }
+                var (json, err, _) = await FetchSourceAsync(m, s, uri);
+                if (json is { } j)
+                {
+                    states[s.Id] = new SourceState(j, null, DateTime.Now);
+                    data[s.Id] = j;
+                    usedLive = true;
+                }
+                else
+                {
+                    states[s.Id] = new SourceState(null, err ?? "获取失败", DateTime.Now);
+                    firstErr ??= err ?? "获取失败";
+                }
+            }
+        }
+        var view = CardEvaluator.Evaluate(m, cfg, states, DateTime.Now);
+        return (view, firstErr, usedLive);
     }
 
     private static string PluginManifestShort(string s) => s.Length <= 80 ? s : s[..80] + "…";

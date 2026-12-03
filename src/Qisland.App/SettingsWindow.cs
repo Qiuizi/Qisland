@@ -66,9 +66,20 @@ public sealed partial class SettingsWindow : Window
             island.ClickLockChanged += sync;
             Closed += (_, _) => island.ClickLockChanged -= sync;
         }
+        Action syncTheme = () => Dispatcher.BeginInvoke(() => { if (IsLoaded) { RenderNav(); Render(); } });
+        Theme.ThemeChanged += syncTheme;
+        Closed += (_, _) => Theme.ThemeChanged -= syncTheme;
     }
 
-    public void Show(int category) { _cat = Math.Clamp(category, 0, _cats.Count - 1); RenderNav(); Render(); _scroll.ScrollToTop(); Activate(); }
+    public void Show(int category)
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        _cat = Math.Clamp(category, 0, _cats.Count - 1);
+        RenderNav();
+        Render();
+        _scroll.ScrollToTop();
+        Activate();
+    }
 
     private void RenderNav()
     {

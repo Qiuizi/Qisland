@@ -150,6 +150,9 @@ internal static class Theme
 
     static Theme() => Apply(Look.Dark);
 
+    public static event Action? ThemeChanged;
+    internal static void NotifyThemeChanged() => ThemeChanged?.Invoke();
+
     private static SolidColorBrush S(byte a, byte r, byte g, byte b) => Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
 
     public static void Apply(Look look)

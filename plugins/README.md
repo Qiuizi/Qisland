@@ -126,4 +126,4 @@ stdout 输出一段 JSON：
 - **官方在线索引**：`https://raw.githubusercontent.com/Qiuizi/qisland-plugins/main/registry.json`（不通时走 jsDelivr 镜像）。索引和撤销名单 `revoked.json` 都必须用程序内置的公钥验过 Ed25519 签名才会被采用；被撤销的已装插件会自动停用，插件页写明原因。
 - **第三方源**：在市场页「索引源」里添加，始终标「第三方源 · 未验签」，不能冒用官方 id，安装前会多确认一次。
 
-从市场装的插件放在同一个插件文件夹里，旁边多一个 `.market.json` 记录来源和 SHA-256。索引格式、投稿流程、CI 校验和签名工具见 [registry-template/README.md](registry-template/README.md)；想让 AI 帮你写卡片，把 [registry-template/AI_PLUGIN_PROMPT.md](registry-template/AI_PLUGIN_PROMPT.md) 复制给它。
+从市场装的插件放在同一个插件文件夹里，宿主在安装时为其生成 `.market.json` 记录来源和 SHA-256。线上插件库、投稿指南、审核工作流、`AI_PLUGIN_PROMPT.md` 与校验签名工具已迁入独立仓库 [`Qiuizi/qisland-plugins`](https://github.com/Qiuizi/qisland-plugins)；主程序仓通过 [plugins/snapshot/README.md](snapshot/README.md) 与 [`scripts/sync-plugin-snapshot.ps1`](../scripts/sync-plugin-snapshot.ps1) 同步和校验随客户端分发的离线快照。

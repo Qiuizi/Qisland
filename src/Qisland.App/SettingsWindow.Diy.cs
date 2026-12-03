@@ -755,6 +755,8 @@ public sealed partial class SettingsWindow
             body.Children.Add(h);
             w.Diy(body);
             var host = new Border { Background = DialogKit.Surface, Padding = new Thickness(22, 20, 22, 14), Child = body, CornerRadius = new CornerRadius(18) };
+            TextOptions.SetTextFormattingMode(host, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(host, TextRenderingMode.Grayscale);
             host.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             host.Arrange(new Rect(host.DesiredSize));
             host.UpdateLayout();

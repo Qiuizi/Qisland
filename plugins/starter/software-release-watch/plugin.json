@@ -1,0 +1,98 @@
+{
+  "id": "software-release-watch",
+  "name": "软件新版本",
+  "version": "1.0.0",
+  "author": "Qisland 官方",
+  "origin": "official",
+  "category": "dev",
+  "usage_mode": "standalone",
+  "is_template": true,
+  "description": "盯一个开源软件的最新正式版 Release（直连 GitHub Releases 公开接口，免 Key、安装即可用）。",
+  "icon": "🏷",
+  "accent": "#30D158",
+  "tier": "declarative",
+  "permissions": {
+    "domains": [
+      "api.github.com"
+    ]
+  },
+  "config_schema": [
+    {
+      "key": "repo",
+      "label": "GitHub 仓库",
+      "type": "text",
+      "default": "Qiuizi/Qisland",
+      "placeholder": "owner/repo，如 microsoft/PowerToys",
+      "pattern": "^[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}$"
+    },
+    {
+      "key": "alias",
+      "label": "软件名称",
+      "type": "text",
+      "default": "Qisland",
+      "placeholder": "展示用简称"
+    }
+  ],
+  "sources": {
+    "rel": {
+      "type": "https",
+      "url": "https://api.github.com/repos/{{config.repo|path}}/releases/latest",
+      "headers": {
+        "Accept": "application/vnd.github+json"
+      },
+      "interval_seconds": 1800
+    }
+  },
+  "error_text": "暂时连不上 GitHub Releases，或该仓库尚未发布正式版",
+  "card": [
+    {
+      "type": "header",
+      "title": "{{config.alias}} 新版本",
+      "subtitle": "{{config.repo}}"
+    },
+    {
+      "type": "metric",
+      "value": "{{rel.tag_name}}",
+      "label": "{{rel.name|trim:46|default:最新 Release}}"
+    },
+    {
+      "type": "badge_row",
+      "badges": [
+        {
+          "text": "发布 {{rel.published_at|ago}}",
+          "tone": "green"
+        },
+        {
+          "text": "附件 {{rel.assets|count}} 个",
+          "tone": "blue"
+        },
+        {
+          "text": "作者 {{rel.author.login|default:GitHub}}",
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "type": "action_row",
+      "actions": [
+        {
+          "label": "发布页",
+          "icon": "↗",
+          "kind": "open_url",
+          "url": "https://github.com/{{config.repo|path}}/releases/latest"
+        },
+        {
+          "label": "全部版本",
+          "icon": "☰",
+          "kind": "open_url",
+          "url": "https://github.com/{{config.repo|path}}/releases"
+        },
+        {
+          "label": "刷新",
+          "icon": "↻",
+          "kind": "refresh"
+        }
+      ]
+    }
+  ]
+}

@@ -26,12 +26,13 @@ public sealed class WeatherCitiesWindow : Window
         Title = "天气城市";
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize; SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = true; ShowInTaskbar = true;
-        var dark = Theme.Current != Theme.Look.Light;
-        _fg = dark ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1E));
-        _sub = new SolidColorBrush(dark ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x99, 0, 0, 0));
-        _row = new SolidColorBrush(dark ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0C, 0, 0, 0));
+        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = false; ShowInTaskbar = true;
+        var dark = DialogKit.Dark;
+        _fg = DialogKit.Fg;
+        _sub = DialogKit.Sub;
+        _row = DialogKit.Faint;
         _hover = new SolidColorBrush(dark ? Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x16, 0, 0, 0));
+        DialogKit.ApplyWindowResources(this);
         var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 380 };
         var head = new Grid();
         head.Children.Add(new TextBlock { Text = "天气城市", FontFamily = Theme.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = _fg });

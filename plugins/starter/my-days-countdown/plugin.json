@@ -1,0 +1,89 @@
+{
+  "id": "my-days-countdown",
+  "name": "我的日子",
+  "version": "1.0.0",
+  "author": "Qisland 官方",
+  "origin": "official",
+  "category": "productivity",
+  "usage_mode": "standalone",
+  "is_template": true,
+  "description": "「我的日子」零代码倒计时模板：记下生日、纪念日、发薪日或考试截止，纯本机计算不联网，可一键复制并修改。",
+  "icon": "☀",
+  "accent": "#FF6B6B",
+  "tier": "declarative",
+  "permissions": {
+    "domains": []
+  },
+  "config_schema": [
+    {
+      "key": "title",
+      "label": "事件名称",
+      "type": "text",
+      "default": "新年第一天",
+      "placeholder": "比如：项目上线 / 纪念日"
+    },
+    {
+      "key": "date",
+      "label": "目标日期",
+      "type": "date",
+      "default": "2027-01-01"
+    },
+    {
+      "key": "start",
+      "label": "起点日期",
+      "type": "date",
+      "default": "2026-12-01"
+    },
+    {
+      "key": "note",
+      "label": "卡片说明",
+      "type": "text",
+      "default": "零代码模板 · 可在设置中复制修改",
+      "placeholder": "一句提醒或备注"
+    }
+  ],
+  "sources": {
+    "cd": {
+      "type": "countdown",
+      "target": "{{config.date}}",
+      "start": "{{config.start}}"
+    }
+  },
+  "card": [
+    {
+      "type": "header",
+      "title": "{{config.title}}",
+      "subtitle": "{{cd.target|date:M月d日}} {{cd.weekday}}",
+      "status": "live"
+    },
+    {
+      "type": "metric",
+      "value": "{{cd.days}}",
+      "unit": "天",
+      "label": "{{config.note}}"
+    },
+    {
+      "type": "progress",
+      "value": "{{cd.progress}}",
+      "label": "已走过 {{cd.elapsed_days}} / {{cd.total_days}} 天",
+      "tone": "amber"
+    },
+    {
+      "type": "badge_row",
+      "badges": [
+        {
+          "text": "余 {{cd.hours}} 小时 {{cd.minutes}} 分",
+          "tone": "green"
+        },
+        {
+          "text": "起点 {{cd.start|date:M月d日}}",
+          "tone": "neutral"
+        },
+        {
+          "text": "今天 {{now.date|date:M月d日}} {{now.weekday}}",
+          "tone": "blue"
+        }
+      ]
+    }
+  ]
+}

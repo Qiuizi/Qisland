@@ -74,6 +74,46 @@ internal static class CardRenderer
         };
     }
 
+    /// <summary>为设置页/工坊的卡片预览包装与当前岛完全一致的胶囊 + 卡片衬底，避免暗色/浅色切换出现黑块或黑字看不清。</summary>
+    public static Border WrapPreview(UIElement cardContent, double cardWidth = double.NaN)
+    {
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(Theme.CardRadius),
+            Padding = new Thickness(14, 12, 14, 12),
+            Child = cardContent,
+        };
+        if (!double.IsNaN(cardWidth)) card.Width = cardWidth;
+        Theme.Surface(card);
+
+        var pill = new Border
+        {
+            CornerRadius = new CornerRadius(Theme.CardRadius + 8),
+            Padding = new Thickness(8),
+            Background = Theme.Pill,
+            BorderBrush = Theme.Rim ?? DialogKit.Line,
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = card,
+        };
+        if (!Theme.IsGlass) return pill;
+
+        var darkBackdrop = Theme.Current == Theme.Look.Liquid && Theme.LiquidDark;
+        var backdrop = new LinearGradientBrush(
+            darkBackdrop ? Color.FromRgb(0x28, 0x31, 0x46) : Color.FromRgb(0x9F, 0xC9, 0xB8),
+            darkBackdrop ? Color.FromRgb(0x4A, 0x3D, 0x58) : Color.FromRgb(0xE9, 0xD7, 0xB5),
+            25);
+        backdrop.Freeze();
+        return new Border
+        {
+            CornerRadius = new CornerRadius(Theme.CardRadius + 10),
+            Padding = new Thickness(6),
+            Background = backdrop,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = pill,
+        };
+    }
+
     /// <summary>整张卡片的内容（外框由调用方给：岛上是 WCard，设置页预览是同色的圆角块）。</summary>
     public static FrameworkElement Build(CardView v, Action<CardAction>? act)
     {

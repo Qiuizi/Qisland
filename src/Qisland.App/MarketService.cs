@@ -18,9 +18,6 @@ namespace Qisland.App;
 internal sealed class MarketService
 {
     public static readonly MarketSource BuiltinSource = new("内置离线目录", "builtin:", true);
-    private static string CacheDir => Path.Combine(App.DataDir, "market");
-    private static string SourcesFile => Path.Combine(App.DataDir, "market-sources.json");
-    private static string StateFile => Path.Combine(CacheDir, "state.json");
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -34,6 +31,7 @@ internal sealed class MarketService
         public DateTimeOffset? OfficialRegistryAt { get; set; }
         public DateTimeOffset? OfficialRevokedAt { get; set; }
         public DateTimeOffset? LastRefresh { get; set; }
+        public bool IncludePreview { get; set; }
     }
 
     /// <summary>一个源当前的内容（内置 / 缓存 / 刚拉到的）。</summary>
@@ -41,13 +39,25 @@ internal sealed class MarketService
 
     private readonly PluginHost? _host;
     private readonly Action<string?>? _applyTheme;
+    private readonly string _dataDir;
+    private readonly IReadOnlyList<byte[]> _trustedKeys;
+    private readonly MarketSource _officialSource;
+    private readonly MarketSource _previewSource;
+    private readonly HttpClient _http;
+    private string CacheDir => Path.Combine(_dataDir, "market");
+    private string SourcesFile => Path.Combine(_dataDir, "market-sources.json");
+    private string StateFile => Path.Combine(CacheDir, "state.json");
+
     private CacheState _cache = new();
     private readonly RevocationList _builtinRevoked;
     private readonly MarketRegistry _builtin;
+    private readonly MarketRegistry _starter;
     private readonly Dictionary<string, SourceStatus> _status = new(StringComparer.OrdinalIgnoreCase);
     private List<MarketListing> _listings = [];
 
     public bool Refreshing { get; private set; }
+    public bool IncludePreview => _cache.IncludePreview;
+    public string PreviewCatalogUrl => _previewSource.Url;
     public IReadOnlyList<MarketListing> Listings => _listings;
     public IReadOnlyList<MarketSource> CustomSources { get; private set; } = [];
     public SourceStatus? Status(MarketSource s) => _status.TryGetValue(s.Url, out var st) ? st : null;
@@ -57,18 +67,42 @@ internal sealed class MarketService
     public event Action<string, string>? ThemeRevoked;
 
     public MarketService(PluginHost? host, Action<string?>? applyTheme)
+        : this(host, applyTheme, null, null, null, null, null) { }
+
+    internal MarketService(
+        PluginHost? host,
+        Action<string?>? applyTheme,
+        string? dataDir,
+        IReadOnlyList<byte[]>? trustedKeys = null,
+        MarketSource? officialSource = null,
+        MarketSource? previewSource = null,
+        HttpMessageHandler? httpHandler = null)
     {
         _host = host;
         _applyTheme = applyTheme;
+        if (_host != null) _host.RevocationCheck = RevocationFor;
+        _dataDir = string.IsNullOrWhiteSpace(dataDir) ? App.DataDir : dataDir;
+        _trustedKeys = trustedKeys is { Count: > 0 } ? trustedKeys : MarketTrust.OfficialKeys;
+        _officialSource = officialSource ?? MarketSources.Official;
+        _previewSource = previewSource ?? new MarketSource("官方预览目录（待正式上架）", MarketSources.OfficialPreviewRegistry, true, Preview: true);
+        _http = httpHandler != null ? new HttpClient(httpHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan } : Http;
         _builtin = MarketRegistry.Parse(Resource("market.builtin.registry.json"));
+        _starter = Resource("market.starter.registry.json") is { } stJson
+            ? MarketRegistry.Parse(stJson)
+            : MarketRegistry.Parse("""{"schema_version":1,"updated_at":"2026-12-01T00:00:00Z","items":[]}""");
         _builtinRevoked = RevocationList.Parse(Resource("market.builtin.revoked.json")) is { IsValid: true } r ? r : RevocationList.Empty;
         if (!_builtin.IsValid) App.Log("市场: 内置目录 " + _builtin.Error);
+        if (!_starter.IsValid) App.Log("市场: 模板目录 " + _starter.Error);
         if (!DiyFiles.Snapshot) LoadCache();
         Rebuild();
     }
 
+    /// <summary>测试可注入内置目录内容（默认读程序内嵌的快照）；生产为 null。</summary>
+    internal static Func<string, string?>? ResourceOverride;
+
     private static string? Resource(string name)
     {
+        if (ResourceOverride is not null && ResourceOverride(name) is { } over) return over;
         try
         {
             using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
@@ -82,7 +116,7 @@ internal sealed class MarketService
     // ───────────── 源与缓存 ─────────────
 
     private static string Key(string url) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url.ToLowerInvariant())))[..12].ToLowerInvariant();
-    private static string CachePath(MarketSource s, string file) => Path.Combine(CacheDir, Key(s.Url), file);
+    private string CachePath(MarketSource s, string file) => Path.Combine(CacheDir, Key(s.Url), file);
 
     private void LoadCache()
     {
@@ -90,15 +124,31 @@ internal sealed class MarketService
         try
         {
             if (DiyFiles.Read(SourcesFile, 16 * 1024) is { } t && JsonSerializer.Deserialize<List<MarketSource>>(t, Json) is { } list)
-                CustomSources = list.Where(x => MarketSources.IsValidSourceUrl(x.Url, out _) && !string.Equals(x.Url, MarketSources.OfficialRegistry, StringComparison.OrdinalIgnoreCase))
-                    .Select(x => x with { Official = false, Name = PluginManifest.Clean(x.Name, 30) is { Length: > 0 } n ? n : new Uri(x.Url).Host })
+                CustomSources = list.Where(x => MarketSources.IsValidSourceUrl(x.Url, out _) && !string.Equals(x.Url, _officialSource.Url, StringComparison.OrdinalIgnoreCase) && !string.Equals(x.Url, _previewSource.Url, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x with { Official = false, Preview = false, Name = PluginManifest.Clean(x.Name, 30) is { Length: > 0 } n ? n : new Uri(x.Url).Host })
                     .Take(MarketSources.MaxCustomSources).ToList();
         }
         catch (Exception ex) { App.Log("市场: 读索引源 " + ex.Message); }
         foreach (var s in AllSources()) LoadCached(s);
     }
 
-    private IEnumerable<MarketSource> AllSources() => new[] { MarketSources.Official }.Concat(CustomSources);
+    private IEnumerable<MarketSource> AllSources()
+    {
+        yield return _officialSource;
+        if (_cache.IncludePreview) yield return _previewSource;
+        foreach (var s in CustomSources) yield return s;
+    }
+
+    public void SetIncludePreview(bool enabled)
+    {
+        if (_cache.IncludePreview == enabled) return;
+        _cache.IncludePreview = enabled;
+        DiyFiles.Write(StateFile, JsonSerializer.Serialize(_cache, Json));
+        if (!enabled) _status.Remove(_previewSource.Url);
+        else LoadCached(_previewSource);
+        Rebuild();
+        Changed?.Invoke();
+    }
 
     /// <summary>读本地缓存：每次都重新验签（缓存文件被改过也会被发现）。</summary>
     private void LoadCached(MarketSource s)
@@ -107,11 +157,11 @@ internal sealed class MarketService
         {
             var reg = ReadBytes(CachePath(s, "registry.json"));
             if (reg == null) return;
-            var regOk = MarketTrust.Verify(reg, ReadText(CachePath(s, "registry.json.sig")));
+            var regOk = MarketTrust.Verify(reg, ReadText(CachePath(s, "registry.json.sig")), _trustedKeys);
             if (s.Official && !regOk) { App.Log("市场: 官方缓存验签失败，忽略"); return; }
             var rev = ReadBytes(CachePath(s, "revoked.json"));
             RevocationList? revoked = null;
-            if (rev != null && (!s.Official || MarketTrust.Verify(rev, ReadText(CachePath(s, "revoked.json.sig")))))
+            if (rev != null && (!s.Official || MarketTrust.Verify(rev, ReadText(CachePath(s, "revoked.json.sig")), _trustedKeys)))
                 revoked = RevocationList.Parse(Encoding.UTF8.GetString(rev)) is { IsValid: true } rl ? rl : null;
             var parsed = MarketRegistry.Parse(Encoding.UTF8.GetString(reg));
             if (!parsed.IsValid) return;
@@ -141,7 +191,7 @@ internal sealed class MarketService
     {
         url = url.Trim();
         if (!MarketSources.IsValidSourceUrl(url, out var why)) return "地址不行：" + why;
-        if (string.Equals(url, MarketSources.OfficialRegistry, StringComparison.OrdinalIgnoreCase) || CustomSources.Any(s => string.Equals(s.Url, url, StringComparison.OrdinalIgnoreCase))) return "已经在列表里了";
+        if (string.Equals(url, _officialSource.Url, StringComparison.OrdinalIgnoreCase) || string.Equals(url, _previewSource.Url, StringComparison.OrdinalIgnoreCase) || CustomSources.Any(s => string.Equals(s.Url, url, StringComparison.OrdinalIgnoreCase))) return "已经在列表里了";
         if (CustomSources.Count >= MarketSources.MaxCustomSources) return $"最多 {MarketSources.MaxCustomSources} 个第三方源";
         var n = PluginManifest.Clean(name, 30);
         CustomSources = [.. CustomSources, new MarketSource(n.Length > 0 ? n : new Uri(url).Host, url, false)];
@@ -166,12 +216,89 @@ internal sealed class MarketService
     private void Rebuild()
     {
         var all = new List<MarketListing>();
-        if (_builtin.IsValid) all.AddRange(_builtin.Items.Select(i => new MarketListing(i, BuiltinSource, true, true)));
+        if (_builtin.IsValid)
+            all.AddRange(_builtin.Items.Select(i => new MarketListing(NormalizeBuiltinOrigin(i), BuiltinSource, true, OfficialCatalog.IsOfficialId(i.Id))));
+        if (_starter.IsValid)
+            all.AddRange(_starter.Items.Select(i => new MarketListing(NormalizeBuiltinOrigin(i), BuiltinSource, true, OfficialCatalog.IsOfficialId(i.Id))));
         foreach (var st in _status.Values)
             if (st.Registry is { IsValid: true } reg)
-                all.AddRange(reg.Items.Select(i => new MarketListing(i, st.Source, st.Verified, false)));
-        // 内置目录排在前面：同 id 同版本时保留内置（不用下载）；验过签的在线索引版本更高时取在线
+                all.AddRange(reg.Items.Select(i =>
+                {
+                    // 仅可信的已验签官方源可声明 "official"，第三方/未验签源强制归为 community
+                    var trustOfficial = st.Verified && st.Source.Official
+                        && (OfficialCatalog.IsOfficialId(i.Id) || string.Equals(i.Origin, "official", StringComparison.OrdinalIgnoreCase));
+                    return new MarketListing(
+                        i with { Origin = trustOfficial ? "official" : "community", IsPreview = i.IsPreview || st.Source.Preview },
+                        st.Source, st.Verified, false);
+                }));
+        // 内置目录排在前面；验签正式 > 预览 > 第三方未验签
         _listings = MarketCatalog.Merge(all);
+    }
+
+    private static MarketItem NormalizeBuiltinOrigin(MarketItem i) =>
+        i with { Origin = OfficialCatalog.IsOfficialId(i.Id) || string.Equals(i.Origin, "official", StringComparison.OrdinalIgnoreCase) ? "official" : "community" };
+
+    private MarketItem? FindMatchingVerifiedItem(PluginEntry e, VerifiedInstallRecord vi)
+    {
+        IEnumerable<MarketItem> candidates;
+        if (string.Equals(vi.SourceUrl, _previewSource.Url, StringComparison.OrdinalIgnoreCase))
+        {
+            candidates = Status(_previewSource) is { Verified: true, Registry.IsValid: true } pv
+                ? pv.Registry.Items
+                : [];
+        }
+        else if (string.Equals(vi.SourceUrl, BuiltinSource.Url, StringComparison.OrdinalIgnoreCase))
+        {
+            var list = new List<MarketItem>();
+            if (_builtin.IsValid) list.AddRange(_builtin.Items.Select(NormalizeBuiltinOrigin));
+            if (_starter.IsValid) list.AddRange(_starter.Items.Select(NormalizeBuiltinOrigin));
+            candidates = list;
+        }
+        else if (string.Equals(vi.SourceUrl, _officialSource.Url, StringComparison.OrdinalIgnoreCase))
+        {
+            var list = new List<MarketItem>();
+            if (Status(_officialSource) is { Verified: true, Registry.IsValid: true } st)
+                list.AddRange(st.Registry.Items);
+            else if (_builtin.IsValid)
+                list.AddRange(_builtin.Items.Select(NormalizeBuiltinOrigin));
+            candidates = list;
+        }
+        else
+        {
+            return null;
+        }
+
+        foreach (var item in candidates)
+        {
+            if (!string.Equals(item.Id, e.Id, StringComparison.OrdinalIgnoreCase)) continue;
+            if (SemVer.Compare(item.Version, e.Manifest.Version) != 0) continue;
+            if (!string.Equals(item.Sha256, vi.PackageSha256, StringComparison.OrdinalIgnoreCase)) continue;
+            if (MarketGate.ManifestMismatch(item, e.Manifest).Count > 0) continue;
+            return item;
+        }
+        return null;
+    }
+
+    /// <summary>该已安装插件是否为可信的官方制作条目（核验内置身份或已验签索引的版本、包哈希与本地内容指纹）。</summary>
+    public bool IsTrustedOfficialPlugin(PluginEntry e)
+    {
+        if (e.Bundled) return true;
+        if (_host == null || !_host.HasIntactVerifiedInstall(e, out var vi) || vi == null) return false;
+        if (FindMatchingVerifiedItem(e, vi) is not { } matched) return false;
+        return matched.IsOfficialOrigin && (OfficialCatalog.IsOfficialPluginOrStarterId(e.Id) || vi.OfficialSource);
+    }
+
+    /// <summary>该已安装插件是否持有可信官方/预览索引的已审核社区安装（严格匹配版本、包哈希与磁盘实际内容）。</summary>
+    public bool IsTrustedCommunityVerifiedPlugin(PluginEntry e)
+    {
+        if (e.Bundled || IsTrustedOfficialPlugin(e)) return false;
+        if (_host == null || !_host.HasIntactVerifiedInstall(e, out var vi) || vi == null) return false;
+        if (!vi.OfficialSource
+            && !string.Equals(vi.SourceUrl, _officialSource.Url, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(vi.SourceUrl, _previewSource.Url, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (FindMatchingVerifiedItem(e, vi) is not { } matched) return false;
+        return !matched.IsOfficialOrigin;
     }
 
     /// <summary>某个插件当前命中的撤销原因（给 PluginHost.RevocationCheck 用）。</summary>
@@ -179,7 +306,8 @@ internal sealed class MarketService
     {
         var v = e.Manifest.Version; var sha = e.PackageSha256;
         if (_builtinRevoked.Match(e.Id, v, sha) is { } a) return a;
-        if (Status(MarketSources.Official)?.Revoked?.Match(e.Id, v, sha) is { } b) return b;
+        if (Status(_officialSource)?.Revoked?.Match(e.Id, v, sha) is { } b) return b;
+        if (_cache.IncludePreview && Status(_previewSource)?.Revoked?.Match(e.Id, v, sha) is { } p) return p;
         if (e.Receipt is { } r && !r.Verified && _status.TryGetValue(r.SourceUrl, out var st) && st.Revoked?.Match(e.Id, v, sha) is { } c) return c;
         return null;
     }
@@ -187,7 +315,8 @@ internal sealed class MarketService
     private string? RevocationFor(MarketListing l)
     {
         if (_builtinRevoked.Match(l.Item.Id, l.Item.Version, l.Item.Sha256) is { } a) return a;
-        if (Status(MarketSources.Official)?.Revoked?.Match(l.Item.Id, l.Item.Version, l.Item.Sha256) is { } b) return b;
+        if (Status(_officialSource)?.Revoked?.Match(l.Item.Id, l.Item.Version, l.Item.Sha256) is { } b) return b;
+        if (_cache.IncludePreview && Status(_previewSource)?.Revoked?.Match(l.Item.Id, l.Item.Version, l.Item.Sha256) is { } p) return p;
         if (!l.Verified && Status(l.Source)?.Revoked?.Match(l.Item.Id, l.Item.Version, l.Item.Sha256) is { } c) return c;
         return null;
     }
@@ -223,12 +352,12 @@ internal sealed class MarketService
 
     // ───────────── 在线刷新 ─────────────
 
-    private static async Task<byte[]?> Get(string url, long max, TimeSpan timeout, bool optional = false)
+    private async Task<byte[]?> Get(string url, long max, TimeSpan timeout, bool optional = false)
     {
         using var cts = new CancellationTokenSource(timeout);
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.UserAgent.ParseAdd($"Qisland/{Updater.Current} (+https://github.com/Qiuizi/Qisland; plugin-market)");
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         if (resp.RequestMessage?.RequestUri is { } final && final.Scheme != Uri.UriSchemeHttps) throw new HttpRequestException("被重定向到了非 https 地址");
         if (optional && resp.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         resp.EnsureSuccessStatusCode();
@@ -246,7 +375,7 @@ internal sealed class MarketService
     }
 
     /// <summary>依次试主地址和镜像（GitHub raw → jsDelivr）；全部失败抛最后一个错误。</summary>
-    private static async Task<(byte[]? Bytes, string Url)> GetAny(IEnumerable<string> urls, long max, TimeSpan timeout, bool optional = false)
+    private async Task<(byte[]? Bytes, string Url)> GetAny(IEnumerable<string> urls, long max, TimeSpan timeout, bool optional = false)
     {
         Exception? last = null;
         foreach (var u in urls.Distinct())
@@ -295,11 +424,11 @@ internal sealed class MarketService
             var sigUrl = MarketSources.Sibling(used, Path.GetFileName(new Uri(used).AbsolutePath) + ".sig");
             var (sig, _) = await GetAny([sigUrl], 4096, TimeSpan.FromSeconds(10), optional: true);
             var sigText = sig == null ? null : Encoding.UTF8.GetString(sig);
-            var verified = MarketTrust.Verify(reg!, sigText);
-            if (s.Official && !verified) return "官方索引签名校验失败，已丢弃这次下载，继续用上次验过的目录";
+            var verified = MarketTrust.Verify(reg!, sigText, _trustedKeys);
+            if (s.Official && !verified) return $"{s.Name}签名校验失败，已丢弃这次下载，继续用上次验过的目录";
             var parsed = MarketRegistry.Parse(Encoding.UTF8.GetString(reg!));
             if (!parsed.IsValid) return $"{s.Name}：{parsed.Error}";
-            if (s.Official)
+            if (s.Official && !s.Preview)
             {
                 if (MarketGate.IsRollback(parsed.UpdatedAt, _cache.OfficialRegistryAt)) return "官方索引比上次的旧（可能是被回放的旧文件），已忽略";
                 _cache.OfficialRegistryAt = parsed.UpdatedAt;
@@ -317,13 +446,13 @@ internal sealed class MarketService
             if (rev != null)
             {
                 var rl = RevocationList.Parse(Encoding.UTF8.GetString(rev));
-                var revOk = MarketTrust.Verify(rev, revSig == null ? null : Encoding.UTF8.GetString(revSig));
-                if (s.Official && !revOk) App.Log("市场: 官方撤销名单验签失败，保留上次的");
-                else if (s.Official && MarketGate.IsRollback(rl.UpdatedAt, _cache.OfficialRevokedAt)) App.Log("市场: 官方撤销名单比上次旧，忽略");
+                var revOk = MarketTrust.Verify(rev, revSig == null ? null : Encoding.UTF8.GetString(revSig), _trustedKeys);
+                if (s.Official && !revOk) App.Log($"市场: {s.Name}撤销名单验签失败，保留上次的");
+                else if (s.Official && !s.Preview && MarketGate.IsRollback(rl.UpdatedAt, _cache.OfficialRevokedAt)) App.Log("市场: 官方撤销名单比上次旧，忽略");
                 else if (rl.IsValid)
                 {
                     revoked = rl;
-                    if (s.Official) _cache.OfficialRevokedAt = rl.UpdatedAt;
+                    if (s.Official && !s.Preview) _cache.OfficialRevokedAt = rl.UpdatedAt;
                     SaveCache(s, "revoked.json", rev); SaveCache(s, "revoked.json.sig", revSig);
                 }
             }
@@ -354,6 +483,14 @@ internal sealed class MarketService
             return (true, $"已安装 {bundled.Manifest.Name}（内置版本，默认关闭）");
         }
         if (item.Kind == MarketKind.Theme && ThemeStore.BuiltinNames.Contains(item.Id, StringComparer.OrdinalIgnoreCase)) return (true, "内置主题，直接应用就行");
+        if (l.Builtin && item.Kind == MarketKind.Plugin && _host != null && PluginHost.StarterIds.Contains(item.Id, StringComparer.OrdinalIgnoreCase) && Resource("plugin.starter." + item.Id + ".json") is { } starterText)
+        {
+            var starterBytes = Encoding.UTF8.GetBytes(starterText);
+            if (MarketGate.CheckPackage(item, starterBytes) is { } starterBad) return (false, starterBad);
+            var sr = _host.InstallFromMarket(l, starterBytes);
+            Changed?.Invoke();
+            return sr;
+        }
         if (l.Builtin) return (false, "内置目录里没有这一项的内容，刷新在线目录后再试");
         byte[] bytes;
         try { (bytes, _) = await GetAny(Routes(item.DownloadUrl), MarketRegistry.MaxPackageBytes, TimeSpan.FromSeconds(60)) is { Bytes: { } b } ? (b, "") : throw new InvalidDataException("下载到的是空文件"); }
@@ -369,6 +506,52 @@ internal sealed class MarketService
         var r = _host.InstallFromMarket(l, bytes);
         Changed?.Invoke();
         return r;
+    }
+
+    /// <summary>获取市场 L2 条目的 plugin.json 文本（用于「复制并修改」打开工坊，不必强制先安装到本机）。</summary>
+    public async Task<(bool Ok, string JsonOrError)> LoadManifestForCloneAsync(MarketListing l)
+    {
+        var item = l.Item;
+        if (item.Kind != MarketKind.Plugin || item.Tier != PluginTier.Declarative)
+            return (false, "只有 L2 声明式安全卡片支持「复制并修改」");
+        // 「复制并修改」必须复制用户选中的条目版本，且只能复用可信的本机内容：
+        // 版本一致、安装回执完整、包哈希等于所选条目、磁盘内容指纹未被改动，四个条件同时满足才复用；
+        // 否则（例如本机改过 manifest 但保留版本号，或已装 v1 而选中预览 v2）一律回到条目发行包。
+        if (_host?.Find(item.Id) is { } installed && _host.GetManifestJson(installed) is { } localJson
+            && string.Equals(installed.Manifest.Version, item.Version, StringComparison.OrdinalIgnoreCase)
+            && _host.HasIntactVerifiedInstall(installed, out var vi) && vi != null
+            && SemVer.Compare(vi.Version, item.Version) == 0
+            && string.Equals(vi.PackageSha256, item.Sha256, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(PluginHost.ComputeDirectoryContentDigest(installed.Dir!),
+                             vi.ContentDigest, StringComparison.OrdinalIgnoreCase))
+            return (true, localJson);
+        if (PluginHost.ReadEmbeddedManifest(item.Id) is { } bundledJson
+            && TryManifestVersion(bundledJson) is { } bv
+            && string.Equals(bv, item.Version, StringComparison.OrdinalIgnoreCase))
+            return (true, bundledJson);
+        if (l.Builtin) return (false, $"内置目录里没有该版本（v{item.Version}）的内容；请先「刷新在线目录」获取最新版本，或从本机已安装版本复制修改");
+        try
+        {
+            var (bytes, _) = await GetAny(Routes(item.DownloadUrl), MarketRegistry.MaxPackageBytes, TimeSpan.FromSeconds(30));
+            if (bytes == null) return (false, "下载失败：文件为空");
+            if (MarketGate.CheckPackage(item, bytes) is { } bad) return (false, bad);
+            if (!MarketTrust.IsZip(bytes)) return (true, Encoding.UTF8.GetString(bytes));
+            using var ms = new MemoryStream(bytes);
+            using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
+            var mf = zip.Entries.FirstOrDefault(x => x.FullName.Equals("plugin.json", StringComparison.OrdinalIgnoreCase))
+                ?? zip.Entries.Where(x => x.FullName.EndsWith("/plugin.json", StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.FullName.Length).FirstOrDefault();
+            if (mf == null) return (false, "压缩包里没有 plugin.json");
+            using var s = mf.Open();
+            using var sr = new StreamReader(s, Encoding.UTF8);
+            return (true, await sr.ReadToEndAsync());
+        }
+        catch (Exception ex) { return (false, "读取模板失败：" + ex.Message); }
+    }
+
+    private static string? TryManifestVersion(string json)
+    {
+        try { return PluginManifest.Parse(json).Version; }
+        catch { return null; }
     }
 
     public string Uninstall(MarketListing l, ItemState st)
@@ -395,7 +578,7 @@ internal sealed class MarketService
         if (key == null) return;
         var id = key.StartsWith("builtin:", StringComparison.Ordinal) ? key[8..] : key.StartsWith("user:", StringComparison.Ordinal) ? Path.GetFileNameWithoutExtension(key[5..]) : null;
         if (id == null) return;
-        var reason = _builtinRevoked.Match(id, null, null) ?? Status(MarketSources.Official)?.Revoked?.Match(id, null, ThemeStore.FileSha256(key));
+        var reason = _builtinRevoked.Match(id, null, null) ?? Status(_officialSource)?.Revoked?.Match(id, null, ThemeStore.FileSha256(key));
         if (reason == null) return;
         App.Log($"市场: 主题 {id} 命中撤销名单，换回默认：{reason}");
         _applyTheme?.Invoke(null);
@@ -419,7 +602,7 @@ internal sealed class MarketService
         var src = new MarketSource("社区示例源", "https://example.com/qisland/registry.json", false);
         CustomSources = [src];
         _status[src.Url] = new SourceStatus(src, third, null, false, DateTimeOffset.Now.AddHours(-3), null);
-        if (_builtin.IsValid) _status[MarketSources.OfficialRegistry] = new SourceStatus(MarketSources.Official, _builtin, _builtinRevoked, true, DateTimeOffset.Now.AddMinutes(-5), null);
+        if (_builtin.IsValid) _status[_officialSource.Url] = new SourceStatus(_officialSource, _builtin, _builtinRevoked, true, DateTimeOffset.Now.AddMinutes(-5), null);
         _cache.LastRefresh = DateTimeOffset.Now.AddMinutes(-5);
         Rebuild();
     }

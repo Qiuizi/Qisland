@@ -13,7 +13,11 @@ namespace Qisland.App;
 /// </summary>
 public static class DialogKit
 {
-    public static bool Dark => Theme.Current != Theme.Look.Light;
+    public static bool Dark =>
+        Theme.Pack is { } p ? p.DarkBase :
+        Theme.Current == Theme.Look.Dark ||
+        (Theme.Current == Theme.Look.Liquid && Theme.LiquidDark) ||
+        (Theme.Current == Theme.Look.Glass && !SystemLook.AppsLight);
     public static Brush Fg => Dark ? Brushes.White : B(0x1C, 0x1C, 0x1E);
     public static Brush Sub => Dark ? BA(0x99, 0xFF, 0xFF, 0xFF) : BA(0x99, 0, 0, 0);
     public static Brush Faint => Dark ? BA(0x14, 0xFF, 0xFF, 0xFF) : BA(0x0C, 0, 0, 0);
@@ -26,16 +30,17 @@ public static class DialogKit
     private static Brush B(byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromRgb(r, g, b)));
     private static Brush BA(byte a, byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
 
-    /// <summary>把窗口做成圆角卡片：标题 + 关闭叉 + 内容。</summary>
-    public static void Shell(Window w, string title, UIElement body, double width)
+    /// <summary>把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。</summary>
+    public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false)
     {
         w.Title = title;
         w.WindowStyle = WindowStyle.None; w.AllowsTransparency = true; w.Background = Brushes.Transparent;
         w.ResizeMode = ResizeMode.NoResize; w.SizeToContent = SizeToContent.WidthAndHeight;
-        w.WindowStartupLocation = WindowStartupLocation.CenterScreen; w.Topmost = true; w.ShowInTaskbar = true;
+        w.WindowStartupLocation = WindowStartupLocation.CenterScreen; w.Topmost = topmost; w.ShowInTaskbar = true;
         var sp = new DockPanel { Margin = new Thickness(22, 18, 22, 20), Width = width, LastChildFill = true };
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-        head.Children.Add(Text(title, 17, FontWeights.SemiBold, Fg));
+        var titleText = Text(title, 17, FontWeights.SemiBold, Fg);
+        head.Children.Add(titleText);
         var close = new TextBlock { Text = "\uE711", FontFamily = Icons, FontSize = 12, Foreground = Sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, Padding = new Thickness(6) };
         close.MouseLeftButtonUp += (_, _) => w.Close();
         head.Children.Add(close);
@@ -49,6 +54,20 @@ public static class DialogKit
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Opacity = 0.28, Color = Colors.Black },
         };
         w.Content = card;
+
+        void ApplyChrome()
+        {
+            card.Background = Surface;
+            card.BorderBrush = Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
+            titleText.Foreground = Fg;
+            close.Foreground = Sub;
+            ApplyWindowResources(w);
+        }
+        ApplyChrome();
+        Action onTheme = () => { try { w.Dispatcher.BeginInvoke(ApplyChrome); } catch { } };
+        Theme.ThemeChanged += onTheme;
+        w.Closed += (_, _) => Theme.ThemeChanged -= onTheme;
+
         // 只在标题栏拖动：内容里的开关、按钮是 Border，按下时整窗拖动会吞掉它们的 MouseUp
         head.Background = Brushes.Transparent;
         head.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == close) return; try { w.DragMove(); } catch { } };
@@ -66,6 +85,28 @@ public static class DialogKit
                 tt.BeginAnimation(TranslateTransform.YProperty, SpringEase.Animation(0, 0.36, 0.80, from: 10));
             };
         }
+    }
+
+    internal static void ApplyWindowResources(Window w)
+    {
+        TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
+        TextOptions.SetTextRenderingMode(w, TextRenderingMode.Grayscale);
+
+        var tt = new Style(typeof(ToolTip));
+        tt.Setters.Add(new Setter(Control.BackgroundProperty, Surface));
+        tt.Setters.Add(new Setter(Control.ForegroundProperty, Fg));
+        tt.Setters.Add(new Setter(Control.BorderBrushProperty, Line));
+        tt.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        tt.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 5, 8, 5)));
+        w.Resources[typeof(ToolTip)] = tt;
+
+        var cb = new Style(typeof(CheckBox));
+        cb.Setters.Add(new Setter(Control.ForegroundProperty, Fg));
+        w.Resources[typeof(CheckBox)] = cb;
+
+        var rb = new Style(typeof(RadioButton));
+        rb.Setters.Add(new Setter(Control.ForegroundProperty, Fg));
+        w.Resources[typeof(RadioButton)] = rb;
     }
 
     /// <summary>
@@ -97,8 +138,151 @@ public static class DialogKit
     public static TextBox Box(string text = "", double width = double.NaN) => new()
     {
         Text = text, Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
-        VerticalContentAlignment = VerticalAlignment.Center, Background = Faint, Foreground = Fg, BorderBrush = Line, CaretBrush = Fg,
+        VerticalContentAlignment = VerticalAlignment.Center, Background = Faint, Foreground = Fg, BorderBrush = Line, BorderThickness = new Thickness(1),
+        CaretBrush = Fg, SelectionBrush = Accent,
     };
+
+    public static PasswordBox Password(double width = double.NaN) => new()
+    {
+        Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
+        VerticalContentAlignment = VerticalAlignment.Center, Background = Faint, Foreground = Fg, BorderBrush = Line, BorderThickness = new Thickness(1),
+        CaretBrush = Fg, SelectionBrush = Accent,
+    };
+
+    /// <summary>自定义深浅色一致的下拉框：彻底避免暗色模式下系统 Aero2 控件出现黑字或黑块弹窗。</summary>
+    public static ComboBox Combo(IEnumerable<string> items, string? selected, Action<string> onChanged, double width = 200)
+    {
+        var list = items.ToList();
+        var c = new ComboBox
+        {
+            Width = width, Height = 30, FontFamily = Theme.Text, FontSize = 12.5,
+            Foreground = Fg, Background = Faint, BorderBrush = Line, BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 4, 8, 4), VerticalContentAlignment = VerticalAlignment.Center,
+            Style = BuildComboStyle(), ItemContainerStyle = BuildComboItemStyle(),
+        };
+        foreach (var it in list) c.Items.Add(it);
+        c.SelectedItem = selected != null && list.Contains(selected) ? selected : list.FirstOrDefault();
+        c.SelectionChanged += (_, _) => { if (c.SelectedItem is string s) onChanged(s); };
+        return c;
+    }
+
+    /// <summary>自定义键-标签下拉框（供 AI 引擎等选择）。</summary>
+    public static ComboBox ComboPairs(IEnumerable<(string Key, string Label)> items, string? selectedKey, double width = 220)
+    {
+        var c = new ComboBox
+        {
+            Width = width, Height = 28, FontFamily = Theme.Text, FontSize = 12.5,
+            Foreground = Fg, Background = Faint, BorderBrush = Line, BorderThickness = new Thickness(1),
+            Padding = new Thickness(8, 3, 8, 3), VerticalContentAlignment = VerticalAlignment.Center,
+            Style = BuildComboStyle(), ItemContainerStyle = BuildComboItemStyle(),
+        };
+        foreach (var (k, lbl) in items)
+        {
+            var it = new ComboBoxItem { Content = lbl, Tag = k, Foreground = Fg };
+            c.Items.Add(it);
+            if (string.Equals(k, selectedKey, StringComparison.Ordinal)) c.SelectedItem = it;
+        }
+        if (c.SelectedItem == null && c.Items.Count > 0) c.SelectedIndex = 0;
+        return c;
+    }
+
+    private static Style BuildComboStyle()
+    {
+        var s = new Style(typeof(ComboBox));
+        var tpl = new ControlTemplate(typeof(ComboBox));
+
+        var root = new FrameworkElementFactory(typeof(Grid));
+        var toggle = new FrameworkElementFactory(typeof(ToggleButton), "ToggleButton");
+        toggle.SetValue(FrameworkElement.FocusVisualStyleProperty, null);
+        toggle.SetValue(Control.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        toggle.SetValue(Control.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+        toggle.SetValue(Control.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+        toggle.SetValue(Control.ForegroundProperty, new TemplateBindingExtension(Control.ForegroundProperty));
+        toggle.SetBinding(ToggleButton.IsCheckedProperty, new System.Windows.Data.Binding("IsDropDownOpen") { Mode = System.Windows.Data.BindingMode.TwoWay, RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+
+        var toggleTpl = new ControlTemplate(typeof(ToggleButton));
+        var box = new FrameworkElementFactory(typeof(Border));
+        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        box.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        box.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+        box.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+        var arrow = new FrameworkElementFactory(typeof(TextBlock));
+        arrow.SetValue(TextBlock.TextProperty, "\uE70D");
+        arrow.SetValue(TextBlock.FontFamilyProperty, Icons);
+        arrow.SetValue(TextBlock.FontSizeProperty, 9.5);
+        arrow.SetValue(TextBlock.ForegroundProperty, Sub);
+        arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
+        arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 9, 0));
+        box.AppendChild(arrow);
+        toggleTpl.VisualTree = box;
+        toggle.SetValue(Control.TemplateProperty, toggleTpl);
+        root.AppendChild(toggle);
+
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(ContentPresenter.IsHitTestVisibleProperty, false);
+        presenter.SetValue(ContentPresenter.ContentProperty, new TemplateBindingExtension(ComboBox.SelectionBoxItemProperty));
+        presenter.SetValue(ContentPresenter.ContentTemplateProperty, new TemplateBindingExtension(ComboBox.SelectionBoxItemTemplateProperty));
+        presenter.SetValue(FrameworkElement.MarginProperty, new Thickness(9, 0, 26, 0));
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        presenter.SetValue(TextBlock.ForegroundProperty, new TemplateBindingExtension(Control.ForegroundProperty));
+        root.AppendChild(presenter);
+
+        var popup = new FrameworkElementFactory(typeof(Popup), "PART_Popup");
+        popup.SetValue(Popup.PlacementProperty, PlacementMode.Bottom);
+        popup.SetValue(Popup.AllowsTransparencyProperty, false);
+        popup.SetValue(Popup.FocusableProperty, false);
+        popup.SetValue(Popup.PopupAnimationProperty, PopupAnimation.Slide);
+        popup.SetBinding(Popup.IsOpenProperty, new System.Windows.Data.Binding("IsDropDownOpen") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+
+        var dropBorder = new FrameworkElementFactory(typeof(Border));
+        dropBorder.SetValue(Border.BackgroundProperty, Surface);
+        dropBorder.SetValue(Border.BorderBrushProperty, Line);
+        dropBorder.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        dropBorder.SetValue(Border.PaddingProperty, new Thickness(3));
+        dropBorder.SetBinding(FrameworkElement.MinWidthProperty, new System.Windows.Data.Binding("ActualWidth") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var scroll = new FrameworkElementFactory(typeof(ScrollViewer));
+        scroll.SetValue(FrameworkElement.MaxHeightProperty, 220.0);
+        scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
+        var itemsHost = new FrameworkElementFactory(typeof(ItemsPresenter));
+        scroll.AppendChild(itemsHost);
+        dropBorder.AppendChild(scroll);
+        popup.AppendChild(dropBorder);
+        root.AppendChild(popup);
+
+        tpl.VisualTree = root;
+        s.Setters.Add(new Setter(Control.TemplateProperty, tpl));
+        return s;
+    }
+
+    private static Style BuildComboItemStyle()
+    {
+        var s = new Style(typeof(ComboBoxItem));
+        s.Setters.Add(new Setter(Control.ForegroundProperty, Fg));
+        s.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+        s.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 5, 8, 5)));
+        s.Setters.Add(new Setter(FrameworkElement.CursorProperty, Cursors.Hand));
+        s.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
+
+        var itemTpl = new ControlTemplate(typeof(ComboBoxItem));
+        var itemBorder = new FrameworkElementFactory(typeof(Border));
+        itemBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        itemBorder.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        itemBorder.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+        cp.SetValue(TextBlock.ForegroundProperty, new TemplateBindingExtension(Control.ForegroundProperty));
+        itemBorder.AppendChild(cp);
+        itemTpl.VisualTree = itemBorder;
+        s.Setters.Add(new Setter(Control.TemplateProperty, itemTpl));
+
+        var over = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        over.Setters.Add(new Setter(Control.BackgroundProperty, Faint));
+        s.Triggers.Add(over);
+        var sel = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
+        sel.Setters.Add(new Setter(Control.BackgroundProperty, BA(0x28, 0x0A, 0x84, 0xFF)));
+        s.Triggers.Add(sel);
+        return s;
+    }
 
     /// <summary>圆角按钮；primary = 蓝底白字。</summary>
     public static Border Button(string text, Action click, bool primary = false, bool danger = false)

@@ -25,10 +25,11 @@ public sealed class AiSettingsWindow : Window
         Title = "翻译与 AI 设置";
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize; SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = true; ShowInTaskbar = true;
-        var dark = Theme.Current != Theme.Look.Light;
-        _fg = dark ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1E));
-        _sub = new SolidColorBrush(dark ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x99, 0, 0, 0));
+        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = false; ShowInTaskbar = true;
+        var dark = DialogKit.Dark;
+        _fg = DialogKit.Fg;
+        _sub = DialogKit.Sub;
+        DialogKit.ApplyWindowResources(this);
 
         var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 520 };
         var head = new Grid();
@@ -78,7 +79,8 @@ public sealed class AiSettingsWindow : Window
             g.Children.Add(name);
             if (e.NeedsKey)
             {
-                var pb = new PasswordBox { Height = 26, Margin = new Thickness(0, 0, 6, 0), ToolTip = e.KeyHint, VerticalContentAlignment = VerticalAlignment.Center };
+                var pb = DialogKit.Password();
+                pb.Height = 26; pb.Margin = new Thickness(0, 0, 6, 0); pb.ToolTip = e.KeyHint;
                 Grid.SetColumn(pb, 1); g.Children.Add(pb); _keys[e.Id] = pb;
             }
             var model = Box(s.Models.TryGetValue(e.Id, out var m) ? m : "", 0);
@@ -99,8 +101,7 @@ public sealed class AiSettingsWindow : Window
 
         var status = new TextBlock { FontFamily = Theme.Text, FontSize = 12, Foreground = _sub, Margin = new Thickness(0, 10, 0, 0), TextWrapping = TextWrapping.Wrap };
         sp.Children.Add(status);
-        var ok = new Button { Content = "保存", Width = 90, Height = 28, Margin = new Thickness(0, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Right, IsDefault = true };
-        ok.Click += (_, _) =>
+        void SaveAll()
         {
             if (!HotkeyText.TryParse(trHk.Text, out _, out _) || !HotkeyText.TryParse(askHk.Text, out _, out _))
             { status.Text = "快捷键格式不对：要带 Ctrl / Alt / Win，例如 Ctrl+Alt+T"; return; }
@@ -123,12 +124,14 @@ public sealed class AiSettingsWindow : Window
             var failed = _applyHotkeys();
             RefreshStates();
             status.Text = failed.Count > 0 ? $"已保存，但快捷键 {string.Join("、", failed)} 被别的程序占用了，换一个试试" : _s.TranslateOn ? "已保存" : "已保存（划词功能现在是关着的，托盘里可以打开）";
-        };
+        }
+        var ok = DialogKit.Button("保存", SaveAll, primary: true);
+        ok.Margin = new Thickness(0, 10, 0, 0); ok.HorizontalAlignment = HorizontalAlignment.Right;
         sp.Children.Add(ok);
         Content = new Border
         {
             Margin = new Thickness(20), CornerRadius = new CornerRadius(18), Child = sp,
-            Background = new SolidColorBrush(dark ? Color.FromRgb(0x1C, 0x1C, 0x1E) : Color.FromRgb(0xF7, 0xF7, 0xF8)),
+            Background = DialogKit.Surface,
             BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0, 0, 0)), BorderThickness = new Thickness(1),
         };
         DialogKit.DragFromBlank(this);
@@ -151,22 +154,12 @@ public sealed class AiSettingsWindow : Window
     private TextBlock Note(string t) => new() { Text = t, FontFamily = Theme.Text, FontSize = 11.5, Foreground = _sub, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4) };
     private static TextBox Box(string text, double width)
     {
-        var b = new TextBox { Text = text, FontFamily = Theme.Text, FontSize = 12.5, Height = 26, VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(4, 0, 4, 0) };
-        if (width > 0) b.Width = width;
+        var b = DialogKit.Box(text, width > 0 ? width : double.NaN);
+        b.Height = 26; b.FontSize = 12.5;
         return b;
     }
-    private static ComboBox Combo(IEnumerable<AiEngineInfo> items, string selected)
-    {
-        var c = new ComboBox { Width = 220, Height = 26 };
-        foreach (var e in items)
-        {
-            var it = new ComboBoxItem { Content = e.Name, Tag = e.Id };
-            c.Items.Add(it);
-            if (e.Id == selected) c.SelectedItem = it;
-        }
-        if (c.SelectedItem == null && c.Items.Count > 0) c.SelectedIndex = 0;
-        return c;
-    }
+    private static ComboBox Combo(IEnumerable<AiEngineInfo> items, string selected) =>
+        DialogKit.ComboPairs(items.Select(e => (e.Id, e.Name)), selected, 220);
 }
 
 /// <summary>连接豆包网页额度：粘贴 Cookie 请求头（输入框遮住），校验后 DPAPI 加密存本机。</summary>
@@ -177,10 +170,11 @@ public sealed class DoubaoConnectWindow : Window
         Title = "连接豆包额度";
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize; SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = true; ShowInTaskbar = true;
-        var dark = Theme.Current != Theme.Look.Light;
-        var fg = dark ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1E));
-        var sub = new SolidColorBrush(dark ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x99, 0, 0, 0));
+        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = false; ShowInTaskbar = true;
+        var dark = DialogKit.Dark;
+        var fg = DialogKit.Fg;
+        var sub = DialogKit.Sub;
+        DialogKit.ApplyWindowResources(this);
         var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 440 };
         sp.Children.Add(new TextBlock { Text = "连接豆包额度（非官方接口）", FontFamily = Theme.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = fg });
         sp.Children.Add(new TextBlock
@@ -188,25 +182,26 @@ public sealed class DoubaoConnectWindow : Window
             Text = "1. 浏览器登录 www.doubao.com，打开「会员 → 额度」页面\n2. 按 F12 → 网络（Network）→ 点任意一个 doubao.com 请求 → 请求标头里的 Cookie，整行复制\n3. 粘贴到下面\n\n只读额度，约每 25 分钟一次；Cookie 用 DPAPI 加密存在本机，不记日志、不发给别人。豆包改接口或登录过期时会提示，不会反复重试。托盘里随时断开。",
             FontFamily = Theme.Text, FontSize = 12, Foreground = sub, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 12),
         });
-        var box = new PasswordBox { Height = 30, VerticalContentAlignment = VerticalAlignment.Center };
+        var box = DialogKit.Password();
         sp.Children.Add(box);
         var status = new TextBlock { FontFamily = Theme.Text, FontSize = 12, Foreground = sub, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
         sp.Children.Add(status);
-        var ok = new Button { Content = "连接", Width = 90, Height = 28, Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Right, IsDefault = true };
-        ok.Click += async (_, _) =>
+        Border? okBtn = null;
+        okBtn = DialogKit.Button("连接", async () =>
         {
-            ok.IsEnabled = false;
+            okBtn!.IsEnabled = false;
             var raw = box.Password; box.Clear();
             status.Text = "正在读取额度…";
             var msg = await svc.Connect(raw);
             status.Text = msg;
-            ok.IsEnabled = true;
-        };
-        sp.Children.Add(ok);
+            okBtn.IsEnabled = true;
+        }, primary: true);
+        okBtn.Margin = new Thickness(0, 12, 0, 0); okBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        sp.Children.Add(okBtn);
         Content = new Border
         {
             Margin = new Thickness(20), CornerRadius = new CornerRadius(18), Child = sp,
-            Background = new SolidColorBrush(dark ? Color.FromRgb(0x1C, 0x1C, 0x1E) : Color.FromRgb(0xF7, 0xF7, 0xF8)),
+            Background = DialogKit.Surface,
             BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0, 0, 0)), BorderThickness = new Thickness(1),
         };
         DialogKit.DragFromBlank(this);

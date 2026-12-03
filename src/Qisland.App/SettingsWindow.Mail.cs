@@ -33,11 +33,7 @@ public sealed partial class SettingsWindow
         var host = DialogKit.Box(cfg.Host, 210);
         var port = DialogKit.Box(cfg.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), 64);
         var user = DialogKit.Box(cfg.User, 210);
-        var pwd = new PasswordBox
-        {
-            Width = 210, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
-            VerticalContentAlignment = VerticalAlignment.Center, Background = DialogKit.Faint, Foreground = DialogKit.Fg, BorderBrush = DialogKit.Line, CaretBrush = DialogKit.Fg,
-        };
+        var pwd = DialogKit.Password(210);
         var saved = cfg.HasPassword;
         var pick = presetIdx;
         form.Children.Add(DialogKit.Segmented(presets.Select(x => x.Name).ToArray(), presetIdx, i =>

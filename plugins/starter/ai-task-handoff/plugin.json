@@ -1,0 +1,79 @@
+{
+  "id": "ai-task-handoff",
+  "name": "AI 任务接力",
+  "version": "1.0.0",
+  "author": "Qisland 官方",
+  "origin": "official",
+  "category": "dev",
+  "usage_mode": "companion",
+  "companion_note": "复用 Qisland 现有多 Agent 会话系统（AgentSessions）：在「接入其他软件」开启 Codex / Claude Code / DeepSeek / Cursor / Gemini 等 Hook 后自动汇聚接力状态，不另建会话库。",
+  "description": "汇总正在运行的多个 AI Agent 会话与待确认接力数，直接复用 Qisland 现有多 Agent 会话系统。",
+  "icon": "⇄",
+  "accent": "#BF5AF2",
+  "tier": "declarative",
+  "permissions": {
+    "domains": [],
+    "local": [
+      "127.0.0.1:9840"
+    ]
+  },
+  "sources": {
+    "handoff": {
+      "type": "local",
+      "url": "http://127.0.0.1:9840/v1/agent/handoff",
+      "interval_seconds": 60
+    }
+  },
+  "error_text": "未连接本机 Qisland 接口或尚未勾选允许读取 127.0.0.1:9840",
+  "card": [
+    {
+      "type": "header",
+      "title": "AI 任务接力",
+      "subtitle": "{{handoff.sources|default:复用多 Agent 会话}}",
+      "status": "{{handoff.header_status}}"
+    },
+    {
+      "type": "metric",
+      "value": "{{handoff.waiting|default:0}}",
+      "unit": "待接力",
+      "label": "{{handoff.handoff_hint|default:接入 Codex / Claude Code / DeepSeek 后自动接力}}"
+    },
+    {
+      "type": "badge_row",
+      "badges": [
+        {
+          "text": "进行中 {{handoff.running|default:0}}",
+          "tone": "blue"
+        },
+        {
+          "text": "已完成 {{handoff.done|default:0}}",
+          "tone": "green"
+        },
+        {
+          "text": "出错 {{handoff.error|default:0}}",
+          "tone": "red"
+        },
+        {
+          "text": "主会话 {{handoff.lead_agent|default:无}}",
+          "tone": "purple"
+        }
+      ]
+    },
+    {
+      "type": "action_row",
+      "actions": [
+        {
+          "label": "多 Agent 文档",
+          "icon": "↗",
+          "kind": "open_url",
+          "url": "https://github.com/Qiuizi/Qisland/blob/main/docs/push-api.md"
+        },
+        {
+          "label": "刷新",
+          "icon": "↻",
+          "kind": "refresh"
+        }
+      ]
+    }
+  ]
+}

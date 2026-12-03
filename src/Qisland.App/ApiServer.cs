@@ -53,6 +53,8 @@ public sealed class ApiServer : IDisposable
     public Func<string, string, Task<string>>? Approval { get; set; }
     /// <summary>每条 Agent 事件（已经在 UI 线程上），给 AI 页的多会话列表用。</summary>
     public Action<IslandActivity>? AgentEvent { get; set; }
+    /// <summary>读取当前多 Agent 接力快照（复用已有 AgentSessions，传 full=true 时带标题和详情）。</summary>
+    public Func<bool, string>? AgentHandoffJson { get; set; }
 
     public ApiServer(int port, ActivityStore store, Action<Action> postToUi, string? approvalKey = null, string? apiToken = null)
         : this(port, store, postToUi, approvalKey, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2), 128, apiToken)
@@ -188,9 +190,13 @@ public sealed class ApiServer : IDisposable
                 }
                 var (normalCode, normalJson) = method == "GET" && clean is "/v1/island/active" or "/v3/island/active"
                     ? await ActiveRoute(full: _apiToken != null).ConfigureAwait(false)
-                    : method == "DELETE" && clean.StartsWith("/v1/island/push/", StringComparison.Ordinal)
-                        ? await DeleteRoute(clean["/v1/island/push/".Length..]).ConfigureAwait(false)
-                        : SafeRoute(method, path, body);
+                    : method == "GET" && clean == "/v1/island/tasks"
+                        ? await TasksRoute(full: _apiToken != null).ConfigureAwait(false)
+                        : method == "GET" && clean == "/v1/agent/handoff"
+                            ? await HandoffRoute(full: _apiToken != null).ConfigureAwait(false)
+                            : method == "DELETE" && clean.StartsWith("/v1/island/push/", StringComparison.Ordinal)
+                                ? await DeleteRoute(clean["/v1/island/push/".Length..]).ConfigureAwait(false)
+                                : SafeRoute(method, path, body);
                 await Response(stream, normalCode, normalJson).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -363,6 +369,37 @@ public sealed class ApiServer : IDisposable
                 }).ToList();
                 done.TrySetResult(JsonSerializer.Serialize(cards));
             }
+            catch (Exception ex) { done.TrySetException(ex); }
+        });
+        try { return (200, await done.Task.WaitAsync(TimeSpan.FromSeconds(3), _cts.Token).ConfigureAwait(false)); }
+        catch (TimeoutException) { return (503, "{\"ok\":false,\"error\":\"busy\"}"); }
+        catch (OperationCanceledException) { throw; }
+        catch { return (500, "{\"ok\":false,\"error\":\"读取失败\"}"); }
+    }
+
+    /// <summary>GET /v1/island/tasks：只读，返回通过推送 API / 收件箱上报的外部长任务（运行中 / 成功 / 失败）。</summary>
+    private async Task<(int, string)> TasksRoute(bool full)
+    {
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _post(() =>
+        {
+            try { done.TrySetResult(TaskWatchSnapshot.Serialize(_store, DateTime.Now, full)); }
+            catch (Exception ex) { done.TrySetException(ex); }
+        });
+        try { return (200, await done.Task.WaitAsync(TimeSpan.FromSeconds(3), _cts.Token).ConfigureAwait(false)); }
+        catch (TimeoutException) { return (503, "{\"ok\":false,\"error\":\"busy\"}"); }
+        catch (OperationCanceledException) { throw; }
+        catch { return (500, "{\"ok\":false,\"error\":\"读取失败\"}"); }
+    }
+
+    /// <summary>GET /v1/agent/handoff：只读，直接读取现有多 Agent 会话状态（不另建会话库）。</summary>
+    private async Task<(int, string)> HandoffRoute(bool full)
+    {
+        if (AgentHandoffJson == null) return (200, AgentHandoffSnapshot.EmptyJson);
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _post(() =>
+        {
+            try { done.TrySetResult(AgentHandoffJson(full)); }
             catch (Exception ex) { done.TrySetException(ex); }
         });
         try { return (200, await done.Task.WaitAsync(TimeSpan.FromSeconds(3), _cts.Token).ConfigureAwait(false)); }

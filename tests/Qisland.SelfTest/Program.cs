@@ -767,55 +767,112 @@ void Eq<T>(T actual, T expected, string name)
 // ───────────── 5.0 第三波：registry.json / revoked.json 解析 ─────────────
 {
     var root = AppContext.BaseDirectory;
-    while (root != null && !File.Exists(Path.Combine(root, "plugins", "registry-template", "registry.json"))) root = Path.GetDirectoryName(root.TrimEnd(Path.DirectorySeparatorChar));
-    Check(root != null, "找到 plugins/registry-template");
+    while (root != null && !File.Exists(Path.Combine(root, "plugins", "snapshot", "registry.json"))) root = Path.GetDirectoryName(root.TrimEnd(Path.DirectorySeparatorChar));
+    Check(root != null, "找到 plugins/snapshot");
     if (root != null)
     {
-        var tpl = Path.Combine(root, "plugins", "registry-template");
-        var regBytes = File.ReadAllBytes(Path.Combine(tpl, "registry.json"));
-        var revBytes = File.ReadAllBytes(Path.Combine(tpl, "revoked.json"));
-        Check(MarketTrust.Verify(regBytes, File.ReadAllText(Path.Combine(tpl, "registry.json.sig"))), "模板 registry.json 的签名用内置官方公钥验过");
-        Check(MarketTrust.Verify(revBytes, File.ReadAllText(Path.Combine(tpl, "revoked.json.sig"))), "模板 revoked.json 的签名用内置官方公钥验过");
+        var snap = Path.Combine(root, "plugins", "snapshot");
+        var pluginsRepo = Environment.GetEnvironmentVariable("QISLAND_PLUGINS_REPO");
+        if (string.IsNullOrWhiteSpace(pluginsRepo))
+        {
+            var sibling = Path.GetFullPath(Path.Combine(root, "..", "qisland-plugins"));
+            if (File.Exists(Path.Combine(sibling, "registry.json"))) pluginsRepo = sibling;
+        }
+
+        var regBytes = File.ReadAllBytes(Path.Combine(snap, "registry.json"));
+        var revBytes = File.ReadAllBytes(Path.Combine(snap, "revoked.json"));
+        Check(MarketTrust.Verify(regBytes, File.ReadAllText(Path.Combine(snap, "registry.json.sig"))), "快照 registry.json 的签名用内置官方公钥验过");
+        Check(MarketTrust.Verify(revBytes, File.ReadAllText(Path.Combine(snap, "revoked.json.sig"))), "快照 revoked.json 的签名用内置官方公钥验过");
         var tampered = (byte[])regBytes.Clone(); tampered[Array.IndexOf(tampered, (byte)'5')] = (byte)'6';
-        Check(!MarketTrust.Verify(tampered, File.ReadAllText(Path.Combine(tpl, "registry.json.sig"))), "registry.json 被改了一个字节就验不过");
+        Check(!MarketTrust.Verify(tampered, File.ReadAllText(Path.Combine(snap, "registry.json.sig"))), "registry.json 被改了一个字节就验不过");
 
         var reg = MarketRegistry.Parse(Encoding.UTF8.GetString(regBytes));
-        Check(reg.IsValid && reg.Warnings.Count == 0, "模板 registry.json 合格：" + reg.Error + string.Join("；", reg.Warnings));
-        Eq(reg.Items.Count, 9, "内置目录 9 项");
-        Eq(reg.Items.Count(i => i.Kind == MarketKind.Plugin && i.Tier == PluginTier.Declarative), 6, "6 个官方声明式插件");
-        Eq(reg.Items.Count(i => i.Kind == MarketKind.Theme), 3, "3 套官方主题包");
+        Check(reg.IsValid && reg.Warnings.Count == 0, "快照 registry.json 合格：" + reg.Error + string.Join("；", reg.Warnings));
+        Check(reg.Items.Count >= 9, $"快照目录至少 9 项内置官方内容（实得 {reg.Items.Count}）");
+        foreach (var oid in OfficialCatalog.PluginIds)
+            Check(reg.Items.Any(i => i.Id == oid && i.Kind == MarketKind.Plugin && i.Tier == PluginTier.Declarative), $"包含官方随包插件 {oid}");
+        foreach (var tid in OfficialCatalog.ThemeIds)
+            Check(reg.Items.Any(i => i.Id == tid && i.Kind == MarketKind.Theme), $"包含官方随包主题 {tid}");
         Check(reg.Items.All(i => MarketCategories.All.Contains(i.Category)), "分类都在 效率 / 开发 / 信息 / 主题包 里");
         Check(MarketCategories.All.All(c => reg.Items.Any(i => i.Category == c)), "四个分类都有内容");
-        Check(reg.Items.All(i => i.DownloadUrl.StartsWith(MarketSources.OfficialRegistry[..^"registry.json".Length], StringComparison.Ordinal)), "下载地址都在官方索引仓库下");
+        var rawBasePrefix = MarketSources.OfficialRegistry[..^"registry.json".Length];
+        Check(reg.Items.All(i => i.DownloadUrl.StartsWith(rawBasePrefix, StringComparison.Ordinal)), "下载地址都在官方索引仓库下");
         foreach (var i in reg.Items)
         {
-            var src = i.Kind == MarketKind.Theme ? Path.Combine(root, "themes", i.Id + ".json") : Path.Combine(root, "plugins", "official", i.Id, "plugin.json");
-            var copy = i.Kind == MarketKind.Theme ? Path.Combine(tpl, "themes", i.Id + ".json") : Path.Combine(tpl, "plugins", i.Id, "plugin.json");
-            Check(File.Exists(src) && File.Exists(copy), $"{i.Id} 源文件和模板副本都在");
-            if (!File.Exists(src) || !File.Exists(copy)) continue;
-            Eq(MarketTrust.PackageSha256(File.ReadAllBytes(src)), i.Sha256, $"{i.Id} 的 sha256 和程序内置的文件一致");
-            Eq(MarketTrust.PackageSha256(File.ReadAllBytes(copy)), i.Sha256, $"{i.Id} 的 sha256 和模板仓库里的副本一致");
-            Check(MarketGate.CheckPackage(i, File.ReadAllBytes(copy)) == null, $"{i.Id} 下载校验通过");
-            if (i.Kind == MarketKind.Plugin)
+            if (i.Kind == MarketKind.Theme && OfficialCatalog.ThemeIds.Contains(i.Id))
             {
-                var m = PluginManifest.Parse(File.ReadAllText(src));
-                Check(MarketGate.ManifestMismatch(i, m).Count == 0, $"{i.Id} 包内容和索引声明一致：" + string.Join("；", MarketGate.ManifestMismatch(i, m)));
+                var src = Path.Combine(root, "themes", i.Id + ".json");
+                Check(File.Exists(src), $"{i.Id} 源文件在主程序仓库中");
+                if (File.Exists(src))
+                {
+                    Eq(MarketTrust.PackageSha256(File.ReadAllBytes(src)), i.Sha256, $"{i.Id} 的 sha256 和程序内置的文件一致");
+                    Check(MarketGate.CheckPackage(i, File.ReadAllBytes(src)) == null, $"{i.Id} 下载校验通过");
+                }
+            }
+            else if (i.Kind == MarketKind.Plugin && OfficialCatalog.PluginIds.Contains(i.Id))
+            {
+                var src = Path.Combine(root, "plugins", "official", i.Id, "plugin.json");
+                Check(File.Exists(src), $"{i.Id} 源文件在主程序仓库中");
+                if (File.Exists(src))
+                {
+                    Eq(MarketTrust.PackageSha256(File.ReadAllBytes(src)), i.Sha256, $"{i.Id} 的 sha256 和程序内置的文件一致");
+                    Check(MarketGate.CheckPackage(i, File.ReadAllBytes(src)) == null, $"{i.Id} 下载校验通过");
+                    var m = PluginManifest.Parse(File.ReadAllText(src));
+                    Check(MarketGate.ManifestMismatch(i, m).Count == 0, $"{i.Id} 包内容和索引声明一致：" + string.Join("；", MarketGate.ManifestMismatch(i, m)));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(pluginsRepo))
+            {
+                var relPath = i.DownloadUrl[rawBasePrefix.Length..].Replace('/', Path.DirectorySeparatorChar);
+                var copy = Path.Combine(pluginsRepo, relPath);
+                Check(File.Exists(copy), $"{i.Id} 独立插件仓目标文件存在 ({relPath})");
+                if (File.Exists(copy))
+                {
+                    Eq(MarketTrust.PackageSha256(File.ReadAllBytes(copy)), i.Sha256, $"{i.Id} 的 sha256 和独立插件仓目标一致");
+                    Check(MarketGate.CheckPackage(i, File.ReadAllBytes(copy)) == null, $"{i.Id} 下载校验与独立插件仓一致");
+                }
             }
         }
 
         var rev = RevocationList.Parse(Encoding.UTF8.GetString(revBytes));
-        Check(rev.IsValid && rev.Items.Count == 2, "模板 revoked.json 合格（2 个示例）");
+        Check(rev.IsValid && rev.Items.Count == 2, "快照 revoked.json 合格（2 个示例）");
         Check(rev.Match("example-revoked-card", "3.1.0", null) != null, "示例：按 id 撤销所有版本");
         Check(rev.Match("example-old-card", "0.9.0", null) != null && rev.Match("example-old-card", "1.0.0", null) == null, "示例：只撤销列出的版本");
         Check(reg.Items.All(i => rev.Match(i.Id, i.Version, i.Sha256) == null), "官方 9 项都不在撤销名单里");
+        Check(File.Exists(Path.Combine(snap, "README.md")), "plugins/snapshot/README.md 存在");
 
-        // 社区仓库模板的其他文件
-        foreach (var f in new[] { "README.md", "AI_PLUGIN_PROMPT.md", ".github/workflows/validate-plugin.yml", "tools/qisland_registry.py", ".gitattributes" })
-            Check(File.Exists(Path.Combine(tpl, f)), "模板仓库有 " + f);
-        var wf = File.ReadAllText(Path.Combine(tpl, ".github", "workflows", "validate-plugin.yml"));
-        Check(wf.Contains("qisland_registry.py validate") && wf.Contains("pull_request"), "PR 工作流会跑 validate");
-        var py = File.ReadAllText(Path.Combine(tpl, "tools", "qisland_registry.py"));
-        Check(MarketTrust.OfficialKeys.All(k => py.Contains(Convert.ToHexString(k).ToLowerInvariant())), "Python 工具里的官方公钥和客户端一致");
+        if (!string.IsNullOrWhiteSpace(pluginsRepo))
+        {
+            foreach (var f in new[] { "README.md", "AI_PLUGIN_PROMPT.md", ".github/workflows/validate-plugin.yml", ".github/workflows/pr-intake-collect.yml", ".github/workflows/submission-intake.yml", ".github/workflows/submission-review.yml", ".github/workflows/publish-plugin.yml", "tools/qisland_registry.py", "tools/qisland_market_workflow.py", "tools/sync_submissions_state.py", "tools/safe_attachment.py", "tools/safe_git_ops.py", ".gitattributes" })
+                Check(File.Exists(Path.Combine(pluginsRepo, f)), "独立插件仓有 " + f);
+            var wf = File.ReadAllText(Path.Combine(pluginsRepo, ".github", "workflows", "validate-plugin.yml"));
+            Check(wf.Contains("qisland_registry.py validate") && wf.Contains("pull_request"), "PR 工作流会跑 validate");
+            var py = File.ReadAllText(Path.Combine(pluginsRepo, "tools", "qisland_registry.py"));
+            Check(MarketTrust.OfficialKeys.All(k => py.Contains(Convert.ToHexString(k).ToLowerInvariant())), "Python 工具里的官方公钥和客户端一致");
+
+            // 撤销判定共用样例：同一组用例同时驱动 Python 管理工具与客户端，防止两边规则漂移。
+            var vecPath = Path.Combine(pluginsRepo, "tools", "revocation-vectors.json");
+            Check(File.Exists(vecPath), "独立插件仓有撤销判定共用样例 tools/revocation-vectors.json");
+            if (File.Exists(vecPath))
+            {
+                using var vdoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(vecPath));
+                foreach (var c in vdoc.RootElement.GetProperty("cases").EnumerateArray())
+                {
+                    var name = c.GetProperty("name").GetString() ?? "?";
+                    var docJson = "{\"schema_version\":1,\"updated_at\":\"2026-01-01T00:00:00Z\",\"items\":"
+                        + c.GetProperty("items").GetRawText() + "}";
+                    var list = RevocationList.Parse(docJson);
+                    Check(list.IsValid, "撤销样例可解析：" + name);
+                    var probe = c.GetProperty("probe");
+                    var pid = probe.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var pver = probe.TryGetProperty("version", out var vEl) && vEl.ValueKind == System.Text.Json.JsonValueKind.String ? vEl.GetString() : null;
+                    var psha = probe.TryGetProperty("sha256", out var sEl) && sEl.ValueKind == System.Text.Json.JsonValueKind.String ? sEl.GetString() : null;
+                    var expect = c.TryGetProperty("expect_reason", out var eEl) && eEl.ValueKind == System.Text.Json.JsonValueKind.String ? eEl.GetString() : null;
+                    Eq(list.Match(pid, pver, psha), expect, "撤销判定与客户端一致：" + name);
+                }
+            }
+        }
     }
 
     // 反例：整份作废 / 单项跳过
@@ -1025,8 +1082,9 @@ void Eq<T>(T actual, T expected, string name)
         var face = new[] { "README.md", "README_EN.md", "CHANGELOG.md" }.Select(f => Path.Combine(root, f))
             .Concat(Directory.EnumerateFiles(Path.Combine(root, "docs"), "*.html", SearchOption.TopDirectoryOnly))
             .Append(Path.Combine(root, "plugins", "README.md"))
-            .Concat(Directory.EnumerateFiles(Path.Combine(root, "plugins", "registry-template"), "*.*", SearchOption.AllDirectories)
-                .Where(f => !f.EndsWith(".sig") && !f.Contains("__pycache__") && !f.EndsWith(".pyc")))
+            .Append(Path.Combine(root, "scripts", "sync-plugin-snapshot.ps1"))
+            .Concat(Directory.EnumerateFiles(Path.Combine(root, "plugins", "snapshot"), "*.*", SearchOption.AllDirectories)
+                .Where(f => !f.EndsWith(".sig")))
             .Append(issPath);
         var leak = new System.Text.RegularExpressions.Regex(@"[A-Za-z]:\\Users\\(?!x\\|<|%|你)|[D-Zd-z]:\\[^\s""'<>|*?]+\\|/home/\w|/workspace/|/cursor/|\\\\wsl", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         foreach (var f in face)
@@ -1818,6 +1876,171 @@ void Eq<T>(T actual, T expected, string name)
             Eq(execResults.Count(r => r.Submitted), 1, "8 路并发仅 1 路报告提交");
         }
     }
+}
+
+// ───────────── 5.1 插件工坊 / 模板来源 / 脱敏打包 / 首批 4 插件 & 样例包 ─────────────
+{
+    static string? FindSelfTestRoot()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    var rootDir = FindSelfTestRoot();
+    if (rootDir != null)
+    {
+        // 1. 首批 4 个新内容 + starter registry.json 校验（保留快照 registry.json 9 项签名不变）
+        var starterDir = Path.Combine(rootDir, "plugins", "starter");
+        var starterRegText = File.ReadAllText(Path.Combine(starterDir, "registry.json"));
+        var starterReg = MarketRegistry.Parse(starterRegText);
+        Check(starterReg.IsValid && starterReg.Items.Count == 4, $"starter/registry.json 解析正确（4 项，实得 {starterReg.Items.Count}）");
+
+        var starterExpect = new (string Id, string Usage, bool IsTemplate)[]
+        {
+            ("my-days-countdown", "standalone", true),
+            ("software-release-watch", "standalone", true),
+            ("long-task-watch", "companion", false),
+            ("ai-task-handoff", "companion", false),
+        };
+        foreach (var (id, usage, isTmpl) in starterExpect)
+        {
+            var raw = File.ReadAllBytes(Path.Combine(starterDir, id, "plugin.json"));
+            var m = PluginManifest.Parse(Encoding.UTF8.GetString(raw));
+            Check(m.IsValid, $"starter/{id}/plugin.json 合法");
+            Eq(m.Origin, "official", $"starter/{id} 标为 official");
+            Eq(m.UsageMode, usage, $"starter/{id} usage_mode={usage}");
+            Check(m.IsTemplate == isTmpl, $"starter/{id} is_template={isTmpl}");
+            var item = starterReg.Items.FirstOrDefault(x => x.Id == id);
+            Check(item != null, $"starter/registry.json 包含 {id}");
+            if (item != null)
+            {
+                Eq(item.Sha256, MarketTrust.PackageSha256(raw), $"starter/{id} SHA-256 一致");
+                Eq(item.UsageMode, usage, $"starter registry {id} usage_mode 一致");
+                Check(MarketGate.ManifestMismatch(item, m).Count == 0, $"starter/{id} 清单和索引一致");
+            }
+        }
+
+        // 2. 若独立插件仓在同级或由 QISLAND_PLUGINS_REPO 指定，验证可直接试装样例 ZIP 包干净且保留溯源
+        var pluginsRepoDir = Environment.GetEnvironmentVariable("QISLAND_PLUGINS_REPO");
+        if (string.IsNullOrWhiteSpace(pluginsRepoDir))
+        {
+            var sib = Path.GetFullPath(Path.Combine(rootDir, "..", "qisland-plugins"));
+            if (Directory.Exists(sib)) pluginsRepoDir = sib;
+        }
+        if (!string.IsNullOrWhiteSpace(pluginsRepoDir))
+        {
+            foreach (var sample in new[] { "my-days-countdown-diy-v1.0.0.zip", "software-release-watch-diy-v1.0.0.zip" })
+            {
+                var zp = Path.Combine(pluginsRepoDir, "samples", sample);
+                Check(File.Exists(zp), $"独立插件仓存在可直接试装样例包 {sample}");
+                if (File.Exists(zp))
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(zp);
+                    Check(zip.Entries.Any(e => e.FullName == "plugin.json"), $"{sample} 含 plugin.json");
+                    Check(zip.Entries.All(e => !e.FullName.Contains(".market.json") && !e.FullName.Contains("plugins-state.json")), $"{sample} 不含本机安装/配置状态");
+                    var mfEntry = zip.Entries.First(e => e.FullName == "plugin.json");
+                    using var sr = new StreamReader(mfEntry.Open(), Encoding.UTF8);
+                    var sm = PluginManifest.Parse(sr.ReadToEnd());
+                    Check(sm.IsValid && sm.DerivedFrom != null, $"{sample} 保留 derived_from 模板溯源");
+                }
+            }
+        }
+    }
+
+    // 3. CloneAsNew / ApplyEdits / 导出脱敏与阻止私密信息 / MarketLinks
+    var baseTmplJson = File.ReadAllText(Path.Combine(rootDir ?? FindSelfTestRoot()!, "plugins", "starter", "my-days-countdown", "plugin.json"));
+    var reserved = new[] { "my-days-countdown", "countdown-milestone" };
+    var clonedJson = PluginAuthoring.CloneAsNew(baseTmplJson, existingIds: ["my-days-countdown-diy"], reservedIds: reserved);
+    var cloned = PluginManifest.Parse(clonedJson);
+    Check(cloned.IsValid, "CloneAsNew 生成有效清单");
+    Eq(cloned.Id, "my-days-countdown-diy-2", "CloneAsNew 避开已有与官方保留 ID");
+    Eq(cloned.Origin, "community", "CloneAsNew 将 origin 设为 community");
+    Check(cloned.DerivedFrom?.Id == "my-days-countdown", "CloneAsNew 保留 derived_from 来源");
+    Check(!cloned.IsTemplate, "CloneAsNew 去掉原模板 is_template 标记");
+
+    var editedJson = PluginAuthoring.ApplyEdits(clonedJson, new DraftMetadataEdits(
+        "anniv-diy", "我们的周年", "1.2.0", "alice", "纪念日倒计时示例", "🎂", "#FF375F", "productivity",
+        new Dictionary<string, string> { ["title"] = "一周年纪念", ["target"] = "2027-08-01" }));
+    var edited = PluginManifest.Parse(editedJson);
+    Eq(edited.Name, "我们的周年", "ApplyEdits 更新名称");
+    Eq(edited.EffectiveConfig(null)["title"], "一周年纪念", "ApplyEdits 更新默认参数 title");
+
+    // 导出审查排除 .market.json / plugins-state.json 并拦截私密路径/凭据
+    var isoTmp = Path.Combine(Path.GetTempPath(), "qisland-selftest-export-" + Guid.NewGuid().ToString("N")[..8]);
+    try
+    {
+        Directory.CreateDirectory(isoTmp);
+        File.WriteAllText(Path.Combine(isoTmp, "plugin.json"), editedJson, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(isoTmp, ".market.json"), """{"source_name":"leak","verified":true}""", new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(isoTmp, "plugins-state.json"), """{"secret":"local-user"}""", new UTF8Encoding(false));
+        var insp = PluginAuthoring.InspectDirectory(isoTmp, reserved);
+        Check(insp.Ok, "干净目录 InspectDirectory 通过");
+        Check(insp.ExcludedItems.Any(x => x.Name.Contains(".market.json")) && insp.ExcludedItems.Any(x => x.Name.Contains("plugins-state.json")),
+            "InspectDirectory 自动排除 .market.json 和 plugins-state.json");
+        var outZip = Path.Combine(isoTmp, "out.zip");
+        var exp = PluginAuthoring.ExportZip(isoTmp, outZip, reserved);
+        Check(exp.Ok && exp.Sha256.Length == 64 && File.Exists(outZip), "ExportZip 成功导出并生成 SHA-256");
+        using (var zf = System.IO.Compression.ZipFile.OpenRead(outZip))
+        {
+            Check(zf.Entries.Count == 1 && zf.Entries[0].FullName == "anniv-diy/plugin.json", "ExportZip 包内只保留干净文件");
+        }
+
+        // 含私密令牌或个人路径时必须拦截
+        var secretJson = editedJson.Replace("一周年纪念", "Bearer secret_token_123456789");
+        File.WriteAllText(Path.Combine(isoTmp, "plugin.json"), secretJson, new UTF8Encoding(false));
+        var badInsp = PluginAuthoring.InspectDirectory(isoTmp, reserved);
+        Check(!badInsp.Ok && badInsp.Errors.Any(e => e.Contains("凭据") || e.Contains("敏感")), "InspectDirectory 拦截敏感凭据文本");
+    }
+    finally { try { Directory.Delete(isoTmp, true); } catch { } }
+
+    // 4. 投稿与反馈 URL 分流校验
+    var subUrl = MarketLinks.BuildSubmissionIssueUrl(MarketLinks.DefaultRepo, edited, new string('a', 64));
+    Check(subUrl.Contains("template=plugin-submission.yml") && subUrl.Contains("plugin_id=anniv-diy") && subUrl.Contains("derived_from=my-days-countdown") && subUrl.Contains("usage_mode="), "投稿 Issue URL 带 ID、模板溯源与运行方式");
+    var fbPlugin = MarketLinks.BuildFeedbackUrl(MarketLinks.DefaultRepo, FeedbackTopic.Plugin, "anniv-diy", "我们的周年", "1.2.0", "5.1.0", "社区制作 · 已审核", "alice");
+    Check(fbPlugin.Contains("template=plugin-feedback.yml") && fbPlugin.Contains("anniv-diy") && fbPlugin.Contains("alice") && fbPlugin.Contains("topic="), "功能反馈 URL 带插件 ID、版本、分类与维护者");
+    var fbSec = MarketLinks.BuildFeedbackUrl(MarketLinks.DefaultRepo, FeedbackTopic.Security, "anniv-diy", "我们的周年", "1.2.0", "5.1.0", "社区制作 · 已审核", "alice");
+    Check(fbSec.EndsWith("/security/advisories/new", StringComparison.Ordinal), "安全问题走私密 Advisory 通道");
+
+    // 5. 「官方制作」防伪与正式版/预览新版共存合并校验
+    var spoofReg = MarketRegistry.Parse("""
+    {
+      "schema_version": 1,
+      "updated_at": "2026-12-02T00:00:00Z",
+      "items": [
+        {
+          "id": "spoof-by-author",
+          "name": "伪装卡片",
+          "version": "1.0.0",
+          "tier": "declarative",
+          "category": "info",
+          "author": "Qisland 官方",
+          "official": true,
+          "description": "尝试通过 author 与 official:true 伪装官方制作",
+          "download_url": "https://example.com/spoof/plugin.json",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "permissions": { "domains": ["api.example.com"] }
+        }
+      ]
+    }
+    """);
+    Eq(spoofReg.Items.Count, 1, "解析自声明测试条目");
+    Check(!spoofReg.Items[0].IsOfficialOrigin, "不得凭 author=\"Qisland 官方\" 或 official:true 赋予官方制作身份");
+
+    var officialSrc = MarketSources.Official;
+    var previewSrc = MarketSources.OfficialPreview;
+    var stableItem = new MarketItem("coexist-card", "共存卡片", "1.0.0", PluginTier.Declarative, "productivity", "alice", "正式版", "◆", "https://example.com/1.0.0.zip", new string('1', 64), MarketPermissions.None, "5.0.0", "", "community", "standalone", "", "alice", false, false, "");
+    var previewNew = stableItem with { Version = "1.1.0", DownloadUrl = "https://example.com/1.1.0.zip", Sha256 = new string('2', 64), IsPreview = true };
+    var previewOld = stableItem with { IsPreview = true };
+    var unverifiedHijack = stableItem with { Version = "9.9.9", Origin = "official" };
+    var mergedCoexist = MarketCatalog.Merge([
+        new MarketListing(stableItem, officialSrc, Verified: true, Builtin: false),
+        new MarketListing(previewNew, previewSrc, Verified: true, Builtin: false),
+        new MarketListing(previewOld, previewSrc, Verified: true, Builtin: false),
+        new MarketListing(unverifiedHijack, new MarketSource("第三方", "https://evil.example/reg.json", false), Verified: false, Builtin: false),
+    ]);
+    Eq(mergedCoexist.Count, 2, "已上架 v1.0.0 与已验签预览新版 v1.1.0 共存（重复旧版与第三方冒充被过滤）");
+    Check(mergedCoexist.Any(x => x.Item.Version == "1.0.0" && !x.Item.IsPreview) && mergedCoexist.Any(x => x.Item.Version == "1.1.0" && x.Item.IsPreview), "正式版与预览新版均可被明确选择");
 }
 
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");

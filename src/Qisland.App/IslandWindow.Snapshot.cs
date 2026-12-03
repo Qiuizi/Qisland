@@ -163,6 +163,7 @@ public sealed partial class IslandWindow
         CapsuleStore.Demo(null);
 
         // 三套官方主题：组件页 + 收起胶囊
+        var prevLook = Theme.Current;
         var names = new Dictionary<string, string> { ["obsidian-night"] = "24-theme-obsidian", ["mist-lime"] = "25-theme-mist-lime", ["amber-gold"] = "26-theme-amber" };
         foreach (var e in ThemeStore.Builtins)
         {
@@ -176,7 +177,7 @@ public sealed partial class IslandWindow
             await Shot(dir, shot + "-idle", Mode.Idle);
         }
         ThemeStore.Demo(null);
-        ApplyLook(Theme.Look.Dark);
+        ApplyLook(prevLook);
         _widgetList = null;
     }
 

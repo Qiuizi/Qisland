@@ -613,11 +613,16 @@ public sealed partial class IslandWindow : Window
         _idleWeatherGlyph.Foreground = Theme.Secondary;
         _idleClock.FontFamily = Theme.Text; _idleTemp.FontFamily = Theme.Text; _idleIme.FontFamily = Theme.Text; _idleCountdown.FontFamily = Theme.Text;
         if (_hwnd != IntPtr.Zero) SetGlass(Theme.IsGlass);
+        _pluginCards.Clear();
+        _pageHosts.Clear();
         RebuildIdle();
+        RebuildSideIdle();
         RebuildCompact();
+        if (Side) RebuildSideCompact();
         RebuildBubble(_store.Pill());
         RebuildExpanded();
         ApplyFrame();
+        Theme.NotifyThemeChanged();
     }
 
     

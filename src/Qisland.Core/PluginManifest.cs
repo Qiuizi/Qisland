@@ -78,6 +78,9 @@ public sealed record CardSource(string Id, string Type, string Url, IReadOnlyDic
 /// <summary>L2 卡片的一个原语（原始 JSON 属性，渲染时再按模板求值）。</summary>
 public sealed record PrimitiveSpec(string Type, JsonElement Props);
 
+/// <summary>派生模板来源记录：从哪个已有模板 / L2 卡片复制修改而来。</summary>
+public sealed record PluginProvenance(string Id, string Version, string Name);
+
 /// <summary>
 /// plugin.json 解析结果（L2 / L3 共用）。解析不抛异常：致命问题进 <see cref="Errors"/>，
 /// <see cref="IsValid"/> 为 false 的插件在管理页显示为「无效」，不会被启用。
@@ -92,6 +95,14 @@ public sealed class PluginManifest
     public string Icon { get; private set; } = "◆";
     public string Accent { get; private set; } = "";
     public PluginTier Tier { get; private set; }
+    public string Category { get; private set; } = "";
+    public string UsageMode { get; private set; } = "";
+    public string CompanionNote { get; private set; } = "";
+    public string Maintainer { get; private set; } = "";
+    public string Homepage { get; private set; } = "";
+    public string Origin { get; private set; } = "";
+    public bool IsTemplate { get; private set; }
+    public PluginProvenance? DerivedFrom { get; private set; }
     public List<string> Domains { get; } = [];
     public List<string> LocalSources { get; } = [];
     /// <summary>旧版 WinIslands 进程插件的权限说明（字符串数组），只展示不生效。</summary>
@@ -170,6 +181,17 @@ public sealed class PluginManifest
         };
         if (tier.Length > 0 && tier is not ("declarative" or "l2" or "card" or "process" or "advanced" or "l3")) Errors.Add("tier 只能是 declarative 或 process");
 
+        Category = Clean(Str(r, "category").ToLowerInvariant(), 24);
+        UsageMode = Clean(Str(r, "usage_mode").ToLowerInvariant(), 24);
+        CompanionNote = Clean(Str(r, "companion_note"), 160);
+        Maintainer = Clean(Str(r, "maintainer"), 39);
+        Origin = Clean(Str(r, "origin").ToLowerInvariant(), 24);
+        var home = Str(r, "homepage").Trim();
+        if (home.Length > 0 && MarketSources.IsSafeHttps(home, out _)) Homepage = home;
+        IsTemplate = (r.TryGetProperty("is_template", out var it) && it.ValueKind == JsonValueKind.True)
+            || (r.TryGetProperty("template", out var tp) && tp.ValueKind == JsonValueKind.True);
+        LoadDerivedFrom(r);
+
         LoadPermissions(r);
         LoadConfigSchema(r);
         if (r.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.Object)
@@ -178,6 +200,25 @@ public sealed class PluginManifest
 
         if (Tier == PluginTier.Declarative) LoadDeclarative(r);
         else LoadProcess(r);
+        if (UsageMode.Length == 0)
+            UsageMode = LocalSources.Count > 0 ? "companion" : "standalone";
+    }
+
+    private void LoadDerivedFrom(JsonElement r)
+    {
+        if (!r.TryGetProperty("derived_from", out var df)) return;
+        if (df.ValueKind == JsonValueKind.String)
+        {
+            var id = Clean(df.GetString(), 64);
+            if (IdRx.IsMatch(id)) DerivedFrom = new PluginProvenance(id, "", "");
+            else if (id.Length > 0) Errors.Add("derived_from 里的模板 id 不合法");
+        }
+        else if (df.ValueKind == JsonValueKind.Object)
+        {
+            var id = Clean(Str(df, "id"), 64);
+            if (!IdRx.IsMatch(id)) { Errors.Add("derived_from.id 不合法"); return; }
+            DerivedFrom = new PluginProvenance(id, Clean(Str(df, "version"), 24), Clean(Str(df, "name"), 40));
+        }
     }
 
     private void LoadPermissions(JsonElement r)

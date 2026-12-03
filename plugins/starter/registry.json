@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-01T15:00:00Z",
+  "items": [
+    {
+      "id": "my-days-countdown",
+      "name": "我的日子",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "category": "productivity",
+      "author": "Qisland 官方",
+      "origin": "official",
+      "usage_mode": "standalone",
+      "is_template": true,
+      "maintainer": "Qiuizi",
+      "description": "「我的日子」零代码倒计时模板：记下生日、纪念日、发薪日或考试截止，纯本机计算不联网，可一键复制并修改。",
+      "icon": "☀",
+      "download_url": "https://raw.githubusercontent.com/Qiuizi/qisland-plugins/main/plugins/my-days-countdown/plugin.json",
+      "sha256": "6c8e21af688d2e4ab95c8b69805c5604c5b743ed8673402a409d75f3b4426ff5",
+      "permissions": {
+        "domains": []
+      },
+      "min_app_version": "5.0.0",
+      "homepage": "https://github.com/Qiuizi/qisland-plugins/tree/main/plugins/my-days-countdown"
+    },
+    {
+      "id": "software-release-watch",
+      "name": "软件新版本",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "category": "dev",
+      "author": "Qisland 官方",
+      "origin": "official",
+      "usage_mode": "standalone",
+      "is_template": true,
+      "maintainer": "Qiuizi",
+      "description": "盯一个开源软件的最新正式版 Release（直连 GitHub Releases 公开接口，免 Key、安装即可用）。",
+      "icon": "🏷",
+      "download_url": "https://raw.githubusercontent.com/Qiuizi/qisland-plugins/main/plugins/software-release-watch/plugin.json",
+      "sha256": "c6503f8bd82d848b4d5cce1cf083b15b64cc574b7e99b48c253413b8d98287a6",
+      "permissions": {
+        "domains": [
+          "api.github.com"
+        ]
+      },
+      "min_app_version": "5.0.0",
+      "homepage": "https://github.com/Qiuizi/qisland-plugins/tree/main/plugins/software-release-watch"
+    },
+    {
+      "id": "long-task-watch",
+      "name": "长任务进度监控",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "category": "dev",
+      "author": "Qisland 官方",
+      "origin": "official",
+      "usage_mode": "companion",
+      "companion_note": "需要配套程序产生事件：运行 scripts/long-task-runner.ps1（或任意脚本调用 /v1/island/push）即可在岛上实时展示运行中、成功、失败三种状态。",
+      "maintainer": "Qiuizi",
+      "description": "监控本机长任务（构建、测试、批处理）的运行中 / 成功 / 失败三种状态与进度。需配套脚本通过推送 API 上报事件。",
+      "icon": "⏱",
+      "download_url": "https://raw.githubusercontent.com/Qiuizi/qisland-plugins/main/plugins/long-task-watch/plugin.json",
+      "sha256": "7165005994eb34afce879c04b7ff2aa1598947c619f25ed8f03c17405a49ce70",
+      "permissions": {
+        "domains": [],
+        "local": [
+          "127.0.0.1:9840"
+        ]
+      },
+      "min_app_version": "5.0.0",
+      "homepage": "https://github.com/Qiuizi/Qisland/blob/main/scripts/long-task-runner.ps1"
+    },
+    {
+      "id": "ai-task-handoff",
+      "name": "AI 任务接力",
+      "version": "1.0.0",
+      "tier": "declarative",
+      "category": "dev",
+      "author": "Qisland 官方",
+      "origin": "official",
+      "usage_mode": "companion",
+      "companion_note": "复用 Qisland 现有多 Agent 会话系统（AgentSessions）：在「接入其他软件」开启 Codex / Claude Code / DeepSeek / Cursor / Gemini 等 Hook 后自动汇聚接力状态，不另建会话库。",
+      "maintainer": "Qiuizi",
+      "description": "汇总正在运行的多个 AI Agent 会话与待确认接力数，直接复用 Qisland 现有多 Agent 会话系统。",
+      "icon": "⇄",
+      "download_url": "https://raw.githubusercontent.com/Qiuizi/qisland-plugins/main/plugins/ai-task-handoff/plugin.json",
+      "sha256": "b2c288d267d6449f796e681c5eb77a29a440efa46c183a9b4a77683624be5c62",
+      "permissions": {
+        "domains": [],
+        "local": [
+          "127.0.0.1:9840"
+        ]
+      },
+      "min_app_version": "5.0.0",
+      "homepage": "https://github.com/Qiuizi/Qisland/blob/main/docs/push-api.md"
+    }
+  ]
+}

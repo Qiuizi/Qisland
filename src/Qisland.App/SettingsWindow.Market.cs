@@ -36,11 +36,28 @@ public sealed partial class SettingsWindow
         return new Border { Child = sp, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 7, 10, 8), Margin = new Thickness(0, 8, 0, 2), Background = Br(RevokedColor, 0x18), BorderBrush = Br(RevokedColor, 0x44), BorderThickness = new Thickness(1) };
     }
 
-    /// <summary>来源徽章：官方已验签（蓝盾）/ 内置离线目录 / 第三方源 · 未验签（琥珀）。</summary>
+    /// <summary>来源徽章：官方制作 / 社区制作 · 已审核 / 预览目录 / 第三方源 · 未验签。</summary>
     private static Border SourceChip(MarketListing l) =>
-        l.Builtin ? Chip("\uE8B7", "内置离线目录", Br(VerifiedColor), Br(VerifiedColor, 0x1A))
-        : l.Verified ? Chip("\uEA18", l.Source.Official ? "官方 · 已验签" : l.Source.Name + " · 已验签", Br(VerifiedColor), Br(VerifiedColor, 0x1E))
-        : Chip("\uE7BA", "第三方源 · 未验签", Br(L3Color), Br(L3Color, 0x1C));
+        (l.Source.Preview || l.Item.IsPreview) && l.Verified && l.Source.Official
+            ? Chip("\uE890", "预览目录 · 试装中", Br(ReadableAccent(L3Color)), Br(L3Color, 0x1E))
+        : l.Verified && l.Source.Official && l.Item.IsOfficialOrigin
+            ? Chip("\uEA18", l.Builtin ? "官方制作 · 内置" : "官方制作 · 已验签", Br(ReadableAccent(VerifiedColor)), Br(VerifiedColor, 0x1E))
+        : l.Verified && l.Source.Official
+            ? Chip("\uEA18", "社区制作 · 已审核", Br(ReadableAccent(OkColor)), Br(OkColor, 0x1C))
+        : l.Verified
+            ? Chip("\uEA18", l.Source.Name + " · 已验签", Br(ReadableAccent(VerifiedColor)), Br(VerifiedColor, 0x1E))
+        : Chip("\uE7BA", "第三方源 · 未验签", Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C));
+
+    private static Border UsageModeChip(MarketItem item)
+    {
+        if (item.RequiresCompanion)
+        {
+            var b = Chip("\uE71B", "需要配套程序产生事件", Br(ReadableAccent(L3Color)), Br(L3Color, 0x1C));
+            if (item.CompanionNote.Length > 0) b.ToolTip = item.CompanionNote;
+            return b;
+        }
+        return Chip("\uE73E", "安装即可用", Br(ReadableAccent(OkColor)), Br(OkColor, 0x1A));
+    }
 
     private static Border ThemeBadge()
     {
@@ -54,10 +71,10 @@ public sealed partial class SettingsWindow
     private static void PermissionChips(WrapPanel w, MarketItem item)
     {
         var p = item.Permissions;
-        if (p.RunsProgram) w.Children.Add(Chip("\uE756", "会运行本机程序 · 未沙箱", Br(L3Color), Br(L3Color, 0x1C)));
-        if (p.Offline) w.Children.Add(Chip("\uE8CE", "不联网", Br(OkColor), Br(OkColor, 0x1C)));
+        if (p.RunsProgram) w.Children.Add(Chip("\uE756", "会运行本机程序 · 未沙箱", Br(SettingsWindow.ReadableAccent(L3Color)), Br(L3Color, 0x1C)));
+        if (p.Offline) w.Children.Add(Chip("\uE8CE", "不联网", Br(SettingsWindow.ReadableAccent(OkColor)), Br(OkColor, 0x1C)));
         foreach (var d in p.Domains) w.Children.Add(Chip("\uE774", d));
-        foreach (var l in p.Local) w.Children.Add(Chip("\uE977", "本机 " + l, Br(L3Color), Br(L3Color, 0x1C)));
+        foreach (var l in p.Local) w.Children.Add(Chip("\uE977", "本机 " + l, Br(SettingsWindow.ReadableAccent(L3Color)), Br(L3Color, 0x1C)));
     }
 
     private void MarketPage(StackPanel p, PluginHost host)
@@ -89,7 +106,15 @@ public sealed partial class SettingsWindow
         hs.Children.Add(st);
         Grid.SetColumn(hs, 1);
         head.Children.Add(hs);
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var btns = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 280 };
+        btns.Children.Add(DialogKit.Button("做一个插件", () =>
+        {
+            PluginWorkshopWindow.ForNewFromTemplate(host, owner: this, onSaved: () =>
+            {
+                _plMsg = "已保存自制卡片，可在「已安装」开启或导出投稿"; _plMsgBad = false;
+                if (IsLoaded) Render();
+            }).ShowDialog();
+        }, primary: true));
         btns.Children.Add(DialogKit.Button(market.Refreshing ? "刷新中…" : "刷新在线目录", async () =>
         {
             if (market.Refreshing) return;
@@ -98,7 +123,8 @@ public sealed partial class SettingsWindow
             _plMsg = msg; _plMsgBad = msg.Contains("失败") || msg.Contains("丢弃");
             if (IsLoaded) Render();
         }));
-        btns.Children.Add(DialogKit.Button(_mkSources ? "收起索引源" : $"索引源 · {1 + market.CustomSources.Count}", () => { _mkSources = !_mkSources; Render(); }));
+        btns.Children.Add(DialogKit.Button(_mkSources ? "收起索引源" : $"索引源 · {(market.IncludePreview ? 2 : 1) + market.CustomSources.Count}", () => { _mkSources = !_mkSources; Render(); }));
+        btns.Children.Add(DialogKit.Button("投稿状态", () => PluginExportWindow.OpenBrowser($"https://github.com/{MarketLinks.DefaultRepo}/issues?q=is%3Aissue")));
         Grid.SetColumn(btns, 2);
         head.Children.Add(btns);
         p.Children.Add(new Border { Child = head, CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 12, 8, 12), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.Faint, BorderBrush = Br(VerifiedColor, 0x30), BorderThickness = new Thickness(1) });
@@ -199,6 +225,9 @@ public sealed partial class SettingsWindow
         var chips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
         chips.Children.Add(item.Kind == MarketKind.Theme ? ThemeBadge() : TierBadge(item.Tier, compact: true));
         chips.Children.Add(SourceChip(l));
+        if (item.Kind == MarketKind.Plugin) chips.Children.Add(UsageModeChip(item));
+        if (item.IsTemplate) chips.Children.Add(Chip("\uE8F4", "模板"));
+        if (item.DerivedFromId.Length > 0) chips.Children.Add(Chip("\uE8C8", "派生自 " + item.DerivedFromId));
         PermissionChips(chips, item);
         info.Children.Add(chips);
         if (item.Description.Length > 0)
@@ -210,10 +239,13 @@ public sealed partial class SettingsWindow
         top.Children.Add(info);
 
         // 右上角：状态
+        var isPreviewItem = l.Source.Preview || item.IsPreview;
         var (stateText, stateColor) = st.State switch
         {
             MarketState.Installed when item.Kind == MarketKind.Theme => st.Active ? ("使用中", OkColor) : (st.Note == "内置" ? "内置" : "已安装", VerifiedColor),
+            MarketState.Installed when isPreviewItem => st.Active ? ("已启用 · 预览", OkColor) : ("已装预览", VerifiedColor),
             MarketState.Installed => st.Active ? ("已启用", OkColor) : ("已安装", VerifiedColor),
+            MarketState.Update when isPreviewItem => ($"预览新版 · v{item.Version}", L3Color),
             MarketState.Update => ($"可更新 · v{st.InstalledVersion}", L3Color),
             MarketState.Incompatible => ("需要新版 Qisland", L3Color),
             MarketState.Revoked => ("已撤销", RevokedColor),
@@ -233,12 +265,13 @@ public sealed partial class SettingsWindow
         else if (st.State == MarketState.Incompatible && st.Note != null) { var n = Small(st.Note, Br(L3Color)); n.Margin = new Thickness(0, 4, 0, 0); n.FontSize = 11; inner.Children.Add(n); }
 
         var bar = new WrapPanel { Margin = new Thickness(-8, 8, 0, 0) };
-        var busy = _mkBusy == item.Id;
+        var busyKey = item.Id + (isPreviewItem ? "#pv" : "#st");
+        var busy = _mkBusy == busyKey;
         void Act(string label, Func<Task> run, bool primary = false, bool danger = false) =>
             bar.Children.Add(DialogKit.Button(busy ? "请稍候…" : label, async () =>
             {
                 if (_mkBusy != null) return;
-                _mkBusy = item.Id; Render();
+                _mkBusy = busyKey; Render();
                 try { await run(); }
                 catch (Exception ex) { _plMsg = "出错了：" + ex.Message; _plMsgBad = true; App.Log("市场: " + ex); }
                 finally { _mkBusy = null; if (IsLoaded) Render(); }
@@ -247,7 +280,9 @@ public sealed partial class SettingsWindow
         if (item.Kind == MarketKind.Theme)
         {
             if (st.State is MarketState.Install or MarketState.Update)
-                Act(st.State == MarketState.Install ? "安装" : $"更新到 v{item.Version}", async () =>
+                Act(isPreviewItem
+                        ? (st.State == MarketState.Install ? "试装预览" : $"试装新版 v{item.Version}")
+                        : (st.State == MarketState.Install ? "安装" : $"更新到 v{item.Version}"), async () =>
                 {
                     if (!l.Verified && !ConfirmMarketInstall(l)) return;
                     var (ok, msg) = await market.Install(l);
@@ -265,7 +300,9 @@ public sealed partial class SettingsWindow
         else
         {
             if (st.State is MarketState.Install or MarketState.Update)
-                Act(st.State == MarketState.Install ? "安装" : $"更新到 v{item.Version}", async () =>
+                Act(isPreviewItem
+                        ? (st.State == MarketState.Install ? "试装预览" : $"试装新版 v{item.Version}")
+                        : (st.State == MarketState.Install ? "安装" : $"更新到 v{item.Version}"), async () =>
                 {
                     if ((item.Tier == PluginTier.Process || !l.Verified) && !ConfirmMarketInstall(l)) return;
                     var (ok, msg) = await market.Install(l);
@@ -292,7 +329,23 @@ public sealed partial class SettingsWindow
                     return Task.CompletedTask;
                 }, danger: true);
             }
+            if (item.Tier == PluginTier.Declarative)
+                Act("复制并修改", async () =>
+                {
+                    var (ok, jsonOrErr) = await market.LoadManifestForCloneAsync(l);
+                    if (!ok) { _plMsg = jsonOrErr; _plMsgBad = true; return; }
+                    new PluginWorkshopWindow(host, jsonOrErr, isCloningFromExisting: true, owner: this, onSaved: () =>
+                    {
+                        _plMsg = $"已基于「{item.Name}」派生并保存新插件，可在「已安装」开启或导出投稿";
+                        _plMsgBad = false;
+                    }).ShowDialog();
+                });
         }
+        Act("详情与反馈", () =>
+        {
+            new PluginMarketDetailWindow(l, st, Updater.Current, this).ShowDialog();
+            return Task.CompletedTask;
+        });
         if (item.Homepage.Length > 0) Act("主页", () => { CardRenderer.Open(new CardAction("主页", "", "open_url", item.Homepage)); return Task.CompletedTask; });
         if (bar.Children.Count > 0) inner.Children.Add(bar);
         box.Children.Add(inner);
@@ -342,6 +395,15 @@ public sealed partial class SettingsWindow
         sp.Children.Add(Row("官方索引", MarketSources.OfficialRegistry, Chip("\uEA18", "Ed25519 验签", Br(VerifiedColor), Br(VerifiedColor, 0x1E)), null));
         var mirror = Small("连不上时自动改走 jsDelivr 镜像；签名对不上、或者比上次的旧，都会被丢弃。"); mirror.FontSize = 11; mirror.Margin = new Thickness(0, -2, 0, 8);
         sp.Children.Add(mirror);
+        var prevSwitch = DialogKit.Switch(market.IncludePreview, async v =>
+        {
+            market.SetIncludePreview(v);
+            if (v) _plMsg = await market.Refresh();
+            else _plMsg = "已关闭预览目录，仅展示正式索引";
+            _plMsgBad = false;
+            if (IsLoaded) Render();
+        });
+        sp.Children.Add(Row("预览目录（试装审核中的社区包）", market.PreviewCatalogUrl, Chip("\uE890", market.IncludePreview ? "已开启" : "默认关闭", Br(L3Color), Br(L3Color, 0x1C)), prevSwitch));
         foreach (var s in market.CustomSources)
         {
             var status = market.Status(s);

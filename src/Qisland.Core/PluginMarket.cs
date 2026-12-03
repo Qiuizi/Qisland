@@ -25,13 +25,21 @@ public sealed record MarketPermissions(IReadOnlyList<string> Domains, IReadOnlyL
 
 public sealed record MarketItem(
     string Id, string Name, string Version, PluginTier Tier, string Category, string Author, string Description,
-    string Icon, string DownloadUrl, string Sha256, MarketPermissions Permissions, string MinAppVersion, string Homepage)
+    string Icon, string DownloadUrl, string Sha256, MarketPermissions Permissions, string MinAppVersion, string Homepage,
+    string Origin = "community", string UsageMode = "standalone", string CompanionNote = "", string Maintainer = "",
+    bool IsTemplate = false, bool IsPreview = false, string DerivedFromId = "")
 {
     public MarketKind Kind => Category == "theme" ? MarketKind.Theme : MarketKind.Plugin;
-    /// <summary>搜索用：id、名字、作者、描述，忽略大小写。</summary>
+    public bool IsOfficialOrigin => string.Equals(Origin, "official", StringComparison.OrdinalIgnoreCase);
+    public bool RequiresCompanion => string.Equals(UsageMode, "companion", StringComparison.OrdinalIgnoreCase);
+    /// <summary>搜索用：id、名字、作者、维护者、描述、运行方式，忽略大小写。</summary>
     public bool Matches(string? q) => string.IsNullOrWhiteSpace(q) || q.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w =>
         Id.Contains(w, StringComparison.OrdinalIgnoreCase) || Name.Contains(w, StringComparison.OrdinalIgnoreCase)
-        || Author.Contains(w, StringComparison.OrdinalIgnoreCase) || Description.Contains(w, StringComparison.OrdinalIgnoreCase)
+        || Author.Contains(w, StringComparison.OrdinalIgnoreCase) || Maintainer.Contains(w, StringComparison.OrdinalIgnoreCase)
+        || Description.Contains(w, StringComparison.OrdinalIgnoreCase)
+        || DerivedFromId.Contains(w, StringComparison.OrdinalIgnoreCase)
+        || (RequiresCompanion ? "需要配套程序" : "安装即可用").Contains(w, StringComparison.OrdinalIgnoreCase)
+        || (IsOfficialOrigin ? "官方制作" : "社区制作").Contains(w, StringComparison.OrdinalIgnoreCase)
         || MarketCategories.Name(Category).Contains(w, StringComparison.OrdinalIgnoreCase));
 }
 
@@ -40,6 +48,41 @@ public static class MarketCategories
     /// <summary>市场页的筛选顺序；「全部」不在这里。</summary>
     public static readonly string[] All = ["productivity", "dev", "info", "theme"];
     public static string Name(string c) => c switch { "productivity" => "效率", "dev" => "开发", "info" => "信息", "theme" => "主题包", _ => "其他" };
+}
+
+/// <summary>客户端内置认可的官方插件、官方起始模板与官方内置主题标识集合（不凭包内自填文案授信）。</summary>
+public static class OfficialCatalog
+{
+    public static readonly HashSet<string> PluginIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "countdown-milestone",
+        "exchange-rate-watch",
+        "github-repo-radar",
+        "hn-top-pulse",
+        "npm-package-stats",
+        "quick-dev-links",
+    };
+
+    public static readonly HashSet<string> StarterIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "my-days-countdown",
+        "software-release-watch",
+        "long-task-watch",
+        "ai-task-handoff",
+    };
+
+    public static readonly HashSet<string> ThemeIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "amber-gold",
+        "mist-lime",
+        "obsidian-night",
+    };
+
+    public static bool IsOfficialPluginOrStarterId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && (PluginIds.Contains(id) || StarterIds.Contains(id));
+
+    public static bool IsOfficialId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && (PluginIds.Contains(id) || StarterIds.Contains(id) || ThemeIds.Contains(id));
 }
 
 /// <summary>registry.json：schema_version、updated_at、items[]。坏掉的单项跳过并记一条警告，不让整份索引作废。</summary>
@@ -126,9 +169,26 @@ public sealed class MarketRegistry
         var perms = ParsePermissions(e, tier, out var pw);
         if (perms == null) { why = $"{id} 的 permissions {pw}"; return null; }
         var icon = PluginManifest.Clean(PluginManifest.Str(e, "icon"), 4);
-        return new MarketItem(id, name, version, tier, category, PluginManifest.Clean(PluginManifest.Str(e, "author"), 40),
+        var author = PluginManifest.Clean(PluginManifest.Str(e, "author"), 40);
+        var origin = PluginManifest.Str(e, "origin").Trim().ToLowerInvariant();
+        if (origin is not ("official" or "community"))
+            origin = OfficialCatalog.IsOfficialId(id) ? "official" : "community";
+        var usage = PluginManifest.Str(e, "usage_mode").Trim().ToLowerInvariant();
+        if (usage is not ("standalone" or "companion"))
+            usage = perms.Local.Count > 0 || (e.TryGetProperty("companion", out var cp) && cp.ValueKind == JsonValueKind.True) ? "companion" : "standalone";
+        var companionNote = PluginManifest.Clean(PluginManifest.Str(e, "companion_note"), 160);
+        var maintainer = PluginManifest.Clean(PluginManifest.Str(e, "maintainer"), 39);
+        var isTemplate = (e.TryGetProperty("is_template", out var it) && it.ValueKind == JsonValueKind.True)
+            || (e.TryGetProperty("template", out var tp) && tp.ValueKind == JsonValueKind.True);
+        var isPreview = string.Equals(PluginManifest.Str(e, "channel").Trim(), "preview", StringComparison.OrdinalIgnoreCase)
+            || (e.TryGetProperty("is_preview", out var ip) && ip.ValueKind == JsonValueKind.True);
+        var derived = "";
+        if (e.TryGetProperty("derived_from", out var df))
+            derived = df.ValueKind == JsonValueKind.String ? PluginManifest.Clean(df.GetString(), 64)
+                : df.ValueKind == JsonValueKind.Object ? PluginManifest.Clean(PluginManifest.Str(df, "id"), 64) : "";
+        return new MarketItem(id, name, version, tier, category, author,
             PluginManifest.Clean(PluginManifest.Str(e, "description"), 160), icon.Length > 0 ? icon : category == "theme" ? "◐" : "◆",
-            url, sha, perms, min, home);
+            url, sha, perms, min, home, origin, usage, companionNote, maintainer, isTemplate, isPreview, derived);
     }
 
     private static MarketPermissions? ParsePermissions(JsonElement e, PluginTier tier, out string why)
@@ -276,14 +336,16 @@ public static class MarketTrust
     public static string Sign(ReadOnlySpan<byte> seed, ReadOnlySpan<byte> content) => Convert.ToBase64String(Ed25519.Sign(seed, Canonical(content)));
 }
 
-public sealed record MarketSource(string Name, string Url, bool Official);
+public sealed record MarketSource(string Name, string Url, bool Official, bool Preview = false);
 
 public static class MarketSources
 {
     public const string OfficialRepo = "Qiuizi/qisland-plugins";
     public const string OfficialRegistry = "https://raw.githubusercontent.com/" + OfficialRepo + "/main/registry.json";
     public const string OfficialRegistryMirror = "https://cdn.jsdelivr.net/gh/" + OfficialRepo + "@main/registry.json";
+    public const string OfficialPreviewRegistry = "https://raw.githubusercontent.com/" + OfficialRepo + "/main/preview/registry.json";
     public static readonly MarketSource Official = new("官方索引", OfficialRegistry, true);
+    public static readonly MarketSource OfficialPreview = new("官方预览索引", OfficialPreviewRegistry, true, true);
     public const int MaxCustomSources = 8;
 
     /// <summary>只允许 https、公网域名（不许 IP、localhost、内网名）、默认端口、不带账号密码。</summary>
@@ -386,22 +448,61 @@ public sealed record MarketListing(MarketItem Item, MarketSource Source, bool Ve
 public static class MarketCatalog
 {
     /// <summary>
-    /// 合并多个源：同一个 id 优先取验过签的（官方 / 内置），其次取版本高的；第三方源不能冒用验过签的 id（防止仿冒官方插件）。
+    /// 合并多个源：
+    /// · 正式版优先取验过签的（官方 / 内置），其次取版本高的；第三方未验签源不能冒用已验签 id。
+    /// · 已验签的预览目录条目：若正式市场暂无该 id，或预览版本号高于已上架正式版，则保留为独立可选预览条目（审核者可明确选择新版试装，普通用户默认看到正式版）。
     /// </summary>
     public static List<MarketListing> Merge(IEnumerable<MarketListing> all)
     {
-        var best = new Dictionary<string, MarketListing>(StringComparer.OrdinalIgnoreCase);
+        static bool IsStableVerified(MarketListing x) => x.Verified && !x.Source.Preview && !x.Item.IsPreview;
+        static bool IsVerifiedPreview(MarketListing x) => x.Verified && (x.Source.Preview || x.Item.IsPreview);
+
+        var stableById = new Dictionary<string, MarketListing>(StringComparer.OrdinalIgnoreCase);
+        var previewById = new Dictionary<string, MarketListing>(StringComparer.OrdinalIgnoreCase);
         foreach (var l in all)
         {
-            if (!best.TryGetValue(l.Item.Id, out var cur)) { best[l.Item.Id] = l; continue; }
+            if (IsVerifiedPreview(l))
+            {
+                if (!previewById.TryGetValue(l.Item.Id, out var curPv) || SemVer.Compare(l.Item.Version, curPv.Item.Version) > 0)
+                    previewById[l.Item.Id] = l;
+                continue;
+            }
+            if (!stableById.TryGetValue(l.Item.Id, out var cur)) { stableById[l.Item.Id] = l; continue; }
+            var curStable = IsStableVerified(cur);
+            var lStable = IsStableVerified(l);
+            if (curStable && !lStable) continue;
+            if (!curStable && lStable) { stableById[l.Item.Id] = l; continue; }
             if (cur.Verified && !l.Verified) continue;
-            if (!cur.Verified && l.Verified) { best[l.Item.Id] = l; continue; }
-            if (SemVer.Compare(l.Item.Version, cur.Item.Version) > 0) best[l.Item.Id] = l;
+            if (!cur.Verified && l.Verified) { stableById[l.Item.Id] = l; continue; }
+            if (SemVer.Compare(l.Item.Version, cur.Item.Version) > 0) stableById[l.Item.Id] = l;
         }
-        return best.Values
+
+        var merged = new List<MarketListing>(stableById.Count + previewById.Count);
+        foreach (var st in stableById.Values)
+        {
+            if (!st.Verified && previewById.ContainsKey(st.Item.Id))
+                continue; // 第三方未验签源不得遮蔽已验签预览候选
+            merged.Add(st);
+        }
+        foreach (var pv in previewById.Values)
+        {
+            if (stableById.TryGetValue(pv.Item.Id, out var st) && IsStableVerified(st))
+            {
+                if (SemVer.Compare(pv.Item.Version, st.Item.Version) > 0)
+                    merged.Add(pv);
+            }
+            else
+            {
+                merged.Add(pv);
+            }
+        }
+
+        return merged
             .OrderBy(l => Array.IndexOf(MarketCategories.All, l.Item.Category) is var i && i < 0 ? 99 : i)
-            .ThenBy(l => l.Verified ? 0 : 1)
-            .ThenBy(l => l.Item.Name, StringComparer.CurrentCulture).ToList();
+            .ThenBy(l => IsStableVerified(l) ? 0 : l.Verified ? 1 : 2)
+            .ThenBy(l => l.Item.Name, StringComparer.CurrentCulture)
+            .ThenBy(l => (l.Source.Preview || l.Item.IsPreview) ? 1 : 0)
+            .ToList();
     }
 
     /// <summary>category 为 null / "all" 表示全部。</summary>

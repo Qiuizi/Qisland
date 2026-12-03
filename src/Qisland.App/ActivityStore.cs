@@ -1,6 +1,9 @@
+using System.Text.Json;
 using Qisland.Core;
 
 namespace Qisland.App;
+
+public sealed record TaskWatchItem(string Id, string Source, string Status, int ProgressPct, string Title, string Subtitle, string Body, DateTime UpdatedAt, bool Active);
 
 /// <summary>
 /// 活动的唯一真相源。只在 UI 线程改动；外部线程通过 Dispatcher 投递。
@@ -9,7 +12,9 @@ namespace Qisland.App;
 public sealed class ActivityStore
 {
     private readonly Dictionary<string, LiveActivity> _items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskWatchItem> _tasks = new(StringComparer.Ordinal);
     public event Action? Changed;
+    public event Action<IslandActivity>? AgentActivity;
 
     /// <summary>内部代码用 PushDraft 写一条（演示数据等）。外部入口必须走 <see cref="UpsertExternal(PushDraft, double?)"/>。</summary>
     public void Upsert(PushDraft d, double? progress = null)
@@ -37,8 +42,12 @@ public sealed class ActivityStore
     }
 
     /// <summary>外部入口删一条：只删外部写入的条目，内部活动原样保留。</summary>
-    public bool RemoveExternal(string id, bool notify = true) =>
-        _items.TryGetValue(id, out var live) && live.External && Remove(id, notify);
+    public bool RemoveExternal(string id, bool notify = true)
+    {
+        if (!(_items.TryGetValue(id, out var live) && live.External)) return false;
+        _tasks.Remove(id);
+        return Remove(id, notify);
+    }
 
     /// <summary>
     /// 按存储里记录的外部归属撤回：候选 ID 依次试，删掉第一条确实由外部写入的，返回它的 ID；一条都没有返回 null。
@@ -86,7 +95,53 @@ public sealed class ActivityStore
         var changed = ActivityMerge.Apply(live, a, isNew, sticky, progress, quiet, DateTime.Now);
         live.External = isExternal;
         _items[a.Id] = live;
+        if (isExternal && !a.Id.StartsWith("agent:", StringComparison.Ordinal) &&
+            (_tasks.ContainsKey(a.Id)
+             || progress != null
+             || a.Kind == ActivityKind.Running
+             || a.Source.Equals("long-task-watch", StringComparison.OrdinalIgnoreCase)
+             || a.Source.Equals("task", StringComparison.OrdinalIgnoreCase)))
+        {
+            TrackTask(a, progress, live.Progress);
+        }
+        if (a.Id.StartsWith("agent:", StringComparison.Ordinal) && !a.Id.StartsWith("agent:quota:", StringComparison.Ordinal))
+            AgentActivity?.Invoke(a);
         if (changed) Changed?.Invoke();
+    }
+
+    private void TrackTask(IslandActivity a, double? rawProgress, double? mergedProgress)
+    {
+        var now = DateTime.Now;
+        var st = a.Kind switch
+        {
+            ActivityKind.Error => "error",
+            ActivityKind.Done => "success",
+            ActivityKind.Running => "running",
+            _ => mergedProgress is { } p && p < 1.0 ? "running" : "idle",
+        };
+        if (st == "idle" && !_tasks.ContainsKey(a.Id)) return;
+        var pVal = rawProgress ?? mergedProgress ?? (st is "success" or "error" ? 1.0 : 0.0);
+        var pct = (int)Math.Round(Math.Clamp(pVal, 0.0, 1.0) * 100.0);
+        _tasks[a.Id] = new TaskWatchItem(a.Id, a.Source, st, pct, a.Title, a.Subtitle, a.Body, now, true);
+        PruneTasks(now);
+    }
+
+    private void PruneTasks(DateTime now)
+    {
+        foreach (var k in _tasks.Where(kv => kv.Value.Status != "running" && now - kv.Value.UpdatedAt > TimeSpan.FromMinutes(30)).Select(kv => kv.Key).ToList())
+            _tasks.Remove(k);
+        while (_tasks.Count > 12)
+            _tasks.Remove(_tasks.Values.OrderBy(x => x.Status == "running").ThenBy(x => x.UpdatedAt).First().Id);
+    }
+
+    public IReadOnlyList<TaskWatchItem> TaskSnapshot(DateTime now)
+    {
+        PruneTasks(now);
+        return _tasks.Values
+            .Select(t => t with { Active = _items.ContainsKey(t.Id) })
+            .OrderByDescending(t => t.Status == "running")
+            .ThenByDescending(t => t.UpdatedAt)
+            .ToList();
     }
 
     /// <summary>用一个来源的最新快照替换它之前的所有条目。</summary>
@@ -148,4 +203,113 @@ public sealed class ActivityStore
     }
 
     public LiveActivity? Get(string id) => _items.TryGetValue(id, out var x) ? x : null;
+}
+
+internal static class AgentHandoffSnapshot
+{
+    public const string EmptyJson = """{"total":0,"running":0,"waiting":0,"done":0,"error":0,"lead_agent":"无","sources":"复用多 Agent 会话","header_status":"idle","handoff_hint":"接入 Codex / Claude Code / DeepSeek 后自动接力","sessions":[]}""";
+
+    public static string Serialize(AgentSessions? sessions, bool full)
+    {
+        if (sessions == null) return EmptyJson;
+        var list = sessions.List(DateTime.Now);
+        var running = list.Count(s => s.Status == AgentStatus.Running);
+        var waiting = list.Count(s => s.Status == AgentStatus.Waiting);
+        var done = list.Count(s => s.Status == AgentStatus.Done);
+        var error = list.Count(s => s.Status == AgentStatus.Error);
+        var lead = list.FirstOrDefault();
+        var sources = list.Select(s => AgentPolicy.Name(s.Source)).Distinct(StringComparer.Ordinal).Take(4).ToList();
+        var headerStatus = waiting > 0 ? "warn" : error > 0 ? "error" : running > 0 ? "running" : done > 0 ? "ok" : "idle";
+        var leadName = lead == null ? "无" : AgentPolicy.Name(lead.Source);
+        var hint = lead == null
+            ? "接入 Codex / Claude Code / DeepSeek 后自动接力"
+            : full && !string.IsNullOrWhiteSpace(lead.Title)
+                ? $"{leadName} · {lead.Title}"
+                : $"{leadName}（{StatusLabel(lead.Status)}）· 共 {list.Count} 个会话";
+        var items = list.Take(12).Select(s =>
+        {
+            var row = new Dictionary<string, object?>
+            {
+                ["key"] = s.Key,
+                ["source"] = s.Source,
+                ["name"] = AgentPolicy.Name(s.Source),
+                ["session"] = s.Session,
+                ["status"] = s.Status.ToString().ToLowerInvariant(),
+                ["elapsed"] = AgentSessions.Elapsed(s, DateTime.Now),
+                ["events"] = s.Events,
+            };
+            if (full) { row["title"] = s.Title; row["detail"] = s.Detail; }
+            return row;
+        }).ToList();
+        return JsonSerializer.Serialize(new
+        {
+            total = list.Count,
+            running,
+            waiting,
+            done,
+            error,
+            lead_agent = leadName,
+            sources = sources.Count > 0 ? string.Join(" / ", sources) : "复用多 Agent 会话",
+            header_status = headerStatus,
+            handoff_hint = hint,
+            sessions = items,
+        });
+    }
+
+    private static string StatusLabel(AgentStatus s) => s switch
+    {
+        AgentStatus.Waiting => "待确认接力",
+        AgentStatus.Running => "进行中",
+        AgentStatus.Error => "出错",
+        _ => "已完成",
+    };
+}
+
+/// <summary>只读长任务卡片快照：与 /v1/island/tasks 共用同一份状态视图。</summary>
+internal static class TaskWatchSnapshot
+{
+    public const string EmptyJson = """{"total":0,"running":0,"success":0,"error":0,"header_status":"idle","latest_status_text":"空闲","latest_progress_pct":0,"hint":"运行 scripts/long-task-runner.ps1 即可产生真实任务事件","items":[]}""";
+
+    public static string Serialize(ActivityStore? store, DateTime now, bool full)
+    {
+        if (store == null) return EmptyJson;
+        var list = store.TaskSnapshot(now);
+        var running = list.Count(t => t.Status == "running");
+        var success = list.Count(t => t.Status == "success");
+        var error = list.Count(t => t.Status == "error");
+        var latest = list.FirstOrDefault();
+        var headerStatus = running > 0 ? "running" : error > 0 ? "error" : success > 0 ? "ok" : "idle";
+        var latestText = latest?.Status switch { "running" => "运行中", "success" => "成功", "error" => "失败", _ => "空闲" };
+        var hint = latest == null
+            ? "运行 scripts/long-task-runner.ps1 即可产生真实任务事件"
+            : full && !string.IsNullOrWhiteSpace(latest.Title)
+                ? string.IsNullOrWhiteSpace(latest.Subtitle) ? latest.Title : $"{latest.Title} · {latest.Subtitle}"
+                : $"运行中 {running} · 成功 {success} · 失败 {error}（最近：{latestText}）";
+        var items = list.Select(t =>
+        {
+            var row = new Dictionary<string, object?>
+            {
+                ["id"] = t.Id,
+                ["source"] = t.Source,
+                ["status"] = t.Status,
+                ["progress_pct"] = t.ProgressPct,
+                ["active"] = t.Active,
+                ["updated_at"] = t.UpdatedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture),
+            };
+            if (full) { row["title"] = t.Title; row["subtitle"] = t.Subtitle; row["body"] = t.Body; }
+            return row;
+        }).ToList();
+        return JsonSerializer.Serialize(new
+        {
+            total = list.Count,
+            running,
+            success,
+            error,
+            header_status = headerStatus,
+            latest_status_text = latestText,
+            latest_progress_pct = latest?.ProgressPct ?? 0,
+            hint,
+            items,
+        });
+    }
 }

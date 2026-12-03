@@ -11,11 +11,13 @@ namespace Qisland.App;
 
 public sealed partial class App : Application
 {
-    public const int Port = 9840;
+    public const int DefaultPort = 9840;
+    public static int Port { get; private set; } = DefaultPort;
     private static App? _self;
     private readonly ActivityStore _store = new();
     private IslandWindow? _window;
     private ApiServer? _api;
+    private bool _apiReady; // 只有 Start() 成功后才为 true：监听失败时绝不让宿主把 Token 发给占端口的陌生进程
     private System.Windows.Forms.NotifyIcon? _tray;
     private FileSystemWatcher? _inboxWatcher;
     private readonly DispatcherTimer _trim = new() { Interval = TimeSpan.FromMinutes(3) }; // 收起后闲 3 分钟才压工作集，免得刚收起又展开时把页面一页页换回来（展开卡顿）
@@ -169,9 +171,11 @@ public sealed partial class App : Application
                 _store.Upsert(new IslandActivity("api:token", "qisland", "推送接口 Token 无效",
                     (apiToken.Error ?? "Token 文件无效") + "；修好后重启 Qisland", ActivityKind.Error, 70, DurationSeconds: 0), sticky: true);
             }
-            _api = new ApiServer(Port, _store, a => { _ = Dispatcher.InvokeAsync(a); }, approvalKey, apiToken);
-            _api.Start();
-            apiReady = true;
+            if (int.TryParse(Environment.GetEnvironmentVariable("QISLAND_PORT"), out var envPort) && envPort is > 0 and <= 65535)
+                Port = envPort;
+            _api = TryStartApiServer(Port, _store, a => { _ = Dispatcher.InvokeAsync(a); }, approvalKey, apiToken);
+            _apiReady = _api != null;
+            apiReady = _apiReady;
         }
         catch (Exception ex) { Log("API 端口占用: " + ex.Message); }
 
@@ -190,6 +194,23 @@ public sealed partial class App : Application
         TrimSoon();
     }
 
+    /// <summary>启动本机 API：只有 Start() 真正成功才返回实例；端口被占用等失败返回 null（绝不把半成品当成就绪）。</summary>
+    internal static ApiServer? TryStartApiServer(int port, ActivityStore store, Action<Action> postToUi, string? approvalKey, ApiTokenConfig token)
+    {
+        ApiServer? server = null;
+        try
+        {
+            server = new ApiServer(port, store, postToUi, approvalKey, token);
+            server.Start();
+            return server;
+        }
+        catch
+        {
+            try { server?.Dispose(); } catch { }
+            return null;
+        }
+    }
+
     // ───────────── 5.0 插件 ─────────────
     internal PluginHost? Plugins { get; private set; }
     internal MarketService? Market { get; private set; }
@@ -202,10 +223,20 @@ public sealed partial class App : Application
             {
                 Active = () => _window is { IsVisible: true },
                 Confirm = SettingsWindow.AskConsent,
+                HostApiPort = () => _apiReady && _api != null ? _api.BoundPort : 0,
+                HostApiToken = () => _apiReady && _api != null ? ApiTokenFile.Read(DataDir) : null,
+                InternalLocalSource = path => path switch
+                {
+                    "/v1/island/tasks" => TaskWatchSnapshot.Serialize(_store, DateTime.Now, full: false),
+                    "/v1/agent/handoff" => AgentHandoffSnapshot.Serialize(_window?.Sessions, full: false),
+                    _ => null,
+                },
             };
             // 市场先建好：启动时就拿缓存里验过签的撤销名单比一遍已装插件，命中的立即停用
             Market = new MarketService(Plugins, key => SetThemePack(key));
             Plugins.RevocationCheck = Market.RevocationFor;
+            Plugins.OfficialOriginCheck = Market.IsTrustedOfficialPlugin;
+            Plugins.VerifiedMarketCheck = Market.IsTrustedCommunityVerifiedPlugin;
             Plugins.Revoked += hits =>
             {
                 var first = hits[0];
@@ -330,8 +361,9 @@ public sealed partial class App : Application
         {
             _approvals = new ApprovalBroker(a => { _ = Dispatcher.InvokeAsync(a); });
             _window.Approvals = _approvals; _approvals.Changed += _window.OnApprovalsChanged;
+            _store.AgentActivity += a => _window?.OnAgentEvent(a);
             if (_api != null) _api.Approval = _approvals.Request;
-            if (_api != null) _api.AgentEvent = a => _window?.OnAgentEvent(a);
+            if (_api != null) _api.AgentHandoffJson = full => AgentHandoffSnapshot.Serialize(_window?.Sessions, full);
             if (_api != null) _api.Bench = () => _window?.RunBench();
             if (_api != null) _api.Jump = id =>
             {

@@ -1,0 +1,81 @@
+{
+  "id": "long-task-watch",
+  "name": "长任务进度监控",
+  "version": "1.0.0",
+  "author": "Qisland 官方",
+  "origin": "official",
+  "category": "dev",
+  "usage_mode": "companion",
+  "companion_note": "需要配套程序产生事件：运行 scripts/long-task-runner.ps1（或任意脚本调用 /v1/island/push）即可在岛上实时展示运行中、成功、失败三种状态。",
+  "description": "监控本机长任务（构建、测试、批处理）的运行中 / 成功 / 失败三种状态与进度。需配套脚本通过推送 API 上报事件。",
+  "icon": "⏱",
+  "accent": "#0A84FF",
+  "tier": "declarative",
+  "permissions": {
+    "domains": [],
+    "local": [
+      "127.0.0.1:9840"
+    ]
+  },
+  "sources": {
+    "tasks": {
+      "type": "local",
+      "url": "http://127.0.0.1:9840/v1/island/tasks",
+      "interval_seconds": 60
+    }
+  },
+  "error_text": "未连接本机 Qisland 接口或尚未勾选允许读取 127.0.0.1:9840",
+  "card": [
+    {
+      "type": "header",
+      "title": "长任务监控",
+      "subtitle": "推送 API · 运行中 / 成功 / 失败",
+      "status": "{{tasks.header_status}}"
+    },
+    {
+      "type": "metric",
+      "value": "{{tasks.latest_status_text|default:空闲}}",
+      "label": "{{tasks.hint|default:运行 scripts/long-task-runner.ps1 即可产生真实任务事件}}"
+    },
+    {
+      "type": "progress",
+      "value": "{{tasks.latest_progress_pct|default:0}}",
+      "max": 100,
+      "label": "最近任务进度",
+      "tone": "auto"
+    },
+    {
+      "type": "badge_row",
+      "badges": [
+        {
+          "text": "运行中 {{tasks.running|default:0}}",
+          "tone": "blue"
+        },
+        {
+          "text": "成功 {{tasks.success|default:0}}",
+          "tone": "green"
+        },
+        {
+          "text": "失败 {{tasks.error|default:0}}",
+          "tone": "red"
+        }
+      ]
+    },
+    {
+      "type": "action_row",
+      "actions": [
+        {
+          "label": "推送协议",
+          "icon": "↗",
+          "kind": "open_url",
+          "url": "https://github.com/Qiuizi/Qisland/blob/main/docs/push-api.md"
+        },
+        {
+          "label": "刷新",
+          "icon": "↻",
+          "kind": "refresh"
+        }
+      ]
+    }
+  ]
+}

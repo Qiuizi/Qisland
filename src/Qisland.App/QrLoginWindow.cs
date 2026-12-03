@@ -36,11 +36,12 @@ public sealed class QrLoginWindow : Window
         Title = title;
         WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize; SizeToContent = SizeToContent.WidthAndHeight;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = true; ShowInTaskbar = true;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen; Topmost = false; ShowInTaskbar = true;
 
-        var dark = Theme.Current != Theme.Look.Light;
-        var fg = dark ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x1E));
-        var sub = new SolidColorBrush(dark ? Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x99, 0, 0, 0));
+        var dark = DialogKit.Dark;
+        var fg = DialogKit.Fg;
+        var sub = DialogKit.Sub;
+        DialogKit.ApplyWindowResources(this);
         var sp = new StackPanel { Margin = new Thickness(26, 22, 26, 22) };
 
         var head = new Grid();
