@@ -65,6 +65,9 @@ public sealed partial class App : Application
 
     /// <summary>数据目录。只有 --snapshot 渲染素材时才认环境变量 QISLAND_DATA（换一个干净目录，截图里不会带出本机的待办、倒计时和设置）。</summary>
     public static string DataDir { get; } =
+#if QISLAND_CRASHTEST
+        Environment.GetEnvironmentVariable("QISLAND_DATA") is { Length: > 0 } testDir ? testDir :
+#endif
         Environment.GetCommandLineArgs().Contains("--snapshot") && Environment.GetEnvironmentVariable("QISLAND_DATA") is { Length: > 0 } d
             ? d
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Qisland");
@@ -76,7 +79,11 @@ public sealed partial class App : Application
         if (args.Length >= 2 && args[0] == "hook") return HookRelay.Run(args[1], args.Contains("--approve"));
         if (args.Length == 1 && args[0] == "--workbuddy-checkin") return WorkBuddyCheckinService.CheckFromCommandLine();
         var snapshot = args.Contains("--snapshot");
-        using var mutex = new Mutex(true, snapshot ? @"Local\Qisland.Snapshot" : @"Local\Qisland.Island", out var first);
+        var mutexName = snapshot ? @"Local\Qisland.Snapshot" : @"Local\Qisland.Island";
+#if QISLAND_CRASHTEST
+        mutexName = @"Local\Qisland.CrashTest";
+#endif
+        using var mutex = new Mutex(true, mutexName, out var first);
         if (!first)
         {
             // 自动重启时旧进程可能还没完全退出：最多等 10 秒拿到单实例锁
@@ -99,7 +106,7 @@ public sealed partial class App : Application
         _args = args;
         Directory.CreateDirectory(InboxDir);
         Http.DefaultRequestHeaders.UserAgent.ParseAdd($"Qisland/{Updater.Current} (+https://github.com/Qiuizi/Qisland)");
-        DispatcherUnhandledException += (_, e) => { Log(e.Exception.ToString()); e.Handled = true; };
+        DispatcherUnhandledException += (_, e) => { Log(e.Exception.ToString()); CrashDumps.TryWrite("ui", fatal: false); e.Handled = true; };
         TaskScheduler.UnobservedTaskException += (_, e) => { Log("后台任务: " + e.Exception.GetBaseException().Message); e.SetObserved(); };
         var snap = Array.IndexOf(args, "--snapshot");
         if (snap >= 0)
@@ -132,9 +139,13 @@ public sealed partial class App : Application
             return;
         }
         // 上次自动更新覆盖到一半被杀/断电：先交给恢复脚本按清单还原，本进程退出
-        if (Updater.RecoverInterruptedUpdate()) { Shutdown(); return; }
+        if (Updater.RecoverInterruptedUpdate()) { Log("退出：交给更新恢复脚本（上次更新没做完）"); Shutdown(); return; }
+        ReportPreviousRunAndMark();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => OnProcessExit();
         Autostart.InstallCrashRestart();
+#if !QISLAND_CRASHTEST
         Autostart.EnsureDefault();
+#endif
         SyncSetupVersion();
         if (args.Contains("--restarted")) Log("已自动重启");
 
@@ -192,6 +203,9 @@ public sealed partial class App : Application
         try { var n = ChangeLedger.Sync().Count; if (n > 0) Log($"改动账本: 对其他软件有 {n} 处改动（托盘 → 对其他软件的改动）"); } catch (Exception ex) { Log("改动账本: " + ex.Message); }
         if (args.Contains("--demo")) Demo();
         TrimSoon();
+#if QISLAND_CRASHTEST
+        StartCrashTest(args);
+#endif
     }
 
     /// <summary>启动本机 API：只有 Start() 真正成功才返回实例；端口被占用等失败返回 null（绝不把半成品当成就绪）。</summary>
@@ -210,6 +224,27 @@ public sealed partial class App : Application
             return null;
         }
     }
+#if QISLAND_CRASHTEST
+    /// <summary>仅测试构建（编译符号 QISLAND_CRASHTEST）：按 --crash-test=模式 在 3 秒后触发一种退出 / 崩溃，用来验证日志、转储和自动重启。正式构建里没有这段代码。</summary>
+    private void StartCrashTest(string[] args)
+    {
+        var mode = args.FirstOrDefault(a => a.StartsWith("--crash-test="))?.Split('=')[1];
+        if (mode == null) return;
+        Log($"crash-test: 模式 {mode}");
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            switch (mode)
+            {
+                case "tray-quit": Dispatcher.BeginInvoke(new Action(() => Quit("托盘菜单"))); break;
+                case "dispatcher": Dispatcher.BeginInvoke(new Action(() => throw new InvalidOperationException("crash-test dispatcher"))); break;
+                case "thread": new Thread(() => throw new InvalidOperationException("crash-test unhandled")) { IsBackground = true }.Start(); break;
+            }
+        };
+        t.Start();
+    }
+#endif
 
     // ───────────── 5.0 插件 ─────────────
     internal PluginHost? Plugins { get; private set; }
@@ -328,7 +363,7 @@ public sealed partial class App : Application
     private void StartProviders()
     {
         _sys = new SystemWatch(_store);
-        _upd = new Updater(_store, Http, Quit);
+        _upd = new Updater(_store, Http, () => Quit("更新器：覆盖前退出"));
         if (_args.Contains("--update-failed")) _upd.ReportFailedUpdate();
         _ = _upd.Loop();
         StartHealth();
@@ -1053,7 +1088,7 @@ public sealed partial class App : Application
         tray.Items.Add(skipTray);
         tray.Items.Add("打开数据目录", null, (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", DataDir) { UseShellExecute = true }));
         tray.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        tray.Items.Add("退出 Qisland", null, (_, _) => Dispatcher.BeginInvoke(Quit));
+        tray.Items.Add("退出 Qisland", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => Quit("托盘菜单"))));
         Action sync = () =>
         {
             autoTray.Checked = auto.Checked; autoTray.Text = auto.Text;
@@ -1077,25 +1112,105 @@ public sealed partial class App : Application
         return System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application;
     }
 
-    private async void Quit()
+    /// <summary>
+    /// 退出入口：先把「正在退出（来源）」同步写进日志，再逐项收尾；任何一步出错都不能拦住最后的 Shutdown（以前 StopAsync 或某个 Dispose 抛了，
+    /// _quitting 已经置位、Shutdown 却没执行，托盘已经没了，进程就再也退不掉）。
+    /// </summary>
+    private async void Quit(string source)
     {
-        if (Interlocked.Exchange(ref _quitting, 1) != 0) return;
-        _approvals?.CancelAll();
-        if (_api != null)
+        if (Interlocked.Exchange(ref _quitting, 1) != 0) { Log($"退出请求已在处理，忽略重复的：{source}"); return; }
+        LogExit($"正在退出（来源：{source}）");
+        try
         {
-            var stopped = await _api.StopAsync(TimeSpan.FromSeconds(1.5));
-            Log(stopped ? "API 已停机" : "API 停机超时，已强制关闭连接");
+            Safe("取消审批", () => _approvals?.CancelAll());
+            if (_api != null)
+            {
+                try
+                {
+                    var stopped = await _api.StopAsync(TimeSpan.FromSeconds(1.5));
+                    Log(stopped ? "API 已停机" : "API 停机超时，已强制关闭连接");
+                }
+                catch (Exception ex) { Log("API 停机出错: " + ex.GetType().Name + ": " + ex.Message); }
+            }
+            Safe("托盘", () => { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } });
+            Safe("音量", () => _volume?.Dispose());
+            Safe("隐私指示", () => _privacy?.Dispose());
+            Safe("网络监听", () => _net?.Dispose());
+            Safe("蓝牙", () => _bt?.Stop());
+            Safe("WorkBuddy", () => _workBuddy?.Dispose());
+            Safe("收件目录监听", () => _inboxWatcher?.Dispose());
         }
-        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
-        _volume?.Dispose();
-        _privacy?.Dispose();
-        _net?.Dispose();
-        _bt?.Stop();
-        _workBuddy?.Dispose();
-        _inboxWatcher?.Dispose();
-        Shutdown();
+        finally { Shutdown(); }
     }
 
+    private static void Safe(string what, Action a)
+    {
+        try { a(); }
+        catch (Exception ex) { Log($"退出收尾（{what}）出错: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    // ───────────── 退出 / 崩溃可诊断性 ─────────────
+    private static int _exitLogged;
+    /// <summary>未处理异常正在把进程带走（由 Autostart 的崩溃兜底置位），ProcessExit 里据此不把它当作正常退出。</summary>
+    internal static volatile bool Crashing;
+    private static string MarkerPath => Path.Combine(DataDir, "running.marker");
+
+    private static void LogExit(string what)
+    {
+        string up;
+        try { var t = DateTime.Now - Process.GetCurrentProcess().StartTime; up = $"{(int)t.TotalHours} 小时 {t.Minutes} 分"; }
+        catch { up = "未知"; }
+        Log($"{what} · pid {Environment.ProcessId} · 已运行 {up}");
+    }
+
+    /// <summary>关机 / 注销：系统通知我们会话要结束了，先把这件事记下来（之后进程会被系统带走）。</summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        LogExit($"系统{(e.ReasonSessionEnding == ReasonSessionEnding.Logoff ? "注销" : "关机")}，会话结束（SessionEnding）");
+        base.OnSessionEnding(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (Interlocked.Exchange(ref _exitLogged, 1) == 0)
+        {
+            LogExit($"已退出（退出码 {e.ApplicationExitCode}）");
+            try { File.Delete(MarkerPath); } catch { }
+        }
+        base.OnExit(e);
+    }
+
+    private static void OnProcessExit()
+    {
+        if (Crashing) { Log("进程终止（未处理异常之后；运行标记保留，下次启动会如实记下）"); return; }
+        if (Interlocked.Exchange(ref _exitLogged, 1) != 0) return;
+        LogExit("进程退出（没有经过 WPF 退出流程：Environment.Exit 或运行时终止）");
+        try { File.Delete(MarkerPath); } catch { }
+    }
+
+    /// <summary>启动时：上次的运行标记还在、进程却不在了，就在日志里记一句；然后写本次的标记（正常退出时删掉）。</summary>
+    private static void ReportPreviousRunAndMark()
+    {
+        try
+        {
+            var logPath = Path.Combine(DataDir, "qisland.log");
+            var text = File.Exists(MarkerPath) ? File.ReadAllText(MarkerPath) : null;
+            var msg = RunMarker.Leftover(text, ProcessStillRunning, File.Exists(logPath) ? File.GetLastWriteTime(logPath) : null);
+            if (msg != null) Log(msg);
+            File.WriteAllText(MarkerPath, RunMarker.Format(Environment.ProcessId, Process.GetCurrentProcess().StartTime, Updater.Current));
+        }
+        catch (Exception ex) { Log("运行标记: " + ex.Message); }
+    }
+
+    private static bool ProcessStillRunning(int pid, DateTime? started)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return started is null || Math.Abs((p.StartTime - started.Value).TotalSeconds) < 2;
+        }
+        catch { return false; }
+    }
     /// <summary>更新脚本启动新版本后，等窗口和 API 都起来再落就绪标记。</summary>
     private void SignalUpdateReady(bool apiReady)
     {

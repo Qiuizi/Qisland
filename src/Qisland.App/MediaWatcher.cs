@@ -439,7 +439,7 @@ public sealed class MediaWatcher
         var props = await s.TryGetMediaPropertiesAsync();
         if (props == null || string.IsNullOrWhiteSpace(props.Title)) return null;
         var pb = s.GetPlaybackInfo();
-        var tl = s.GetTimelineProperties();
+        var tl = s.GetTimelineProperties();   // 会话刚关掉时和 pb 一样可能是 null（日志里 11-27 的 NullReferenceException 80004003 就是它）
         var playing = pb?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
         var aumid = s.SourceAppUserModelId ?? "";
         var (app, src) = AppName(aumid);
@@ -477,12 +477,13 @@ public sealed class MediaWatcher
             else if (!video || props.Thumbnail != null) ArmArtRetry(_artTries);
             if (art == null && _artTries == MaxArtTries) App.Log($"media art: {src} 这首歌没有拿到封面（{(props.Thumbnail == null ? "播放器没提供" : "读取或解码失败")}），显示软件图标");
         }
-        var dur = tl.EndTime - tl.StartTime;
-        _start = tl.StartTime;
+        var tlStart = tl?.StartTime ?? TimeSpan.Zero;
+        var dur = tl is null ? TimeSpan.Zero : tl.EndTime - tl.StartTime;
+        _start = tlStart;
         var canSeek = pb?.Controls?.IsPlaybackPositionEnabled == true && dur > TimeSpan.FromSeconds(1);
         if (dur <= TimeSpan.Zero && LocalLyricCaches.DurationFor(title, artist) is { } hint) dur = hint;   // 酷狗 SMTC 不给时长：用它本机歌词里的 [total]
         return new MediaState(title, artist, app, src, playing, _art,
-            tl.Position - tl.StartTime, dur < TimeSpan.Zero ? TimeSpan.Zero : dur, tl.LastUpdatedTime.LocalDateTime,
+            (tl?.Position ?? TimeSpan.Zero) - tlStart, dur < TimeSpan.Zero ? TimeSpan.Zero : dur, tl?.LastUpdatedTime.LocalDateTime ?? DateTime.Now,
             video, SourceCount(), canSeek, Aumid: aumid);
     }
 

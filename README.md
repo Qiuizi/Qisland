@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.1.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.1.1-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)

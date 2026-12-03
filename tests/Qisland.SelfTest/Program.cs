@@ -2043,6 +2043,88 @@ void Eq<T>(T actual, T expected, string name)
     Check(mergedCoexist.Any(x => x.Item.Version == "1.0.0" && !x.Item.IsPreview) && mergedCoexist.Any(x => x.Item.Version == "1.1.0" && x.Item.IsPreview), "正式版与预览新版均可被明确选择");
 }
 
+// ───────────── 崩溃诊断 / 自启去重（Qisland.Core/CrashDiagnostics.cs） ─────────────
+{
+    // 转储保留策略：留最新几份、总量封顶、0 字节清掉、别的文件不碰
+    var dir = Path.Combine(Path.GetTempPath(), "qisland-selftest-dumps-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        var t0 = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 5; i++)
+        {
+            var f = Path.Combine(dir, $"qisland-crash-{i}.dmp");
+            File.WriteAllBytes(f, new byte[1000 * (i + 1)]);
+            File.SetLastWriteTimeUtc(f, t0.AddMinutes(i));
+        }
+        File.WriteAllBytes(Path.Combine(dir, "qisland-crash-empty.dmp"), []);
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "qisland-crash-empty.dmp"), t0.AddMinutes(10));
+        File.WriteAllBytes(Path.Combine(dir, "qisland-ui-0.dmp"), new byte[500]);
+        File.WriteAllText(Path.Combine(dir, "notes.txt"), "keep");
+        var n = DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, long.MaxValue);
+        Eq(n, 3, "转储保留：删掉 0 字节的 + 超出 3 份的最旧 2 份");
+        Check(File.Exists(Path.Combine(dir, "qisland-crash-4.dmp")) && File.Exists(Path.Combine(dir, "qisland-crash-3.dmp")) && File.Exists(Path.Combine(dir, "qisland-crash-2.dmp")), "转储保留：留下最新 3 份");
+        Check(!File.Exists(Path.Combine(dir, "qisland-crash-0.dmp")) && !File.Exists(Path.Combine(dir, "qisland-crash-1.dmp")) && !File.Exists(Path.Combine(dir, "qisland-crash-empty.dmp")), "转储保留：最旧的和空文件被删");
+        Check(File.Exists(Path.Combine(dir, "qisland-ui-0.dmp")) && File.Exists(Path.Combine(dir, "notes.txt")), "转储保留：别的前缀 / 别的文件不碰");
+        // 总量封顶：5000 + 4000 > 6000，只留最新的 5000（最新一份总是保留）
+        Eq(DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, 6000), 2, "转储保留：总量封顶删旧的");
+        Check(Directory.GetFiles(dir, "qisland-crash-*.dmp").Length == 1 && File.Exists(Path.Combine(dir, "qisland-crash-4.dmp")), "转储保留：封顶后只剩最新一份");
+        Eq(DumpRetention.Prune(dir, "qisland-crash-*.dmp", 3, 1), 0, "转储保留：最新一份即使超过封顶也保留");
+        Eq(DumpRetention.Prune(Path.Combine(dir, "nope"), "*.dmp", 3, 1), 0, "转储保留：目录不存在返回 0");
+    }
+    finally { try { Directory.Delete(dir, true); } catch { } }
+    Eq(DumpRetention.SafeReason("unhandled"), "unhandled", "转储原因：普通字母原样");
+    Eq(DumpRetention.SafeReason(@"..\..\evil path"), "evilpath", "转储原因：路径分隔符和空格被去掉");
+    Eq(DumpRetention.SafeReason(""), "unknown", "转储原因：空给 unknown");
+
+    // 运行标记
+    var started = new DateTime(2026, 12, 2, 9, 11, 17, DateTimeKind.Local);
+    var mk = RunMarker.Format(36304, started, "5.1.0");
+    var pm = RunMarker.Parse(mk);
+    Check(pm is { Pid: 36304, Version: "5.1.0" } && pm.Value.Started == started, "运行标记：写出再读回");
+    Check(RunMarker.Parse(null) is null && RunMarker.Parse("") is null && RunMarker.Parse("garbage\nx=1") is null, "运行标记：空 / 损坏读不出");
+    Check(RunMarker.Leftover(null, (_, _) => false, null) is null, "运行标记：没有标记不报");
+    Check(RunMarker.Leftover("garbage", (_, _) => false, null) is null, "运行标记：损坏不报");
+    Check(RunMarker.Leftover(mk, (_, _) => true, null) is null, "运行标记：进程还活着不报（重启竞争）");
+    var left = RunMarker.Leftover(mk, (pid, st) => pid == 1, new DateTime(2026, 12, 2, 23, 30, 0));
+    Check(left != null && left.Contains("pid 36304") && left.Contains("v5.1.0") && left.Contains("2026-12-02 23:30:00") && left.Contains("没有走完正常退出流程"), "运行标记：进程没了就说清上次异常退出");
+
+    // Run 项 / 计划任务命令解析
+    Eq(AutostartPolicy.ExePathOf("\"D:\\a b\\Qisland.exe\" --autostart"), "D:\\a b\\Qisland.exe", "Run 值：带引号的路径（含空格）");
+    Eq(AutostartPolicy.ExePathOf("C:\\x\\Qisland.exe --autostart"), "C:\\x\\Qisland.exe", "Run 值：不带引号");
+    Check(AutostartPolicy.ExePathOf("") is null && AutostartPolicy.ExePathOf(null) is null && AutostartPolicy.ExePathOf("\"unterminated") is null && AutostartPolicy.ExePathOf("notanexe") is null, "Run 值：空 / 残缺返回 null");
+    var xml = "<Task><Actions><Exec><Command>D:\\p &amp; q\\Qisland.exe</Command><Arguments>--autostart</Arguments></Exec></Actions></Task>";
+    Eq(AutostartPolicy.TaskCommand(xml), "D:\\p & q\\Qisland.exe", "任务 XML：Command 解 XML 转义");
+    Check(AutostartPolicy.TaskCommand("<Task/>") is null && AutostartPolicy.TaskCommand(null) is null, "任务 XML：没有 Command 返回 null");
+    Check(AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.EndsWith("\\x.exe") && !AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.Contains('%'), "任务 XML：展开环境变量");
+    Check(AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "d:\\a\\qisland.EXE") && !AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "D:\\B\\Qisland.exe") && !AutostartPolicy.SamePath(null, "x"), "路径比较：忽略大小写、不同目录不等");
+
+    const string cur = @"C:\Apps\Qisland\app\Qisland.exe";
+    const string stale = @"C:\Dev\Qisland\bin\Verify\Qisland.exe";
+    string TaskXml(string exe) => $"<Task><Actions><Exec><Command>{exe}</Command></Exec></Actions></Task>";
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(cur), cur, _ => true), TaskTarget.Current, "任务：指向当前 exe");
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, p => p == stale), TaskTarget.OtherExisting, "任务：指向另一个还在的安装");
+    Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, _ => false), TaskTarget.OtherMissing, "任务：指向已不存在的路径");
+    Eq(AutostartPolicy.ClassifyTask(null, cur, _ => true), TaskTarget.None, "任务：不存在");
+
+    // Run 项决策矩阵（本次真实现场：任务指向 app\，Run 指向另一处的旧验证构建）
+    var staleRun = $"\"{stale}\" --autostart"; var curRun = $"\"{cur}\" --autostart";
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, staleRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向旧构建 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, curRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向当前（重复）→ 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, null, cur), RunAction.Leave, "决策：任务正常 + 没有 Run → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur), RunAction.Delete, "决策：任务属于另一个安装 + 本程序的 Run 重复 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur), RunAction.SetCurrent, "决策：没有任务 + Run 指向旧构建 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, staleRun, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 + Run 过期 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, null, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 → 补 Run");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, staleRun, cur), RunAction.Delete, "决策：自启关着 + Run 残留 → 清掉");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, null, cur), RunAction.Leave, "决策：自启关着 + 没有 Run → 不补");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"C:\\Other\\NotMine.exe\" --x", cur), RunAction.Leave, "决策：名字叫 Qisland 但程序不是 Qisland.exe → 不碰");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.Current, "garbage", cur), RunAction.Leave, "决策：值解析不出程序 → 不碰");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"c:\\APPS\\QISLAND\\APP\\QISLAND.EXE\"", cur), RunAction.Leave, "决策：大小写不同的同一路径视为当前");
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");
