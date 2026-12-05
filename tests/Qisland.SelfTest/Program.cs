@@ -2125,6 +2125,42 @@ void Eq<T>(T actual, T expected, string name)
     Eq(AutostartPolicy.DecideRun(true, TaskTarget.Current, "garbage", cur), RunAction.Leave, "决策：值解析不出程序 → 不碰");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"c:\\APPS\\QISLAND\\APP\\QISLAND.EXE\"", cur), RunAction.Leave, "决策：大小写不同的同一路径视为当前");
 }
+// ───────────── 设置窗 200% DPI：布局取整 + 卡片阴影不再包住内容 ─────────────
+{
+    static string? FindRepoRoot()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    var rootDir = FindRepoRoot();
+    Check(rootDir != null, "DPI 自检找到仓库根");
+    if (rootDir != null)
+    {
+        var dialogKit = File.ReadAllText(Path.Combine(rootDir, "src", "Qisland.App", "DialogKit.cs"));
+        // SelfTest 不引 WPF，这里断言 DialogKit.Shell 的源码契约：窗口根取整、卡片不挂 Effect、阴影是独立兄弟层。
+        Check(dialogKit.Contains("w.UseLayoutRounding = true;", StringComparison.Ordinal), "DialogKit.Shell 窗口根 UseLayoutRounding=true");
+        Check(dialogKit.Contains("w.SnapsToDevicePixels = true;", StringComparison.Ordinal), "DialogKit.Shell 窗口根 SnapsToDevicePixels=true");
+        // 注释里会提到 Effect 的名字：去掉整行 // / /// 注释和行尾 //，只对代码本身断言
+        var dialogKitCode = string.Join("\n", dialogKit.Replace("\r\n", "\n").Split('\n').Select(line =>
+        {
+            if (line.TrimStart().StartsWith("//", StringComparison.Ordinal)) return "";
+            var at = line.IndexOf("//", StringComparison.Ordinal);
+            return at >= 0 ? line[..at] : line;
+        }));
+        Check(!dialogKitCode.Contains("DropShadowEffect", StringComparison.Ordinal) &&
+              !dialogKitCode.Contains("BlurEffect", StringComparison.Ordinal) &&
+              !dialogKitCode.Contains("Effect =", StringComparison.Ordinal),
+            "DialogKit 的代码里不再挂 DropShadowEffect / BlurEffect / 其他 Effect");
+        var shadowAt = dialogKit.IndexOf("stage.Children.Add(shadow);", StringComparison.Ordinal);
+        var cardAt = dialogKit.IndexOf("stage.Children.Add(card);", StringComparison.Ordinal);
+        Check(dialogKit.Contains("var shadow = BuildShadow();", StringComparison.Ordinal) && shadowAt >= 0 && cardAt > shadowAt,
+            "卡片阴影是独立兄弟层，不包住设置内容");
+        Check(dialogKit.Contains("card.RenderTransform = null;", StringComparison.Ordinal) &&
+              dialogKit.Contains("card.Opacity = 1;", StringComparison.Ordinal), "开场动画结束后清掉临时变换并固定不透明");
+    }
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");

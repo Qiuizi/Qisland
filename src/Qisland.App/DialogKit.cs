@@ -13,6 +13,10 @@ namespace Qisland.App;
 /// </summary>
 public static class DialogKit
 {
+    private const double CardInset = 20, CardCorner = 18;
+    private const int ShadowLayers = 6;
+    private const double ShadowSpread = 14, ShadowDrop = 4;
+
     public static bool Dark =>
         Theme.Pack is { } p ? p.DarkBase :
         Theme.Current == Theme.Look.Dark ||
@@ -37,6 +41,9 @@ public static class DialogKit
         w.WindowStyle = WindowStyle.None; w.AllowsTransparency = true; w.Background = Brushes.Transparent;
         w.ResizeMode = ResizeMode.NoResize; w.SizeToContent = SizeToContent.WidthAndHeight;
         w.WindowStartupLocation = WindowStartupLocation.CenterScreen; w.Topmost = topmost; w.ShowInTaskbar = true;
+        // 和岛体一样让布局与物理像素对齐：200% 下边框、1 px 分隔线、小字号不会停在半像素上发糊
+        w.UseLayoutRounding = true;
+        w.SnapsToDevicePixels = true;
         var sp = new DockPanel { Margin = new Thickness(22, 18, 22, 20), Width = width, LastChildFill = true };
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         var titleText = Text(title, 17, FontWeights.SemiBold, Fg);
@@ -49,11 +56,17 @@ public static class DialogKit
         sp.Children.Add(body);
         var card = new Border
         {
-            Margin = new Thickness(20), CornerRadius = new CornerRadius(18), Child = sp, Background = Surface,
+            Margin = new Thickness(CardInset), CornerRadius = new CornerRadius(CardCorner), Child = sp, Background = Surface,
             BorderBrush = Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0), BorderThickness = new Thickness(1),
-            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Opacity = 0.28, Color = Colors.Black },
         };
-        w.Content = card;
+        // 阴影不用 DropShadowEffect：它会把整棵设置内容当成一张位图先模糊再合成，200% 下文字跟着糊。
+        // 改为和岛体同思路的叠层圆角矩形，做成卡片后面的独立兄弟元素，不包住内容；
+        // 卡片底色不透明，阴影只会从圆角边缘露出来，不会透进设置内容里。
+        var shadow = BuildShadow();
+        var stage = new Grid();
+        stage.Children.Add(shadow);
+        stage.Children.Add(card);
+        w.Content = stage;
 
         void ApplyChrome()
         {
@@ -72,19 +85,63 @@ public static class DialogKit
         head.Background = Brushes.Transparent;
         head.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == close) return; try { w.DragMove(); } catch { } };
         w.KeyDown += (_, e) => { if (e.Key == Key.Escape) w.Close(); };
-        // 打开时轻轻浮起（精简动效时直接出现）
+        // 打开时轻轻浮起（精简动效时直接出现）；卡片和阴影一起动
         if (!IslandWindow.ReducedMotion)
         {
             var tt = new TranslateTransform(0, 10);
+            var stt = new TranslateTransform(0, 10);
             card.RenderTransform = tt;
+            shadow.RenderTransform = stt;
             card.Opacity = 0;
+            shadow.Opacity = 0;
             w.Loaded += (_, _) =>
             {
                 var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                card.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-                tt.BeginAnimation(TranslateTransform.YProperty, SpringEase.Animation(0, 0.36, 0.80, from: 10));
+                var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
+                var shadowFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
+                var rise = SpringEase.Animation(0, 0.36, 0.80, from: 10);
+                var shadowRise = (DoubleAnimation)rise.Clone();   // 同一套参数、同一时长，卡片和阴影一起停稳
+                // 停稳后拆掉临时变换和透明度：Opacity < 1 或残留 RenderTransform 会让文字走合成层，200% 下发虚
+                rise.Completed += (_, _) =>
+                {
+                    card.BeginAnimation(UIElement.OpacityProperty, null); card.Opacity = 1;
+                    card.RenderTransform = null;
+                    shadow.BeginAnimation(UIElement.OpacityProperty, null); shadow.Opacity = 1;
+                    shadow.RenderTransform = null;
+                };
+                card.BeginAnimation(UIElement.OpacityProperty, fade);
+                shadow.BeginAnimation(UIElement.OpacityProperty, shadowFade);
+                tt.BeginAnimation(TranslateTransform.YProperty, rise);
+                stt.BeginAnimation(TranslateTransform.YProperty, shadowRise);
             };
         }
+    }
+
+    /// <summary>
+    /// 卡片投影：和 IslandWindow 同思路，6 层同心圆角矩形叠出四周均匀的软影。
+    /// 每层比卡片多扩一圈，叠到卡片边缘约 0.14 浓度，再向外 14 DIP 线性变淡，整体下移 4 DIP；
+    /// 观感对标原 DropShadowEffect（BlurRadius 24 / ShadowDepth 4 / Opacity 0.28）的可见边缘。
+    /// 返回的是独立层，不包住设置内容。
+    /// </summary>
+    private static Grid BuildShadow()
+    {
+        var host = new Grid { IsHitTestVisible = false };
+        // 原 DropShadowEffect 的 0.28 是卡片底下的峰值，可见的边缘处约是一半；n 层叠到边缘约 0.14。
+        var perLayer = (byte)Math.Clamp(Math.Round(255 * (1 - Math.Pow(1 - 0.14, 1.0 / ShadowLayers))), 1, 255);
+        var brush = new SolidColorBrush(Color.FromArgb(perLayer, 0, 0, 0));
+        brush.Freeze();
+        for (var i = 0; i < ShadowLayers; i++)
+        {
+            var k = ShadowSpread * (i + 1) / ShadowLayers;
+            host.Children.Add(new Border
+            {
+                Background = brush,
+                CornerRadius = new CornerRadius(CardCorner + k),
+                Margin = new Thickness(CardInset - k, CardInset - k + ShadowDrop, CardInset - k, CardInset - k - ShadowDrop),
+                IsHitTestVisible = false,
+            });
+        }
+        return host;
     }
 
     internal static void ApplyWindowResources(Window w)
