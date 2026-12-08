@@ -112,8 +112,8 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; 和程序自己的约定一致：HKCU\...\Run 里的 Qisland = "<程序>" --autostart；卸载时删掉
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Qisland"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Flags: uninsdeletevalue
+; 和程序自己的约定一致：HKCU\...\Run 里的 Qisland = "<程序>" --autostart；仅在未归属其他有效安装时写入，卸载时由脚本按路径核验后清理
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Qisland"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: CanClaimRunAutostart
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
@@ -121,40 +121,232 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postin
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  TH32CS_SNAPPROCESS = $00000002;
+  PROCESS_QUERY_LIMITED_INFORMATION = $1000;
+  INVALID_HANDLE_VALUE_U32 = $FFFFFFFF;
+  InstallManifestName = 'qisland-files.json';
+
+type
+  TProcessEntry32W = record
+    dwSize: DWORD;
+    cntUsage: DWORD;
+    th32ProcessID: DWORD;
+    th32DefaultHeapID: DWORD;
+    th32ModuleID: DWORD;
+    cntThreads: DWORD;
+    th32ParentProcessID: DWORD;
+    pcPriClassBase: Longint;
+    dwFlags: DWORD;
+    szExeFile: array[0..259] of WideChar;
+  end;
+
+  TManifestEntry = record
+    FullPath: String;
+    Sha256: String;
+  end;
+
+var
+  UninstallManifestValid: Boolean;
+  UninstallManifestEntries: array of TManifestEntry;
+  UninstallAppDir: String;
+
+function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
+  external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
+function Process32FirstW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32FirstW@kernel32.dll stdcall';
+function Process32NextW(hSnapshot: THandle; var lppe: TProcessEntry32W): BOOL;
+  external 'Process32NextW@kernel32.dll stdcall';
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageNameW(hProcess: THandle; dwFlags: DWORD; lpExeName: String; var lpdwSize: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+function GetFullPathNameW(lpFileName: String; nBufferLength: DWORD; lpBuffer: String; lpFilePart: DWORD): DWORD;
+  external 'GetFullPathNameW@kernel32.dll stdcall';
+function ExpandEnvironmentStringsW(lpSrc: String; lpDst: String; nSize: DWORD): DWORD;
+  external 'ExpandEnvironmentStringsW@kernel32.dll stdcall';
+function MultiByteToWideChar(CodePage: UINT; dwFlags: DWORD; lpMultiByteStr: AnsiString; cbMultiByte: Integer; lpWideCharStr: String; cchWideChar: Integer): Integer;
+  external 'MultiByteToWideChar@kernel32.dll stdcall';
 
 function DataDir(): String;
 begin
   Result := ExpandConstant('{userappdata}\Qisland');
 end;
 
-function IsAppRunning(): Boolean;
+function NormalizeFullPath(const S: String): String;
 var
-  Tmp: String;
-  S: AnsiString;
-  Code: Integer;
+  T, Buf: String;
+  N: DWORD;
 begin
-  Result := False;
-  Tmp := AddBackslash(GetTempDir()) + 'qisland-setup-tasklist.txt';
-  DeleteFile(Tmp);
-  if Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq {#AppExe}" /NH > "' + Tmp + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    if LoadStringFromFile(Tmp, S) then
-      Result := Pos(Lowercase('{#AppExe}'), Lowercase(String(S))) > 0;
-  DeleteFile(Tmp);
+  Result := '';
+  T := Trim(S);
+  if T = '' then Exit;
+  StringChangeEx(T, '/', '\', True);
+  SetLength(Buf, 2048);
+  N := GetFullPathNameW(T, 2048, Buf, 0);
+  if (N > 0) and (N < 2048) then
+    Result := Copy(Buf, 1, N)
+  else
+    Result := T;
+  Result := RemoveBackslashUnlessRoot(Result);
 end;
 
-{ 先礼后兵：普通 taskkill 请它自己退出，等 5 秒还在才强制结束 }
+function ExpandEnvVars(const S: String): String;
+var
+  Buf: String;
+  N: DWORD;
+begin
+  Result := S;
+  if Pos('%', S) = 0 then Exit;
+  SetLength(Buf, 2048);
+  N := ExpandEnvironmentStringsW(S, Buf, 2048);
+  if (N > 0) and (N <= 2048) then
+    Result := Copy(Buf, 1, N - 1);
+end;
+
+function IsSameExePath(const A, B: String): Boolean;
+var
+  NA, NB: String;
+begin
+  NA := NormalizeFullPath(A);
+  NB := NormalizeFullPath(B);
+  Result := (NA <> '') and (NB <> '') and (CompareText(NA, NB) = 0);
+end;
+
+function ExtractExeFromCommand(const Cmd: String): String;
+var
+  S, LowerS, Candidate: String;
+  P, EndQ, NextPos: Integer;
+  AfterCh: Char;
+begin
+  Result := '';
+  S := Trim(Cmd);
+  if S = '' then Exit;
+  if S[1] = '"' then
+  begin
+    EndQ := 0;
+    for P := 2 to Length(S) do
+    begin
+      if S[P] = '"' then
+      begin
+        EndQ := P;
+        Break;
+      end;
+    end;
+    if EndQ > 2 then
+      Result := Trim(Copy(S, 2, EndQ - 2));
+    Exit;
+  end;
+  LowerS := Lowercase(S);
+  NextPos := 1;
+  while NextPos <= Length(LowerS) do
+  begin
+    P := Pos('.exe', Copy(LowerS, NextPos, Length(LowerS) - NextPos + 1));
+    if P = 0 then Exit;
+    P := NextPos + P - 1;
+    if P > 1 then
+    begin
+      if P + 4 > Length(S) then
+      begin
+        Result := Copy(S, 1, P + 3);
+        Exit;
+      end;
+      AfterCh := S[P + 4];
+      if (AfterCh = ' ') or (AfterCh = #9) then
+      begin
+        Candidate := Copy(S, 1, P + 3);
+        Result := Candidate;
+        Exit;
+      end;
+    end;
+    NextPos := P + 4;
+  end;
+end;
+
+function QueryProcessImagePath(Pid: DWORD): String;
+var
+  H: THandle;
+  Buf: String;
+  Sz: DWORD;
+begin
+  Result := '';
+  H := OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, Pid);
+  if H = 0 then Exit;
+  try
+    Sz := 1024;
+    SetLength(Buf, Sz);
+    if QueryFullProcessImageNameW(H, 0, Buf, Sz) then
+      if Sz > 0 then
+        Result := Copy(Buf, 1, Sz);
+  finally
+    CloseHandle(H);
+  end;
+end;
+
+procedure FindOurRunningPids(var Pids: array of DWORD; var Count: Integer);
+var
+  Snap: THandle;
+  PE: TProcessEntry32W;
+  TargetExe, ExePath: String;
+  Ok: BOOL;
+begin
+  Count := 0;
+  SetArrayLength(Pids, 0);
+  TargetExe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+  if TargetExe = '' then Exit;
+  Snap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if Snap = INVALID_HANDLE_VALUE_U32 then Exit;
+  try
+    PE.dwSize := SizeOf(PE);
+    Ok := Process32FirstW(Snap, PE);
+    while Ok do
+    begin
+      if PE.th32ProcessID <> 0 then
+      begin
+        ExePath := QueryProcessImagePath(PE.th32ProcessID);
+        if (ExePath <> '') and IsSameExePath(ExePath, TargetExe) then
+        begin
+          SetArrayLength(Pids, Count + 1);
+          Pids[Count] := PE.th32ProcessID;
+          Count := Count + 1;
+        end;
+      end;
+      Ok := Process32NextW(Snap, PE);
+    end;
+  finally
+    CloseHandle(Snap);
+  end;
+end;
+
+function IsAppRunning(): Boolean;
+var
+  Pids: array of DWORD;
+  Count: Integer;
+begin
+  FindOurRunningPids(Pids, Count);
+  Result := Count > 0;
+end;
+
+{ 先礼后兵：按规范化完整映像路径精确匹配 PID，温和退出后超时再按 PID 强制结束，绝不波及其他安装 }
 procedure CloseRunningApp();
 var
-  Code, I: Integer;
+  Pids: array of DWORD;
+  Count, I, Code: Integer;
 begin
-  if not IsAppRunning() then Exit;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  FindOurRunningPids(Pids, Count);
+  if Count = 0 then Exit;
+  for I := 0 to Count - 1 do
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/PID ' + IntToStr(Pids[I]), '', SW_HIDE, ewWaitUntilTerminated, Code);
   for I := 1 to 20 do
   begin
-    if not IsAppRunning() then Exit;
+    FindOurRunningPids(Pids, Count);
+    if Count = 0 then Exit;
     Sleep(250);
   end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  FindOurRunningPids(Pids, Count);
+  for I := 0 to Count - 1 do
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /PID ' + IntToStr(Pids[I]), '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(600);
 end;
 
@@ -173,31 +365,139 @@ begin
   end;
 end;
 
-{ 只删指向本安装目录的自启项，别的安装（比如解压版）留着 }
+function CanClaimRunAutostart(): Boolean;
+var
+  V, Exe, OurExe: String;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKCU, RunKey, 'Qisland', V) then Exit;
+  if Trim(V) = '' then Exit;
+  Exe := ExtractExeFromCommand(V);
+  if (Exe = '') or (CompareText(ExtractFileName(Exe), '{#AppExe}') <> 0) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  OurExe := ExpandConstant('{app}\{#AppExe}');
+  if IsSameExePath(Exe, OurExe) then Exit;
+  if FileExists(Exe) then Result := False;
+end;
+
+{ 解析 Run 值里的实际可执行文件并与本安装完整路径比对；无法确认归属时保留现状 }
 procedure RemoveRunValueIfOurs();
 var
-  V: String;
+  V, Exe: String;
 begin
   if RegQueryStringValue(HKCU, RunKey, 'Qisland', V) then
-    if Pos(Lowercase(ExpandConstant('{app}\{#AppExe}')), Lowercase(V)) > 0 then
+  begin
+    Exe := ExtractExeFromCommand(V);
+    if (Exe <> '') and IsSameExePath(Exe, ExpandConstant('{app}\{#AppExe}')) then
       RegDeleteValue(HKCU, RunKey, 'Qisland');
+  end;
 end;
 
-{ 托盘里开过「登录即启动」会建一个名为 Qisland 的计划任务；指向本目录才尝试删（删不掉不影响卸载） }
+function CountSubstrCI(const HaystackLower, NeedleLower: String): Integer;
+var
+  P, NextPos: Integer;
+begin
+  Result := 0;
+  NextPos := 1;
+  while NextPos <= Length(HaystackLower) do
+  begin
+    P := Pos(NeedleLower, Copy(HaystackLower, NextPos, Length(HaystackLower) - NextPos + 1));
+    if P = 0 then Exit;
+    Result := Result + 1;
+    NextPos := NextPos + P + Length(NeedleLower) - 1;
+  end;
+end;
+
+function ExtractSingleTagText(const Xml, TagName: String): String;
+var
+  LowerXml, OpenTag, CloseTag: String;
+  PStart, PEnd, PBody: Integer;
+begin
+  Result := '';
+  LowerXml := Lowercase(Xml);
+  OpenTag := '<' + Lowercase(TagName);
+  CloseTag := '</' + Lowercase(TagName) + '>';
+  PStart := Pos(OpenTag, LowerXml);
+  if PStart = 0 then Exit;
+  PBody := Pos('>', Copy(LowerXml, PStart, Length(LowerXml) - PStart + 1));
+  if PBody = 0 then Exit;
+  PBody := PStart + PBody;
+  PEnd := Pos(CloseTag, Copy(LowerXml, PBody, Length(LowerXml) - PBody + 1));
+  if PEnd = 0 then Exit;
+  Result := Copy(Xml, PBody, PEnd - 1);
+end;
+
+function DecodeXmlBasic(S: String): String;
+begin
+  StringChangeEx(S, '&quot;', '"', True);
+  StringChangeEx(S, '&apos;', '''', True);
+  StringChangeEx(S, '&lt;', '<', True);
+  StringChangeEx(S, '&gt;', '>', True);
+  StringChangeEx(S, '&amp;', '&', True);
+  Result := S;
+end;
+
+function TaskXmlMatchesOurExe(const Xml, OurExe: String): Boolean;
+var
+  LowerXml, ActionsXml, LowerActions, CmdRaw, CmdPath: String;
+begin
+  Result := False;
+  LowerXml := Lowercase(Xml);
+  if CountSubstrCI(LowerXml, '<actions') <> 1 then Exit;
+  ActionsXml := ExtractSingleTagText(Xml, 'Actions');
+  if ActionsXml = '' then Exit;
+  LowerActions := Lowercase(ActionsXml);
+  if CountSubstrCI(LowerActions, '<exec') <> 1 then Exit;
+  if (Pos('<comhandler', LowerActions) > 0) or (Pos('<sendemail', LowerActions) > 0) or (Pos('<showmessage', LowerActions) > 0) then Exit;
+  if CountSubstrCI(LowerActions, '<command') <> 1 then Exit;
+  CmdRaw := Trim(DecodeXmlBasic(ExtractSingleTagText(ActionsXml, 'Command')));
+  if (Length(CmdRaw) >= 2) and (CmdRaw[1] = '"') and (CmdRaw[Length(CmdRaw)] = '"') then
+    CmdRaw := Trim(Copy(CmdRaw, 2, Length(CmdRaw) - 2));
+  if CmdRaw = '' then Exit;
+  CmdPath := ExpandEnvVars(CmdRaw);
+  Result := IsSameExePath(CmdPath, OurExe);
+end;
+
+{ 核对根任务 \Qisland 的任务路径与唯一 Exec 动作；指向本安装才删除，无法确认归属时保留现状 }
 procedure RemoveLogonTaskIfOurs();
 var
-  Code: Integer;
-  Exe: String;
+  Tmp, Xml: String;
+  RawBytes: AnsiString;
+  Lines: TArrayOfString;
+  Code, I, WideLen: Integer;
 begin
-  Exe := ExpandConstant('{app}\{#AppExe}');
-  StringChangeEx(Exe, '''', '''''', True);
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -Command "$t = Get-ScheduledTask -TaskName Qisland -ErrorAction SilentlyContinue; ' +
-    'if ($t -and $t.Actions[0].Execute -ieq ''' + Exe + ''') { Unregister-ScheduledTask -TaskName Qisland -Confirm:$false -ErrorAction SilentlyContinue }"',
-    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Tmp := AddBackslash(GetTempDir()) + 'qisland-task-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '.xml';
+  DeleteFile(Tmp);
+  try
+    if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{sys}\schtasks.exe') + '" /query /tn \Qisland /xml > "' + Tmp + '""', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    begin
+      if Code = 0 then
+      begin
+        Xml := '';
+        if LoadStringFromFile(Tmp, RawBytes) and (Length(RawBytes) > 0) then
+        begin
+          WideLen := MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), '', 0);
+          if WideLen > 0 then
+          begin
+            SetLength(Xml, WideLen);
+            if MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), Xml, WideLen) <= 0 then Xml := '';
+          end;
+        end;
+        if (Xml = '') and LoadStringsFromFile(Tmp, Lines) then
+          for I := 0 to GetArrayLength(Lines) - 1 do Xml := Xml + Lines[I] + #10;
+        if (Xml <> '') and TaskXmlMatchesOurExe(Xml, ExpandConstant('{app}\{#AppExe}')) then
+          Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn \Qisland /f', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      end;
+    end;
+  finally
+    DeleteFile(Tmp);
+  end;
 end;
 
-{ 不勾「自动启动」：写下程序认的关闭标记（%APPDATA%\Qisland\autostart.off），免得第一次启动又把自己加回去 }
+{ 不勾「自动启动」：写下关闭标记，同时清理指向本安装的 Run 值和计划任务 }
 procedure ApplyAutostartChoice();
 var
   Off: String;
@@ -212,6 +512,7 @@ begin
     ForceDirectories(DataDir());
     SaveStringToFile(Off, '', False);
     RemoveRunValueIfOurs();
+    RemoveLogonTaskIfOurs();
   end;
 end;
 
@@ -235,12 +536,390 @@ begin
   end;
 end;
 
+procedure SkipJsonWs(const S: String; var P: Integer);
+var
+  N: Integer;
+begin
+  N := Length(S);
+  while (P <= N) and ((S[P] = ' ') or (S[P] = #9) or (S[P] = #10) or (S[P] = #13)) do
+    P := P + 1;
+end;
+
+function ParseJsonString(const S: String; var P: Integer; var OutStr: String): Boolean;
+var
+  N, CodeVal, K: Integer;
+  Ch, Esc: Char;
+  HexPart: String;
+begin
+  Result := False;
+  OutStr := '';
+  N := Length(S);
+  SkipJsonWs(S, P);
+  if (P > N) or (S[P] <> '"') then Exit;
+  P := P + 1;
+  while P <= N do
+  begin
+    Ch := S[P];
+    if Ch = '"' then
+    begin
+      P := P + 1;
+      Result := True;
+      Exit;
+    end;
+    if Ch = '\' then
+    begin
+      P := P + 1;
+      if P > N then Exit;
+      Esc := S[P];
+      case Esc of
+        '"': OutStr := OutStr + '"';
+        '\': OutStr := OutStr + '\';
+        '/': OutStr := OutStr + '/';
+        'b': OutStr := OutStr + #8;
+        'f': OutStr := OutStr + #12;
+        'n': OutStr := OutStr + #10;
+        'r': OutStr := OutStr + #13;
+        't': OutStr := OutStr + #9;
+        'u':
+        begin
+          if P + 4 > N then Exit;
+          HexPart := Copy(S, P + 1, 4);
+          CodeVal := 0;
+          for K := 1 to 4 do
+          begin
+            CodeVal := CodeVal * 16;
+            case HexPart[K] of
+              '0'..'9': CodeVal := CodeVal + Ord(HexPart[K]) - Ord('0');
+              'a'..'f': CodeVal := CodeVal + 10 + Ord(HexPart[K]) - Ord('a');
+              'A'..'F': CodeVal := CodeVal + 10 + Ord(HexPart[K]) - Ord('A');
+            else
+              Exit;
+            end;
+          end;
+          OutStr := OutStr + Chr(CodeVal);
+          P := P + 4;
+        end;
+      else
+        Exit;
+      end;
+      P := P + 1;
+    end
+    else
+    begin
+      if Ord(Ch) < 32 then Exit;
+      OutStr := OutStr + Ch;
+      P := P + 1;
+    end;
+  end;
+end;
+
+function SkipJsonValue(const S: String; var P: Integer): Boolean;
+var
+  N, Depth: Integer;
+  Dummy: String;
+  Ch: Char;
+begin
+  Result := False;
+  N := Length(S);
+  SkipJsonWs(S, P);
+  if P > N then Exit;
+  Ch := S[P];
+  if Ch = '"' then
+  begin
+    Result := ParseJsonString(S, P, Dummy);
+    Exit;
+  end;
+  if (Ch = #123) or (Ch = '[') then
+  begin
+    Depth := 0;
+    while P <= N do
+    begin
+      Ch := S[P];
+      if Ch = '"' then
+      begin
+        if not ParseJsonString(S, P, Dummy) then Exit;
+        Continue;
+      end;
+      if (Ch = #123) or (Ch = '[') then
+        Depth := Depth + 1
+      else if (Ch = #125) or (Ch = ']') then
+      begin
+        Depth := Depth - 1;
+        if Depth = 0 then
+        begin
+          P := P + 1;
+          Result := True;
+          Exit;
+        end;
+      end;
+      P := P + 1;
+    end;
+    Exit;
+  end;
+  while (P <= N) and (S[P] <> ',') and (S[P] <> #125) and (S[P] <> ']') and (S[P] > ' ') do
+    P := P + 1;
+  Result := True;
+end;
+
+function IsValidSha256Hex(const S: String): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := Length(S) = 64;
+  if not Result then Exit;
+  for I := 1 to 64 do
+  begin
+    C := S[I];
+    if not (((C >= '0') and (C <= '9')) or ((C >= 'a') and (C <= 'f')) or ((C >= 'A') and (C <= 'F'))) then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function IsSafeManifestRelPath(const Rel, AppRootPrefix: String; var ResolvedFull: String): Boolean;
+var
+  R, LowerRel, Full: String;
+begin
+  Result := False;
+  ResolvedFull := '';
+  R := Trim(Rel);
+  if R = '' then Exit;
+  StringChangeEx(R, '/', '\', True);
+  if (R[1] = '\') or (Pos(':', R) > 0) then Exit;
+  LowerRel := '\' + Lowercase(R) + '\';
+  if Pos('\..\', LowerRel) > 0 then Exit;
+  if Pos('\.\', LowerRel) > 0 then Exit;
+  Full := NormalizeFullPath(AppRootPrefix + R);
+  if Length(Full) <= Length(AppRootPrefix) then Exit;
+  if CompareText(Copy(Full, 1, Length(AppRootPrefix)), AppRootPrefix) <> 0 then Exit;
+  ResolvedFull := Full;
+  Result := True;
+end;
+
+function ParseManifestFileObject(const S: String; var P: Integer; const AppRootPrefix: String; var Entry: TManifestEntry): Boolean;
+var
+  N: Integer;
+  Key, Val, PathVal, HashVal, FullPath: String;
+begin
+  Result := False;
+  PathVal := '';
+  HashVal := '';
+  N := Length(S);
+  SkipJsonWs(S, P);
+  if (P > N) or (S[P] <> #123) then Exit;
+  P := P + 1;
+  SkipJsonWs(S, P);
+  if (P <= N) and (S[P] = #125) then
+  begin
+    P := P + 1;
+    Exit;
+  end;
+  while P <= N do
+  begin
+    if not ParseJsonString(S, P, Key) then Exit;
+    SkipJsonWs(S, P);
+    if (P > N) or (S[P] <> ':') then Exit;
+    P := P + 1;
+    if (CompareText(Key, 'path') = 0) or (CompareText(Key, 'sha256') = 0) then
+    begin
+      if not ParseJsonString(S, P, Val) then Exit;
+      if CompareText(Key, 'path') = 0 then PathVal := Val else HashVal := Lowercase(Val);
+    end
+    else
+    begin
+      if not SkipJsonValue(S, P) then Exit;
+    end;
+    SkipJsonWs(S, P);
+    if (P <= N) and (S[P] = ',') then
+    begin
+      P := P + 1;
+      Continue;
+    end;
+    if (P <= N) and (S[P] = #125) then
+    begin
+      P := P + 1;
+      if not IsValidSha256Hex(HashVal) then Exit;
+      if not IsSafeManifestRelPath(PathVal, AppRootPrefix, FullPath) then Exit;
+      Entry.FullPath := FullPath;
+      Entry.Sha256 := HashVal;
+      Result := True;
+      Exit;
+    end;
+    Exit;
+  end;
+end;
+
+procedure LoadUninstallManifest();
+var
+  ManifestPath, AppRootPrefix, JsonText, Key, Val, FormatVal: String;
+  RawBytes: AnsiString;
+  P, N, Count, WideLen: Integer;
+  FileSize: Int64;
+  Entry: TManifestEntry;
+  HaveFiles: Boolean;
+begin
+  UninstallManifestValid := False;
+  SetArrayLength(UninstallManifestEntries, 0);
+  UninstallAppDir := NormalizeFullPath(ExpandConstant('{app}'));
+  if UninstallAppDir = '' then Exit;
+  ManifestPath := AddBackslash(UninstallAppDir) + InstallManifestName;
+  if not FileExists(ManifestPath) then Exit;
+  if not FileSize64(ManifestPath, FileSize) then Exit;
+  if (FileSize <= 0) or (FileSize > 4 * 1024 * 1024) then Exit;
+  if not LoadStringFromFile(ManifestPath, RawBytes) then Exit;
+  if Length(RawBytes) = 0 then Exit;
+  WideLen := MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), '', 0);
+  if WideLen <= 0 then Exit;
+  SetLength(JsonText, WideLen);
+  if MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), JsonText, WideLen) <= 0 then Exit;
+  N := Length(JsonText);
+  if N = 0 then Exit;
+  if Ord(JsonText[1]) = $FEFF then
+    JsonText := Copy(JsonText, 2, N - 1);
+
+  AppRootPrefix := AddBackslash(UninstallAppDir);
+  FormatVal := '';
+  HaveFiles := False;
+  Count := 0;
+  P := 1;
+  N := Length(JsonText);
+  SkipJsonWs(JsonText, P);
+  if (P > N) or (JsonText[P] <> #123) then Exit;
+  P := P + 1;
+  while P <= N do
+  begin
+    SkipJsonWs(JsonText, P);
+    if (P <= N) and (JsonText[P] = #125) then
+    begin
+      P := P + 1;
+      Break;
+    end;
+    if not ParseJsonString(JsonText, P, Key) then Exit;
+    SkipJsonWs(JsonText, P);
+    if (P > N) or (JsonText[P] <> ':') then Exit;
+    P := P + 1;
+    if Key = 'format' then
+    begin
+      if not ParseJsonString(JsonText, P, Val) then Exit;
+      FormatVal := Val;
+    end
+    else if Key = 'files' then
+    begin
+      SkipJsonWs(JsonText, P);
+      if (P > N) or (JsonText[P] <> '[') then Exit;
+      P := P + 1;
+      HaveFiles := True;
+      SkipJsonWs(JsonText, P);
+      if (P <= N) and (JsonText[P] = ']') then
+      begin
+        P := P + 1;
+      end
+      else
+      begin
+        while P <= N do
+        begin
+          if not ParseManifestFileObject(JsonText, P, AppRootPrefix, Entry) then
+          begin
+            SetArrayLength(UninstallManifestEntries, 0);
+            Exit;
+          end;
+          if CompareText(ExtractFileName(Entry.FullPath), InstallManifestName) <> 0 then
+          begin
+            SetArrayLength(UninstallManifestEntries, Count + 1);
+            UninstallManifestEntries[Count] := Entry;
+            Count := Count + 1;
+          end;
+          SkipJsonWs(JsonText, P);
+          if (P <= N) and (JsonText[P] = ',') then
+          begin
+            P := P + 1;
+            Continue;
+          end;
+          if (P <= N) and (JsonText[P] = ']') then
+          begin
+            P := P + 1;
+            Break;
+          end;
+          SetArrayLength(UninstallManifestEntries, 0);
+          Exit;
+        end;
+      end;
+    end
+    else
+    begin
+      if not SkipJsonValue(JsonText, P) then
+      begin
+        SetArrayLength(UninstallManifestEntries, 0);
+        Exit;
+      end;
+    end;
+    SkipJsonWs(JsonText, P);
+    if (P <= N) and (JsonText[P] = ',') then
+    begin
+      P := P + 1;
+      Continue;
+    end;
+    if (P <= N) and (JsonText[P] = #125) then
+    begin
+      P := P + 1;
+      Break;
+    end;
+    SetArrayLength(UninstallManifestEntries, 0);
+    Exit;
+  end;
+
+  if (FormatVal = 'qisland-files/1') and HaveFiles then
+    UninstallManifestValid := True
+  else
+    SetArrayLength(UninstallManifestEntries, 0);
+end;
+
+procedure PruneEmptyParentDirs(const FilePath, AppDir: String);
+var
+  Dir, AppNorm: String;
+begin
+  AppNorm := NormalizeFullPath(AppDir);
+  Dir := NormalizeFullPath(ExtractFileDir(FilePath));
+  while (Length(Dir) > Length(AppNorm)) and (CompareText(Copy(Dir, 1, Length(AddBackslash(AppNorm))), AddBackslash(AppNorm)) = 0) do
+  begin
+    if not RemoveDir(Dir) then Break;
+    Dir := NormalizeFullPath(ExtractFileDir(Dir));
+  end;
+end;
+
+procedure CleanManifestedUpdateFiles();
+var
+  I: Integer;
+  ManifestPath, ActualHash: String;
+begin
+  if not UninstallManifestValid then Exit;
+  for I := 0 to GetArrayLength(UninstallManifestEntries) - 1 do
+  begin
+    if FileExists(UninstallManifestEntries[I].FullPath) then
+    begin
+      ActualHash := Lowercase(GetSHA256OfFile(UninstallManifestEntries[I].FullPath));
+      if ActualHash = UninstallManifestEntries[I].Sha256 then
+      begin
+        if DeleteFile(UninstallManifestEntries[I].FullPath) then
+          PruneEmptyParentDirs(UninstallManifestEntries[I].FullPath, UninstallAppDir);
+      end;
+    end;
+  end;
+  ManifestPath := AddBackslash(UninstallAppDir) + InstallManifestName;
+  if FileExists(ManifestPath) then DeleteFile(ManifestPath);
+  RemoveDir(UninstallAppDir);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
+    LoadUninstallManifest();
   end;
   if CurUninstallStep = usPostUninstall then
   begin
@@ -248,8 +927,7 @@ begin
     if DirExists(DataDir()) and (not UninstallSilent()) then
       if MsgBox(FmtMessage(CustomMessage('AskDeleteData'), [DataDir()]), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir(), True, True, True);
-    { 应用内自动更新后来加进程序目录的文件不在安装记录里：目录名确实是 Qisland 时整个清掉，不会误删别的目录 }
-    if CompareText(ExtractFileName(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))), 'Qisland') = 0 then
-      DelTree(ExpandConstant('{app}'), True, True, True);
+    { 仅清理安装器已登记文件 + 清单（qisland-files.json）按 SHA-256 证实归属的更新文件；未知文件、用户数据与混用目录一律保留 }
+    CleanManifestedUpdateFiles();
   end;
 end;

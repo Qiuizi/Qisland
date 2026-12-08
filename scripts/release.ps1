@@ -1,4 +1,4 @@
-<#
+﻿<#
 一键发版：核对工作区和提交 → 改版本号 → 跑全部测试 → 发布并校验产物 → 打包 → 只提交版本号文件并打标签 → 推到 GitHub → 建 Release。
 岛上的自动更新会在 6 小时内（或托盘「检查更新」时）发现它。
 
@@ -89,15 +89,32 @@ try {
         Write-Host "版本号 → $Version" -ForegroundColor Cyan
     }
 
-    # 2. 先完整编译一遍；编译失败不打包，并还原版本号
-    Write-Host "编译…" -ForegroundColor Cyan
-    dotnet build Qisland.sln -c Release -p:ContinuousIntegrationBuild=true --nologo -v q
-    if ($LASTEXITCODE -ne 0) { throw "编译失败，已停止发版" }
+    # 2. 显式重建并运行全量测试（SelfTest 与 App.Tests）；任一步失败都立即停止打包/发布并还原版本号
+    $buildArtifacts = "publish\build"
+    if (Test-Path $buildArtifacts) { Remove-Item $buildArtifacts -Recurse -Force }
+    Write-Host "重建解决方案与测试…" -ForegroundColor Cyan
+    dotnet build Qisland.sln -c Release -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts --nologo -v q
+    if ($LASTEXITCODE -ne 0) { throw "编译 Qisland.sln 失败，已停止发版" }
+    dotnet build tests\Qisland.App.Tests\Qisland.App.Tests.csproj -c Release -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts --nologo -v q
+    if ($LASTEXITCODE -ne 0) { throw "编译 Qisland.App.Tests 失败，已停止发版" }
+
+    $selfTestExe = Join-Path $buildArtifacts "bin\Qisland.SelfTest\release\Qisland.SelfTest.exe"
+    $appTestsExe = Join-Path $buildArtifacts "bin\Qisland.App.Tests\release\Qisland.App.Tests.exe"
+    if (-not (Test-Path -LiteralPath $selfTestExe)) { throw "找不到编译后的 SelfTest：$selfTestExe" }
+    if (-not (Test-Path -LiteralPath $appTestsExe)) { throw "找不到编译后的 App.Tests：$appTestsExe" }
+
+    Write-Host "运行 Qisland.SelfTest…" -ForegroundColor Cyan
+    & $selfTestExe
+    if ($LASTEXITCODE -ne 0) { throw "Qisland.SelfTest 失败（退出码 $LASTEXITCODE），已停止发版" }
+
+    Write-Host "运行 Qisland.App.Tests…" -ForegroundColor Cyan
+    & $appTestsExe
+    if ($LASTEXITCODE -ne 0) { throw "Qisland.App.Tests 失败（退出码 $LASTEXITCODE），已停止发版" }
 
     # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。ContinuousIntegrationBuild：dll / pdb 里的源码路径记成 /_/，不带本机目录
     $out = "publish\Qisland"
     if (Test-Path $out) { Remove-Item $out -Recurse -Force }
-    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true -o $out --nologo -v q
+    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $out --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "发布失败" }
 
     # 产物必须来自 Qisland.App，且版本与 csproj 一致；旧 WinIslands 即使放错位置也会在这里被拦下
@@ -128,7 +145,7 @@ try {
     if (-not $NoFull) {
         $outFull = "publish\Qisland-full"
         if (Test-Path $outFull) { Remove-Item $outFull -Recurse -Force }
-        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true -o $outFull --nologo -v q
+        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $outFull --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "发布（自带运行时）失败" }
         $exeFull = Join-Path $outFull "Qisland.exe"
         if (-not (Test-Path -LiteralPath $exeFull)) { throw "自带运行时的产物缺少 Qisland.exe" }
@@ -143,13 +160,13 @@ try {
         Write-Host ("打包 → {0}（{1:0.0} MB，自带运行时）" -f $zipFull, ((Get-Item $zipFull).Length / 1MB)) -ForegroundColor Cyan
     }
 
-    # 4.6 Setup.exe：基于自带运行时的发布目录（和 full 包同一份文件）。没装 Inno Setup 就跳过，不影响 zip
+    # 4.6 Setup.exe：基于自带运行时的发布目录（和 full 包同一份文件）。缺 ISCC 时直接报错停止，除非显式传 -SkipInstaller 或 -NoFull
     $setupExe = $null
     if ($NoFull -and -not $SkipInstaller) { Write-Host "-NoFull：没有自带运行时的发布目录，跳过 Setup.exe" -ForegroundColor Yellow }
     elseif (-not $SkipInstaller) {
         $isccExe = Find-Iscc $Iscc
         if (-not $isccExe) {
-            Write-Host "没找到 Inno Setup 6（ISCC.exe），跳过 Setup.exe。装上后重跑即可：winget install --id JRSoftware.InnoSetup -e" -ForegroundColor Yellow
+            throw "缺少 Inno Setup 6（ISCC.exe），无法生成 Setup.exe。装上后重跑即可（winget install --id JRSoftware.InnoSetup -e），或显式传 -SkipInstaller 跳过安装包"
         } else {
             $setupName = Get-SetupFileName $Version
             $setupExe = Join-Path "releases" $setupName

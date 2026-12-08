@@ -11,7 +11,7 @@ namespace Qisland.App;
 /// <summary>
 /// 统一设置窗：左边分类，右边设置项。
 /// 托盘里的开关 / 入口在这里原样出现（直接调用同一个托盘菜单项，所以同意弹窗、备份、改动账本这些流程和托盘完全一样），
-/// 再加上托盘里不好做的：停靠和极简、健康数值、本机日程列表、当前快捷键。托盘菜单保留不变。
+/// 同时管理停靠、健康数值、本机日程和快捷键。
 /// 思路参考小糖岛仔（MIT）的设置窗，WPF 重写。
 /// </summary>
 public sealed partial class SettingsWindow : Window
@@ -23,6 +23,7 @@ public sealed partial class SettingsWindow : Window
     private readonly ScrollViewer _scroll;
     private readonly List<(string Name, string Glyph, Action<StackPanel> Build)> _cats;
     private int _cat;
+    private Border? _minimalSwitch, _captureSwitch;
     internal const int WorkBuddyCategoryIndex = 13;
     private static readonly MethodInfo? Opening = typeof(Forms.ToolStripDropDownItem).GetMethod("OnDropDownOpening", BindingFlags.NonPublic | BindingFlags.Instance);
 
@@ -55,10 +56,15 @@ public sealed partial class SettingsWindow : Window
         _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
         Grid.SetColumn(_scroll, 1);
         grid.Children.Add(_scroll);
-        DialogKit.Shell(this, "Qisland 设置", grid, 700);
+        DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true);
         RenderNav();
         Render();
         Loaded += (_, _) => Activate();
+        Activated += (_, _) =>
+        {
+            if (_minimalSwitch != null) DialogKit.SyncSwitch(_minimalSwitch, IslandWindow.Minimal);
+            if (_captureSwitch != null) DialogKit.SyncSwitch(_captureSwitch, Features.On(Features.HideFromCapture));
+        };
         // 快捷键 / 托盘改了穿透锁定：正开着「隐藏与穿透」页就跟着刷新开关
         if (_app.Island is { } island)
         {
@@ -102,6 +108,7 @@ public sealed partial class SettingsWindow : Window
     private void Render()
     {
         _body.Children.Clear();
+        _minimalSwitch = _captureSwitch = null;
         var h = DialogKit.Text(_cats[_cat].Name, 20, FontWeights.SemiBold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 12);
         _body.Children.Add(h);
         try { _cats[_cat].Build(_body); }
@@ -203,7 +210,7 @@ public sealed partial class SettingsWindow : Window
         inner.Children.Add(DialogKit.Row("停靠位置", "侧边停靠时收起是竖向小胶囊，展开面板从屏幕边缘滑出；指针顶到那一侧边缘也能呼出",
             DialogKit.Segmented(["顶部", "左侧", "右侧"], Array.IndexOf(docks, IslandWindow.Dock), i => _app.SetLayout(docks[i], IslandWindow.Minimal))));
         inner.Children.Add(DialogKit.Row("极简模式", "没事时只留一小段线；指针靠近会变大，停一下展开；有通知、放音乐时照常显示",
-            DialogKit.Switch(IslandWindow.Minimal, v => _app.SetLayout(IslandWindow.Dock, v))));
+            _minimalSwitch = DialogKit.Switch(IslandWindow.Minimal, v => _app.SetLayout(IslandWindow.Dock, v))));
         inner.Children.Add(FeatureRow(Features.Clock12, "12 小时制时钟", "收起时显示 3:05 而不是 15:05"));
         inner.Children.Add(FeatureRow(Features.OledShift, "OLED 防烧屏", "收起静止时每 3 分钟挪 1–2 像素"));
         p.Children.Add(Card(inner));
@@ -230,7 +237,8 @@ public sealed partial class SettingsWindow : Window
 
         p.Children.Add(Section("截图与录屏"));
         var cap = new StackPanel();
-        cap.Children.Add(FeatureRow(Features.HideFromCapture, "截图录屏时隐藏", "截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示。想截岛本身时记得关掉"));
+        cap.Children.Add(DialogKit.Row("截图录屏时隐藏", "截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示。想截岛本身时记得关掉",
+            _captureSwitch = DialogKit.Switch(Features.On(Features.HideFromCapture), v => Features.Set(Features.HideFromCapture, v))));
         p.Children.Add(Card(cap));
 
         p.Children.Add(Section("自动隐藏"));

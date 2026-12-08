@@ -1,5 +1,6 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace Qisland.Core;
 
@@ -80,14 +81,12 @@ public static class RunMarker
     }
 }
 
-/// <summary>开机自启的去重规则：计划任务 \Qisland 和 HKCU\...\Run 里的 Qisland 项只留一个，且 Run 项不能指向别的 Qisland.exe。</summary>
-public enum TaskTarget { None, Current, OtherExisting, OtherMissing }
+/// <summary>开机自启的去重规则：计划任务 \Qisland 和 HKCU\...\Run 里的 Qisland 项只留一个，且绝不误删/误改其他有效安装的启动项。</summary>
+public enum TaskTarget { None, Current, OtherExisting, OtherMissing, Unknown }
 public enum RunAction { Leave, Delete, SetCurrent }
 
 public static class AutostartPolicy
 {
-    private static readonly Regex CommandRx = new(@"<Command>\s*(.*?)\s*</Command>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     /// <summary>从 Run 项的值（<c>"C:\x\Qisland.exe" --autostart</c> 或不带引号的路径）里取出 exe 路径。</summary>
     public static string? ExePathOf(string? command)
     {
@@ -96,53 +95,102 @@ public static class AutostartPolicy
         if (s[0] == '"')
         {
             var end = s.IndexOf('"', 1);
-            return end > 1 ? s[1..end] : null;
+            if (end <= 1) return null;
+            var quoted = s[1..end].Trim();
+            return quoted.Length > 0 ? quoted : null;
         }
-        var i = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        return i > 0 ? s[..(i + 4)] : null;
+        var pos = 0;
+        while (pos < s.Length)
+        {
+            var i = s.IndexOf(".exe", pos, StringComparison.OrdinalIgnoreCase);
+            if (i <= 0) return null;
+            var after = i + 4;
+            if (after == s.Length || char.IsWhiteSpace(s[after]))
+                return s[..after];
+            pos = after;
+        }
+        return null;
     }
 
-    /// <summary>计划任务 XML 里 <c>&lt;Command&gt;</c> 的程序路径（解 XML 转义、展开环境变量）。</summary>
+    /// <summary>计划任务 XML 里唯一 Exec 动作的 <c>&lt;Command&gt;</c> 程序路径（解 XML 转义、展开环境变量）。多个动作或非 Exec 动作返回 null。</summary>
     public static string? TaskCommand(string? taskXml)
     {
         if (string.IsNullOrWhiteSpace(taskXml)) return null;
-        var m = CommandRx.Match(taskXml);
-        if (!m.Success) return null;
-        var v = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim().Trim('"');
-        return v.Length == 0 ? null : Environment.ExpandEnvironmentVariables(v);
+        try
+        {
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit };
+            using var sr = new StringReader(taskXml);
+            using var xr = XmlReader.Create(sr, settings);
+            var doc = XDocument.Load(xr);
+            var root = doc.Root;
+            if (root is null) return null;
+
+            string? raw = null;
+            if (root.Name.LocalName.Equals("Command", StringComparison.Ordinal))
+            {
+                raw = root.Value;
+            }
+            else
+            {
+                var actionsList = root.Descendants().Where(e => e.Name.LocalName.Equals("Actions", StringComparison.Ordinal)).ToList();
+                if (actionsList.Count != 1) return null;
+                var children = actionsList[0].Elements().ToList();
+                if (children.Count != 1 || !children[0].Name.LocalName.Equals("Exec", StringComparison.Ordinal)) return null;
+                var cmds = children[0].Elements().Where(e => e.Name.LocalName.Equals("Command", StringComparison.Ordinal)).ToList();
+                if (cmds.Count != 1) return null;
+                raw = cmds[0].Value;
+            }
+
+            var v = (raw ?? "").Trim().Trim('"').Trim();
+            return v.Length == 0 ? null : Environment.ExpandEnvironmentVariables(v);
+        }
+        catch { return null; }
     }
 
     public static bool SamePath(string? a, string? b)
     {
         if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
-        try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
-        catch { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(a.Trim()).TrimEnd('\\', '/'),
+                Path.GetFullPath(b.Trim()).TrimEnd('\\', '/'),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     public static TaskTarget ClassifyTask(string? taskXml, string currentExe, Func<string, bool> exists)
     {
+        if (string.IsNullOrWhiteSpace(taskXml)) return TaskTarget.None;
         var cmd = TaskCommand(taskXml);
-        if (cmd is null) return TaskTarget.None;
+        if (cmd is null) return TaskTarget.Unknown;
         if (SamePath(cmd, currentExe)) return TaskTarget.Current;
         return exists(cmd) ? TaskTarget.OtherExisting : TaskTarget.OtherMissing;
     }
 
     /// <summary>
-    /// 启动时对 Run 项该做什么。只处理名字叫 Qisland、程序名也是 Qisland.exe 的那一项（别的软件写的不碰）。
-    /// 自启关着：残留的 Run 项清掉。计划任务指向当前 exe 或另一个还在的安装：Run 项是重复的，清掉。
-    /// 没有可用的计划任务：Run 项缺失或指向别的路径时，改成当前 exe。
+    /// 启动时对 Run 项该做什么。只处理名字叫 Qisland、程序名也是 Qisland.exe 的那一项（别的软件或无法确认归属的不碰）。
+    /// 另一个仍在磁盘上的 Qisland 安装正在使用 Run 时绝不删除或改写。
     /// </summary>
-    public static RunAction DecideRun(bool autostartOff, TaskTarget task, string? runValue, string currentExe)
+    public static RunAction DecideRun(bool autostartOff, TaskTarget task, string? runValue, string currentExe, Func<string, bool>? exists = null)
     {
+        exists ??= File.Exists;
         var has = !string.IsNullOrWhiteSpace(runValue);
+        var isOurs = false;
         if (has)
         {
             var exe = ExePathOf(runValue);
-            if (exe is null || !string.Equals(Path.GetFileName(exe), "Qisland.exe", StringComparison.OrdinalIgnoreCase)) return RunAction.Leave;
+            if (exe is null || !string.Equals(Path.GetFileName(exe), "Qisland.exe", StringComparison.OrdinalIgnoreCase))
+                return RunAction.Leave;
+            isOurs = SamePath(exe, currentExe);
+            if (!isOurs && exists(exe))
+                return RunAction.Leave;
         }
         if (autostartOff) return has ? RunAction.Delete : RunAction.Leave;
         if (task is TaskTarget.Current or TaskTarget.OtherExisting) return has ? RunAction.Delete : RunAction.Leave;
+        if (task == TaskTarget.Unknown) return RunAction.Leave;
         if (!has) return RunAction.SetCurrent;
-        return SamePath(ExePathOf(runValue), currentExe) ? RunAction.Leave : RunAction.SetCurrent;
+        return isOurs ? RunAction.Leave : RunAction.SetCurrent;
     }
 }

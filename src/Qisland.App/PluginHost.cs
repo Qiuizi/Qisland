@@ -132,6 +132,10 @@ internal sealed class PluginHost
     private bool _demo;
     private bool _locked;
     private DateTime _lastManual = DateTime.MinValue;
+    private int _importDepth;
+
+    internal Action<string, string>? MoveDirectoryHook { get; set; }
+    internal Action<string>? DeleteDirectoryHook { get; set; }
 
     /// <summary>岛现在看得见吗（不可见时不发请求）。</summary>
     public Func<bool> Active { get; set; } = () => true;
@@ -192,9 +196,10 @@ internal sealed class PluginHost
         }
         if (!_demo && Directory.Exists(InstanceUserDir))
         {
+            RecoverPendingBackups();
             foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
             {
-                if (Path.GetFileName(dir).StartsWith('.')) continue;
+                if (IsBackupOrStagingDirName(Path.GetFileName(dir))) continue;
                 var e = LoadDir(dir);
                 if (e == null) continue;
                 var same = _all.FindIndex(x => string.Equals(x.Id, e.Id, StringComparison.OrdinalIgnoreCase));
@@ -210,6 +215,98 @@ internal sealed class PluginHost
         }
         if (!_demo) ApplyRevocations(deferred: true);
         ListChanged?.Invoke();
+    }
+
+    internal static bool IsBackupOrStagingDirName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name.StartsWith('.')) return true;
+        var idx = name.LastIndexOf(".old-", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0)
+        {
+            var suffix = name[(idx + 5)..];
+            if (suffix.Length >= 8 && suffix.All(char.IsAsciiDigit)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsRecoverableBackupDirName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        if (name.StartsWith(".backup-", StringComparison.OrdinalIgnoreCase)) return true;
+        var idx = name.LastIndexOf(".old-", StringComparison.OrdinalIgnoreCase);
+        if (idx > 0)
+        {
+            var suffix = name[(idx + 5)..];
+            if (suffix.Length >= 8 && suffix.All(char.IsAsciiDigit)) return true;
+        }
+        return false;
+    }
+
+    private void MoveDir(string src, string dst)
+    {
+        if (MoveDirectoryHook != null) MoveDirectoryHook(src, dst);
+        else Directory.Move(src, dst);
+    }
+
+    private void TryDeleteDir(string dir, string context)
+    {
+        try
+        {
+            if (DeleteDirectoryHook != null) DeleteDirectoryHook(dir);
+            else Directory.Delete(dir, true);
+        }
+        catch (Exception ex) { App.Log($"插件: {context} {ex.Message}"); }
+    }
+
+    private void RecoverPendingBackups()
+    {
+        var rootFull = Path.GetFullPath(InstanceUserDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        var backups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).ToList())
+        {
+            var name = Path.GetFileName(dir);
+            if (_importDepth == 0 && name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
+            {
+                TryDeleteDir(dir, "清理遗留暂存");
+                continue;
+            }
+            if (!IsRecoverableBackupDirName(name)) continue;
+
+            var entry = LoadDir(dir);
+            if (entry == null || !entry.Manifest.IsValid || entry.LoadError != null)
+            {
+                if (_importDepth == 0) TryDeleteDir(dir, "清理无效备份");
+                continue;
+            }
+            if (!backups.TryGetValue(entry.Id, out var list))
+                backups[entry.Id] = list = [];
+            list.Add(dir);
+        }
+
+        foreach (var (id, dirs) in backups)
+        {
+            var target = Path.GetFullPath(Path.Combine(InstanceUserDir, id));
+            if (!target.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
+            var ordered = dirs.OrderByDescending(d => Directory.GetLastWriteTimeUtc(d)).ThenByDescending(d => d, StringComparer.OrdinalIgnoreCase).ToList();
+            if (!Directory.Exists(target))
+            {
+                var chosen = ordered[0];
+                try
+                {
+                    Directory.Move(chosen, target);
+                    App.Log($"插件: 已从中断备份恢复 {id} ({Path.GetFileName(chosen)})");
+                    ordered.RemoveAt(0);
+                }
+                catch (Exception ex)
+                {
+                    App.Log($"插件: 恢复备份 {id} 失败: {ex.Message}");
+                    continue;
+                }
+            }
+            foreach (var leftover in ordered)
+                TryDeleteDir(leftover, "清理旧备份");
+        }
     }
 
     private static PluginEntry? LoadDir(string dir)
@@ -475,6 +572,7 @@ internal sealed class PluginHost
     private (bool Ok, string Message) Import(string zipPath, MarketItem? item, MarketReceipt? receipt)
     {
         var staging = Path.Combine(InstanceUserDir, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        _importDepth++;
         try
         {
             var fi = new FileInfo(zipPath);
@@ -526,21 +624,42 @@ internal sealed class PluginHost
             string note;
             if (officialOverride && !Directory.Exists(target))
             {
-                Directory.Move(staging, target);
+                MoveDir(staging, target);
                 note = $"已更新 {fresh.Manifest.Name} → {fresh.Manifest.Version}";
             }
             else if (old != null && Directory.Exists(target))
             {
-                var backup = target + ".old-" + DateTime.Now.ToString("yyyyMMddHHmmss");
-                Directory.Move(target, backup);
-                Directory.Move(staging, target);
-                try { Directory.Delete(backup, true); } catch (Exception ex) { App.Log("插件: 删旧版本 " + ex.Message); }
+                var backup = Path.Combine(InstanceUserDir, $".backup-{fresh.Id}-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}");
+                MoveDir(target, backup);
+                try
+                {
+                    MoveDir(staging, target);
+                }
+                catch (Exception swapEx)
+                {
+                    var restored = false;
+                    if (!Directory.Exists(target) && Directory.Exists(backup))
+                    {
+                        try
+                        {
+                            Directory.Move(backup, target);
+                            restored = true;
+                        }
+                        catch (Exception restoreEx)
+                        {
+                            App.Log($"插件: 回滚还原 {fresh.Id} 失败: {restoreEx.Message}");
+                        }
+                    }
+                    Reload();
+                    return (false, restored ? $"更新失败，已还原旧版本：{swapEx.Message}" : $"更新失败：{swapEx.Message}");
+                }
+                TryDeleteDir(backup, "删旧版本");
                 note = $"已更新 {fresh.Manifest.Name} → {fresh.Manifest.Version}";
             }
             else
             {
                 if (Directory.Exists(target)) return (false, "插件目录已存在：" + fresh.Id);
-                Directory.Move(staging, target);
+                MoveDir(staging, target);
                 note = item != null ? $"已安装 {fresh.Manifest.Name} {fresh.Manifest.Version}" : $"已导入 {fresh.Manifest.Name}（默认关闭，打开时会让你确认权限）";
             }
             if (item != null && receipt is { Verified: true })
@@ -561,7 +680,7 @@ internal sealed class PluginHost
             return (true, note);
         }
         catch (Exception ex) { App.Log("插件: 导入 " + ex); return (false, "导入失败：" + ex.Message); }
-        finally { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { } }
+        finally { _importDepth--; try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { } }
     }
 
     /// <summary>保存创作工坊编辑的 L2 卡片到本机用户目录；可选直接启用。修改后的插件会移除旧市场回执，诚实标为本地制作。</summary>

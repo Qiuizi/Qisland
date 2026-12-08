@@ -1,6 +1,5 @@
 using System.IO;
 using Qisland.Core;
-using Forms = System.Windows.Forms;
 
 namespace Qisland.App;
 
@@ -26,23 +25,7 @@ public sealed partial class App
 
     public void SetLayout(DockSide dock, bool minimal) => _window?.ApplyLayout(dock, minimal);
 
-    /// <summary>托盘「锁定点击穿透」：勾上后整座岛不接鼠标（快捷键同一开关）。打开菜单时按岛的实际状态勾选。</summary>
-    private Forms.ToolStripMenuItem ClickLockMenu(Forms.ContextMenuStrip host)
-    {
-        var it = new Forms.ToolStripMenuItem("锁定点击穿透") { ToolTipText = "整座岛不再接鼠标，点击、悬停、滚轮都落到下面的窗口；通知和音乐照常显示。再点一次或按快捷键解除，重启后自动解除" };
-        it.Click += (_, _) => Dispatcher.BeginInvoke(() => _window?.ToggleClickLock("托盘"));
-        host.Opening += (_, _) =>
-        {
-            it.Checked = _window?.ClickLocked == true;
-            it.ShortcutKeyDisplayString = _window?.ClickLockHotkeyActive == true ? IslandWindow.ClickLockHotkeyText : null;
-        };
-        return it;
-    }
-}
-
-public sealed partial class App
-{
-    /// <summary>「功能菜单」：不显示在托盘上，设置窗把它的每一项画成设置行（直接调用同一个菜单项，所以同意弹窗、备份、改动账本这些流程不变）。托盘右键只显示 SetupTray 里另建的精简菜单。</summary>
+    /// <summary>设置页镜像的完整命令列表，与托盘随手控制共用操作。</summary>
     private System.Windows.Forms.ContextMenuStrip? _trayMenu;
     private Action? _refreshTray;
 
@@ -55,40 +38,17 @@ public sealed partial class App
     internal WorkBuddyCheckinService? WorkBuddyService => _workBuddy;
     internal IslandWindow? Island => _window;
 
-    /// <summary>--snapshot：把精简后的托盘右键菜单离屏画成 PNG（不弹菜单、不建托盘图标）：没有新版本 / 有新版本两张。</summary>
+    /// <summary>用实际托盘视图生成首页和有更新时的更多页。</summary>
     internal void SnapshotTray(string dir)
     {
-        var auto = new System.Windows.Forms.ToolStripMenuItem("开机自启") { Checked = true };
-        var check = new System.Windows.Forms.ToolStripMenuItem("");
-        var skip = new System.Windows.Forms.ToolStripMenuItem("");
-        var found = false;
-        void Fill()
-        {
-            check.Text = found ? $"检查更新（当前 v{Updater.Current} · 新版 v9.9.9 可用）" : $"检查更新（当前 v{Updater.Current}）";
-            skip.Enabled = found;
-            skip.Text = found ? "跳过这个新版本（v9.9.9）" : "跳过这个新版本";
-        }
-        var old = _refreshTray;
-        _refreshTray = Fill;
+        var panel = new TrayControls(this);
         try
         {
-            foreach (var (name, f) in new[] { ("50-tray-menu", false), ("51-tray-menu-update", true) })
-            {
-                found = f; Fill();
-                var menu = BuildSlimTray(auto, check, skip);
-                ((Action)menu.Tag!)();
-                foreach (var it in menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>())
-                    if (it.Text.StartsWith("锁定", StringComparison.Ordinal)) it.ShortcutKeyDisplayString = IslandWindow.ClickLockHotkeyText;
-                menu.PerformLayout();
-                menu.Size = menu.GetPreferredSize(System.Drawing.Size.Empty);
-                _ = menu.Handle;
-                using var bmp = new System.Drawing.Bitmap(menu.Width, menu.Height);
-                menu.DrawToBitmap(bmp, new System.Drawing.Rectangle(System.Drawing.Point.Empty, menu.Size));
-                bmp.Save(Path.Combine(dir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
-                menu.Dispose();
-            }
+            panel.SavePreview(Path.Combine(dir, "50-tray-menu.png"));
+            panel.ShowMore("v9.9.9");
+            panel.SavePreview(Path.Combine(dir, "51-tray-menu-update.png"));
         }
-        finally { _refreshTray = old; }
+        finally { panel.Close(); }
     }
     internal LyricsService? LyricsSvc => _lyrics;
 

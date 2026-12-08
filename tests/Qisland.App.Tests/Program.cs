@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Qisland.App;
@@ -25,6 +26,8 @@ internal static class Program
 {
     private static int _passed;
     private static int _failed;
+    private static App? _sharedApp;
+    private static App SharedApp() => _sharedApp ??= new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 
     [STAThread]
     private static int Main(string[] args)
@@ -39,6 +42,10 @@ internal static class Program
         Run("Real Installed Cards: long-task-watch & ai-task-handoff (Default Port / Custom Port / API Token + Consent)", () => VerifyLiveTasksAndAgentHandoff(root));
         Run("Community snapshot: builtin install only for bundled resources; community verified & installs online (blocker 3)", () => VerifyCommunitySnapshotInstall());
         Run("API listen failure: no token fallback to an occupied port (blocker 6)", () => VerifyApiListenFailure());
+        Run("Autostart isolation: A/B dual-install, spaces, similar paths, UAC cancel, upgrade & toggle", () => VerifyAutostartTwoInstallIsolation());
+        Run("Updater security & lifecycle: SHA-256, size/zip limits, withdrawal, skip & race", () => VerifyUpdaterSecurityAndNotifications());
+        Run("PluginHost swap rollback, crash recovery, legacy backup exclusion & receipt consistency", () => VerifyPluginSwapRollbackAndRecovery());
+        Run("TrayControls & SettingsWindow: light/dark swatches, focus, More/Back, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -133,9 +140,11 @@ internal static class Program
             // 验证 SettingsWindow（通过真实构造函数）不置顶，且切换 Light <-> Dark 后窗口底色与侧边栏导航实时同步
             Theme.Apply(Theme.Look.Light);
             Theme.NotifyThemeChanged();
-            var dummyApp = new App();
+            var dummyApp = SharedApp();
             using var dummyTray = new System.Windows.Forms.ContextMenuStrip();
             var settingsWin = new SettingsWindow(dummyApp, dummyTray, 2);
+            Assert(!settingsWin.AllowsTransparency && TextOptions.GetTextFormattingMode(settingsWin) == TextFormattingMode.Display
+                && TextOptions.GetTextRenderingMode(settingsWin) == TextRenderingMode.Auto, "设置文字在不透明窗口中按屏幕像素和系统抗锯齿设置绘制");
             Assert(!settingsWin.Topmost, "SettingsWindow 不固定在最上层 (Topmost == false)");
             settingsWin.ShowInTaskbar = false;
             settingsWin.Measure(new Size(760, 620));
@@ -1107,6 +1116,12 @@ internal static class Program
         task.GetAwaiter().GetResult();
     }
 
+    private static T WaitWithPump<T>(Task<T> task)
+    {
+        WaitWithPump((Task)task);
+        return task.GetAwaiter().GetResult();
+    }
+
     private static void RunRunnerScript(string runner, string scenario, string taskId, int port, string? token)
     {
         var psi = new ProcessStartInfo("pwsh", "")
@@ -1440,5 +1455,646 @@ internal static class Program
         var e = p.StandardError.ReadToEnd();
         p.WaitForExit(30000);
         if (p.ExitCode != 0) throw new InvalidOperationException($"pwsh {scriptPath} failed ({p.ExitCode}): {o}\n{e}");
+    }
+
+    // ───────────── v5.2.1 回归测试 ─────────────
+
+    private sealed class FakeWindowsAutostartState
+    {
+        public string? RunValue { get; set; }
+        public string? TaskXml { get; set; }
+        public HashSet<string> ExistingFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool AcceptUac { get; set; } = true;
+        public int UacPromptCount { get; set; }
+
+        public static string BuildTaskXml(string exe) =>
+            $"<Task><Actions><Exec><Command>{System.Security.SecurityElement.Escape(exe)}</Command><Arguments>--autostart</Arguments></Exec></Actions></Task>";
+    }
+
+    private sealed class FakeAutostartEnv(FakeWindowsAutostartState state, string exePath, string dataDir) : IAutostartEnv
+    {
+        public string ExePath => exePath;
+        public string UserName => @"TESTPC\User";
+        public string OffFlagPath => Path.Combine(dataDir, "autostart.off");
+        public string TaskXmlTempPath => Path.Combine(dataDir, "autostart-task.xml");
+        public bool FileExists(string path) => state.ExistingFiles.Contains(path);
+        public void WriteFile(string path, string content) => state.ExistingFiles.Add(path);
+        public void WriteUnicodeBomFile(string path, string content) => state.ExistingFiles.Add(path);
+        public void DeleteFile(string path) => state.ExistingFiles.Remove(path);
+        public string? ReadRunValue() => state.RunValue;
+        public void WriteRunValue(string value) => state.RunValue = value;
+        public void DeleteRunValue() => state.RunValue = null;
+        public (int ExitCode, string Output) QueryTaskXml(string taskName) =>
+            state.TaskXml != null ? (0, state.TaskXml) : (1, "");
+        public bool TaskExists(string taskName) => state.TaskXml != null;
+        public void RunElevatedSchtasks(string args)
+        {
+            state.UacPromptCount++;
+            if (!state.AcceptUac) return;
+            if (args.Contains("/create", StringComparison.OrdinalIgnoreCase))
+            {
+                state.TaskXml = FakeWindowsAutostartState.BuildTaskXml(exePath);
+            }
+            else if (args.Contains("/delete", StringComparison.OrdinalIgnoreCase))
+            {
+                state.TaskXml = null;
+            }
+        }
+        public void Log(string msg) { }
+    }
+
+    private static void VerifyAutostartTwoInstallIsolation()
+    {
+        const string exeA = @"C:\Test Apps\Qisland\Qisland.exe";
+        const string exeBSpace = @"C:\Test Apps\Qisland 2\Qisland.exe";
+        const string exeBSimilar = @"C:\Test Apps\Qisland\Sub\Qisland.exe";
+        var state = new FakeWindowsAutostartState();
+        state.ExistingFiles.Add(exeA);
+        state.ExistingFiles.Add(exeBSpace);
+        state.ExistingFiles.Add(exeBSimilar);
+
+        var a = new AutostartService(new FakeAutostartEnv(state, exeA, @"C:\Data\A"));
+        var bSpace = new AutostartService(new FakeAutostartEnv(state, exeBSpace, @"C:\Data\B1"));
+        var bSimilar = new AutostartService(new FakeAutostartEnv(state, exeBSimilar, @"C:\Data\B2"));
+
+        // 1. B1(带空格路径) 拥有 Run 项：A 普通启动、开关、取消 UAC 都绝不破坏 B1 的 Run
+        state.RunValue = $"\"{exeBSpace}\" --autostart";
+        a.EnsureDefault();
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled, "A 普通启动不接管有效安装 B1 的 Run");
+        a.Set(false);
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart", "A 关闭自启不删除 B1 的 Run");
+        state.AcceptUac = false;
+        a.Set(true);
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && state.TaskXml == null, "A 开启自启但取消 UAC 时保留 B1 的 Run");
+
+        // 2. B2(相似子目录路径) 拥有 Task：A 开关、取消 UAC、关闭升级均不破坏 B2 的 Task
+        state.RunValue = null;
+        state.TaskXml = FakeWindowsAutostartState.BuildTaskXml(exeBSimilar);
+        a.EnsureDefault();
+        Assert(state.TaskXml!.Contains(exeBSimilar, StringComparison.Ordinal) && !a.TaskOk() && bSimilar.TaskOk(), "TaskOk 严格按完整规范化路径区分 A 与相似路径 B2");
+        state.AcceptUac = false;
+        a.Set(true); // 取消 UAC，回退写入 A 的 Run，但 B2 的 Task 完好
+        Assert(state.TaskXml!.Contains(exeBSimilar, StringComparison.Ordinal) && bSimilar.TaskOk(), "A 取消 UAC 不动 B2 的 Task");
+        Assert(a.RunOk(), "B2 用 Task、Run 空闲时 A 兜底写自己的 Run");
+        a.Set(false); // 关闭 A：只删 A 的 Run，不删 B2 的 Task
+        Assert(!a.RunOk() && state.RunValue == null && bSimilar.TaskOk(), "A 关闭自启只删自己的 Run，B2 的 Task 仍可用");
+
+        // 3. A 自己从 Run 升级到 Task 后再关闭自启：彻底清理 A 的 Run 和 Task
+        state.TaskXml = null;
+        state.RunValue = $"\"{exeA}\" --autostart";
+        state.AcceptUac = true;
+        a.Set(true);
+        Assert(a.TaskOk() && state.RunValue == null, "A 从 Run 升级到 Task 后清掉自己重复的 Run");
+        a.Set(false);
+        Assert(!a.TaskOk() && !a.RunOk() && state.TaskXml == null && state.RunValue == null, "A 关闭自启后连同本安装的 Task 一并清理，无遗留");
+
+        // 4. 无法确认归属的 Run / 多动作 Task：一律保留现状
+        state.RunValue = "\"C:\\ThirdParty\\Launcher.exe\" \"C:\\Test Apps\\Qisland\\Qisland.exe\"";
+        state.TaskXml = "<Task><Actions><Exec><Command>C:\\Test Apps\\Qisland\\Qisland.exe</Command></Exec><Exec><Command>C:\\other.exe</Command></Exec></Actions></Task>";
+        a.EnsureDefault();
+        a.Set(false);
+        Assert(state.RunValue.Contains("Launcher.exe", StringComparison.Ordinal) && state.TaskXml.Contains("other.exe", StringComparison.Ordinal),
+            "无法确认归属的 Run 与多动作 Task 保留现状");
+    }
+
+    private static byte[] MakeValidAppZip(string version, bool selfContained, bool extraJunk = false, string? customEntryName = null, int zeroFileMb = 0)
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "qisland-mkzip-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var exePath = Path.Combine(tmp, "Qisland.exe");
+            // 用当前测试进程引用的 Qisland.dll 或最小 PE? UpdateScript.ValidateCandidate 检查 Qisland.exe FileVersionInfo.ProductVersion。
+            // 从仓库编译的测试产物或 App 复制一份带目标 ProductVersion？无法直接改 PE 资源，所以把真实编译产物放进 zip（版本用 Current），测试时 currentVersion 设成更小版本如 "5.0.0"！
+            var realExe = Path.Combine(AppContext.BaseDirectory, "Qisland.exe");
+            File.Copy(realExe, exePath);
+            File.WriteAllText(Path.Combine(tmp, "Qisland.Core.dll"), "core");
+            File.WriteAllText(Path.Combine(tmp, "Qisland.runtimeconfig.json"), "{}");
+            File.WriteAllText(Path.Combine(tmp, "Qisland.deps.json"), "{}");
+            if (selfContained) File.WriteAllText(Path.Combine(tmp, "hostfxr.dll"), "hostfxr");
+
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var f in Directory.GetFiles(tmp))
+                {
+                    var en = zip.CreateEntry(Path.GetFileName(f));
+                    using var w = en.Open();
+                    using var r = File.OpenRead(f);
+                    r.CopyTo(w);
+                }
+                if (extraJunk)
+                {
+                    for (var i = 0; i < 1025; i++)
+                    {
+                        using var w = zip.CreateEntry($"extra/f{i}.txt").Open();
+                        w.WriteByte((byte)'x');
+                    }
+                }
+                if (customEntryName != null)
+                {
+                    using var w = zip.CreateEntry(customEntryName).Open();
+                    w.WriteByte((byte)'x');
+                }
+                if (zeroFileMb > 0)
+                {
+                    using var w = zip.CreateEntry("bomb.bin", CompressionLevel.Fastest).Open();
+                    var zeros = new byte[1024 * 1024];
+                    for (var i = 0; i < zeroFileMb; i++) w.Write(zeros, 0, zeros.Length);
+                }
+            }
+            return ms.ToArray();
+        }
+        finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
+    private sealed class MockUpdateHandler : HttpMessageHandler
+    {
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Handler { get; set; } =
+            (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Handler(request, cancellationToken);
+    }
+
+    private static string ReleasesJson(string tag, string assetName, string zipUrl, long size, string? digest, string htmlUrl = "https://github.com/Qiuizi/Qisland/releases/tag/v9.9.0")
+    {
+        var asset = new Dictionary<string, object?>
+        {
+            ["name"] = assetName,
+            ["browser_download_url"] = zipUrl,
+            ["size"] = size,
+        };
+        if (digest != null) asset["digest"] = digest;
+        var rel = new Dictionary<string, object?>
+        {
+            ["tag_name"] = tag,
+            ["name"] = tag,
+            ["draft"] = false,
+            ["prerelease"] = false,
+            ["body"] = "修复若干问题",
+            ["html_url"] = htmlUrl,
+            ["assets"] = new[] { asset },
+        };
+        return JsonSerializer.Serialize(new[] { rel });
+    }
+
+    private static string Sha256Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    private static void VerifyUpdaterSecurityAndNotifications()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "qisland-upd-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var realVer = Updater.Current;
+            var tagVer = "v" + realVer;
+            var winZip = MakeValidAppZip(realVer, selfContained: false);
+            var winSha = Sha256Hex(winZip);
+            var fullZip = MakeValidAppZip(realVer, selfContained: true);
+            var fullSha = Sha256Hex(fullZip);
+
+            // 1. 缺失 / 非法 SHA-256：拒绝自动安装，改为打开官方发布页
+            {
+                var appDir = Path.Combine(tmp, "app1");
+                var dataDir = Path.Combine(tmp, "data1");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                foreach (var badDigest in new string?[] { null, "sha256:not-hex", "md5:" + winSha })
+                {
+                    var store = new ActivityStore();
+                    var dlCalled = false;
+                    var startCalled = false;
+                    var openedUrls = new List<string>();
+                    var apiHandler = new MockUpdateHandler
+                    {
+                        Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/win.zip", winZip.Length, badDigest, "https://github.com/Qiuizi/Qisland/releases/tag/" + tagVer))
+                        })
+                    };
+                    var dlHandler = new MockUpdateHandler
+                    {
+                        Handler = (_, _) => { dlCalled = true; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) }); }
+                    };
+                    var upd = new Updater(store, new HttpClient(apiHandler), () => { }, new HttpClient(dlHandler), appDir, dataDir,
+                        currentVersion: "1.0.0", selfContained: false, releasesApiUrl: "https://api.test/releases", mirrors: [],
+                        isAppDirWritable: _ => true, openUrl: u => openedUrls.Add(u),
+                        startUpdater: (_, _, _, _, _, _, _, _, _) => { startCalled = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                        dispatch: a => a());
+                    Assert(WaitWithPump(upd.Check(manual: false)), "检查缺失摘要版本成功");
+                    var act = store.Get("update")!;
+                    Assert(upd.Open(act), "点击更新被接管");
+                    if (upd.LastInstallTask != null) WaitWithPump(upd.LastInstallTask);
+                    Assert(!dlCalled && !startCalled && openedUrls.Count == 1 && openedUrls[0].Contains("github.com/Qiuizi/Qisland/releases"),
+                        $"摘要 ({badDigest ?? "null"}) 缺失/非法时不开下载直接打开官方发布页");
+                }
+            }
+
+            // 2. 错误 SHA-256、Content-Length 矛盾、无 Content-Length 流超限：不进入替换流程
+            {
+                var appDir = Path.Combine(tmp, "app2");
+                var dataDir = Path.Combine(tmp, "data2");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+
+                async Task RunInstallFailureCase(string caseName, string? digest, long declaredSize, Func<HttpRequestMessage, HttpResponseMessage> makeResp)
+                {
+                    var store = new ActivityStore();
+                    var startCalled = false;
+                    var apiHandler = new MockUpdateHandler
+                    {
+                        Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/pkg.zip", declaredSize, digest))
+                        })
+                    };
+                    var dlHandler = new MockUpdateHandler { Handler = (req, _) => Task.FromResult(makeResp(req)) };
+                    var upd = new Updater(store, new HttpClient(apiHandler), () => { }, new HttpClient(dlHandler), appDir, dataDir,
+                        currentVersion: "1.0.0", selfContained: false, releasesApiUrl: "https://api.test/releases", mirrors: [],
+                        isAppDirWritable: _ => true, openUrl: _ => { },
+                        startUpdater: (_, _, _, _, _, _, _, _, _) => { startCalled = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                        dispatch: a => a());
+                    await upd.Check(manual: false);
+                    upd.Open(store.Get("update")!);
+                    if (upd.LastInstallTask != null) await upd.LastInstallTask;
+                    Assert(!startCalled && store.Get("update")?.Kind == Qisland.Core.ActivityKind.Error, $"{caseName}: 失败时不进入替换流程并报错");
+                }
+
+                // 2a: 摘要错误
+                WaitWithPump(RunInstallFailureCase("错误 SHA-256", "sha256:" + new string('0', 64), winZip.Length, _ =>
+                {
+                    var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) };
+                    r.Content.Headers.ContentLength = winZip.Length;
+                    return r;
+                }));
+
+                // 2b: Content-Length 与资产声明矛盾
+                WaitWithPump(RunInstallFailureCase("Content-Length 与声明冲突", "sha256:" + winSha, winZip.Length, _ =>
+                {
+                    var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) };
+                    r.Content.Headers.ContentLength = winZip.Length + 123;
+                    return r;
+                }));
+
+                // 2c: 无 Content-Length 且流超出声明大小（防止无限写满磁盘）
+                WaitWithPump(RunInstallFailureCase("无 Content-Length 流超限", "sha256:" + winSha, winZip.Length, _ =>
+                {
+                    var oversized = winZip.Concat(new byte[4096]).ToArray();
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new MemoryStream(oversized)) };
+                }));
+            }
+
+            // 3. 解压上限（数量、单文件炸弹、越界路径）
+            {
+                var dest = Path.Combine(tmp, "ex-test");
+                var tooManyZip = Path.Combine(tmp, "many.zip");
+                File.WriteAllBytes(tooManyZip, MakeValidAppZip(realVer, false, extraJunk: true));
+                var threwMany = false;
+                try { Updater.ExtractZipSafely(tooManyZip, dest); } catch (InvalidDataException) { threwMany = true; }
+                Assert(threwMany && !Directory.Exists(dest), "超过最大条目数限制时拒绝并清理");
+
+                var slipZip = Path.Combine(tmp, "slip.zip");
+                File.WriteAllBytes(slipZip, MakeValidAppZip(realVer, false, customEntryName: "../outside.txt"));
+                var threwSlip = false;
+                try { Updater.ExtractZipSafely(slipZip, dest); } catch (InvalidDataException) { threwSlip = true; }
+                Assert(threwSlip && !File.Exists(Path.Combine(tmp, "outside.txt")), "压缩包越界路径被拒绝");
+
+                var bombZip = Path.Combine(tmp, "bomb.zip");
+                File.WriteAllBytes(bombZip, MakeValidAppZip(realVer, false, zeroFileMb: 130));
+                var threwBomb = false;
+                try { Updater.ExtractZipSafely(bombZip, dest); } catch (InvalidDataException) { threwBomb = true; }
+                Assert(threwBomb && !Directory.Exists(dest), "单文件解压超出上限时中止并清理");
+            }
+
+            // 4. 合法两种包：win-x64 与 full-x64（含镜像回退）均可通过校验并进入更新器
+            foreach (var isFull in new[] { false, true })
+            {
+                var bytes = isFull ? fullZip : winZip;
+                var sha = isFull ? fullSha : winSha;
+                var name = isFull ? $"Qisland-{realVer}-full-x64.zip" : $"Qisland-{realVer}-win-x64.zip";
+                var appDir = Path.Combine(tmp, isFull ? "app-ok-full" : "app-ok-win");
+                var dataDir = Path.Combine(tmp, isFull ? "data-ok-full" : "data-ok-win");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                var store = new ActivityStore();
+                var quitCalled = false;
+                var startArgs = "";
+                var apiHandler = new MockUpdateHandler
+                {
+                    Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(ReleasesJson(tagVer, name, "https://github.com/Qiuizi/Qisland/releases/download/" + tagVer + "/" + name, bytes.Length, "sha256:" + sha))
+                    })
+                };
+                var dlHandler = new MockUpdateHandler
+                {
+                    Handler = (req, _) =>
+                    {
+                        var u = req.RequestUri!.AbsoluteUri;
+                        if (isFull && !u.StartsWith("https://mirror.test/", StringComparison.Ordinal))
+                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+                        var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+                        resp.Content.Headers.ContentLength = bytes.Length;
+                        return Task.FromResult(resp);
+                    }
+                };
+                var upd = new Updater(store, new HttpClient(apiHandler), () => quitCalled = true, new HttpClient(dlHandler), appDir, dataDir,
+                    currentVersion: "1.0.0", selfContained: isFull, releasesApiUrl: "https://api.test/releases", mirrors: ["https://mirror.test/"],
+                    isAppDirWritable: _ => true, openUrl: _ => { },
+                    startUpdater: (_, from, target, _, _, ver, _, _, _) =>
+                    {
+                        startArgs = $"{ver}|{File.Exists(Path.Combine(from, "hostfxr.dll"))}|{target}";
+                        return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!;
+                    },
+                    dispatch: a => a());
+                Assert(WaitWithPump(upd.Check(manual: false)), $"合法 {(isFull ? "full" : "win")} 检查成功");
+                upd.Open(store.Get("update")!);
+                WaitWithPump(upd.LastInstallTask!);
+                Assert(quitCalled && startArgs.StartsWith($"{realVer}|{isFull}|", StringComparison.Ordinal),
+                    $"合法 {(isFull ? "full-x64" : "win-x64")} 通过 SHA-256 校验与镜像兼容后启动替换并请求退出: {startArgs}");
+            }
+
+            // 5. 待恢复状态下禁止覆盖工作区，保留有效回滚资料
+            {
+                var appDir = Path.Combine(tmp, "app-rec");
+                var dataDir = Path.Combine(tmp, "data-rec");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                var updTmp = Updater.UpdateTempFor(appDir);
+                Directory.CreateDirectory(Path.Combine(updTmp, "backup"));
+                File.WriteAllText(Path.Combine(updTmp, "backup", "old.txt"), "keep-me");
+                File.WriteAllText(Path.Combine(updTmp, "manifest.json"), "{}");
+                File.WriteAllText(Path.Combine(updTmp, "result.txt"), "rollback-failed abc123 0 lock");
+                var store = new ActivityStore();
+                var apiHandler = new MockUpdateHandler
+                {
+                    Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/win.zip", winZip.Length, "sha256:" + winSha))
+                    })
+                };
+                var upd = new Updater(store, new HttpClient(apiHandler), () => { }, new HttpClient(new MockUpdateHandler()), appDir, dataDir,
+                    currentVersion: "1.0.0", selfContained: false, releasesApiUrl: "https://api.test/releases", mirrors: [],
+                    isAppDirWritable: _ => true, openUrl: _ => { },
+                    startUpdater: (_, _, _, _, _, _, _, _, _) => throw new InvalidOperationException("should not start"),
+                    dispatch: a => a());
+                // 直接触发 Install（绕过 Check 对 rollback-failed 的拦截）验证 EnsureNoPendingRecovery 守卫
+                var threwRec = false;
+                try { Updater.EnsureNoPendingRecovery(Path.Combine(updTmp, "result.txt"), updTmp); }
+                catch (InvalidOperationException) { threwRec = true; }
+                Assert(threwRec && File.Exists(Path.Combine(updTmp, "backup", "old.txt")), "安装失败恢复：待恢复时保留有效回滚资料");
+            }
+
+            // 6. 旧通知生命周期：「发现 → 上游撤回 → 点击」与「发现 → 跳过 → 自动检查 → 手动重新检查」+ 乱序竞争
+            {
+                var appDir = Path.Combine(tmp, "app-notif");
+                var dataDir = Path.Combine(tmp, "data-notif");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                var jsonV9 = ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/win.zip", winZip.Length, "sha256:" + winSha);
+                var jsonEmpty = "[]";
+                var currentPayload = jsonV9;
+                var startCalled = false;
+                var store = new ActivityStore();
+                var apiHandler = new MockUpdateHandler
+                {
+                    Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentPayload) })
+                };
+                var upd = new Updater(store, new HttpClient(apiHandler), () => { }, new HttpClient(new MockUpdateHandler()), appDir, dataDir,
+                    currentVersion: "1.0.0", selfContained: false, releasesApiUrl: "https://api.test/releases", mirrors: [],
+                    isAppDirWritable: _ => true, openUrl: _ => { },
+                    startUpdater: (_, _, _, _, _, _, _, _, _) => { startCalled = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                    dispatch: a => a());
+
+                // 发现 → 上游撤回 → 点击
+                WaitWithPump(upd.Check(manual: false));
+                var oldCard = store.Get("update")!;
+                Assert(upd.FoundTag == tagVer && oldCard.Title.Contains(tagVer), "发现更新并生成卡片");
+                currentPayload = jsonEmpty;
+                WaitWithPump(upd.Check(manual: false));
+                Assert(upd.FoundTag == null && store.Get("update") == null, "上游撤回后自动检查清空 FoundTag 并移除旧通知");
+                upd.Open(oldCard);
+                Assert(!startCalled, "撤回后点旧卡片不再触发安装");
+
+                // 发现 → 手动查无更新 → 点击「已是最新版本」也不触发安装
+                currentPayload = jsonV9;
+                WaitWithPump(upd.Check(manual: false));
+                currentPayload = jsonEmpty;
+                WaitWithPump(upd.Check(manual: true));
+                Assert(upd.FoundTag == null && store.Get("update")?.Title == "已是最新版本", "手动查无更新同步清空 FoundTag");
+                upd.Open(store.Get("update")!);
+                Assert(!startCalled, "点「已是最新版本」不会触发安装");
+
+                // 发现 → 跳过 → 自动检查 → 手动重新检查
+                currentPayload = jsonV9;
+                WaitWithPump(upd.Check(manual: false));
+                Assert(upd.FoundTag == tagVer, "重新发现版本");
+                upd.Skip();
+                Assert(upd.FoundTag == null && store.Get("update") == null, "跳过后立即清空 FoundTag 并移除卡片");
+                WaitWithPump(upd.Check(manual: false));
+                Assert(upd.FoundTag == null && store.Get("update") == null, "跳过后自动检查保持静默且 FoundTag 为 null");
+                WaitWithPump(upd.Check(manual: true));
+                Assert(upd.FoundTag == tagVer && store.Get("update")?.Title.Contains(tagVer) == true, "手动重新检查可重新发现被跳过版本");
+
+                // 乱序竞争：慢自动检查 vs 快手动检查
+                var autoGate = new TaskCompletionSource();
+                var autoStarted = new TaskCompletionSource();
+                var slowAuto = true;
+                apiHandler.Handler = async (_, ct) =>
+                {
+                    if (slowAuto)
+                    {
+                        slowAuto = false;
+                        autoStarted.TrySetResult();
+                        try { await autoGate.Task.WaitAsync(ct); } catch { }
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(jsonV9) };
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(jsonEmpty) };
+                };
+                var tAuto = upd.Check(manual: false);
+                WaitWithPump(autoStarted.Task);
+                var tManual = upd.Check(manual: true);
+                WaitWithPump(tManual);
+                autoGate.TrySetResult();
+                WaitWithPump(tAuto);
+                Assert(upd.FoundTag == null && store.Get("update")?.Title == "已是最新版本",
+                    "慢自动检查晚返回时绝不覆盖较新手动检查结果");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    private static byte[] MakeL3PluginZip(string id, string version, string scriptText)
+    {
+        var manifest = $$"""
+        {
+          "id": "{{id}}",
+          "name": "测试插件 {{id}}",
+          "version": "{{version}}",
+          "author": "tester",
+          "description": "swap rollback test",
+          "icon": "◈",
+          "accent": "#0A84FF",
+          "tier": "process",
+          "entry": "run.ps1",
+          "interval_seconds": 60,
+          "permissions": { "domains": [] },
+          "card": [{ "type": "header", "title": "{{version}}", "subtitle": "ok", "status": "ok" }]
+        }
+        """;
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var w = new StreamWriter(zip.CreateEntry("plugin.json").Open(), new UTF8Encoding(false))) w.Write(manifest);
+            using (var w = new StreamWriter(zip.CreateEntry("run.ps1").Open(), new UTF8Encoding(false))) w.Write(scriptText);
+        }
+        return ms.ToArray();
+    }
+
+    private static void VerifyPluginSwapRollbackAndRecovery()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "qisland-plg-swap-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var ui = Dispatcher.CurrentDispatcher;
+            var host = new PluginHost(ui, tmp) { Confirm = (e, _) => e.Manifest.LocalSources.ToList() };
+            host.Reload();
+
+            const string id = "swap-test-l3";
+            var src = new MarketSource("官方测试", MarketSources.Official.Url, Official: true, Preview: false);
+            var zipV1 = MakeL3PluginZip(id, "1.0.0", "Write-Output '{\"card\":[{\"type\":\"header\",\"title\":\"v1\"}]}'");
+            var itemV1 = new MarketItem(id, "测试插件", "1.0.0", PluginTier.Process, "productivity", "tester", "swap rollback test", "◈",
+                "https://example.test/v1.zip", Convert.ToHexString(SHA256.HashData(zipV1)).ToLowerInvariant(),
+                new MarketPermissions([], [], true), "5.0.0", "https://example.test");
+            var r1 = host.InstallFromMarket(new MarketListing(itemV1, src, Verified: true, Builtin: false), zipV1);
+            Assert(r1.Ok, "安装 v1.0.0 市场插件成功: " + r1.Message);
+            var e1 = host.Find(id)!;
+            Assert(host.SetEnabled(e1, true), "启用 v1.0.0 成功");
+            if (e1.ActiveRun != null) WaitWithPump(e1.ActiveRun);
+            Assert(host.IsCommunityVerified(e1) && host.PendingConsent(e1).Count == 0, "v1.0.0 已审核且授权一致");
+            var v1Hash = e1.EntryHash;
+
+            // 1. 模拟第二次移动失败（staging -> target 抛出异常）
+            var zipV2 = MakeL3PluginZip(id, "2.0.0", "Write-Output '{\"card\":[{\"type\":\"header\",\"title\":\"v2\"}]}'");
+            var itemV2 = itemV1 with { Version = "2.0.0", Sha256 = Convert.ToHexString(SHA256.HashData(zipV2)).ToLowerInvariant() };
+            var moveCount = 0;
+            host.MoveDirectoryHook = (s, d) =>
+            {
+                moveCount++;
+                if (moveCount == 2) throw new IOException("simulated second move failure");
+                Directory.Move(s, d);
+            };
+            var rFail = host.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+            host.MoveDirectoryHook = null;
+            Assert(!rFail.Ok && rFail.Message.Contains("还原旧版本"), "第二次移动失败返回回滚提示: " + rFail.Message);
+            var afterFail = host.Find(id)!;
+            Assert(afterFail.Manifest.Version == "1.0.0" && afterFail.EntryHash == v1Hash, "回滚后原版本与入口文件完整恢复");
+            Assert(host.IsCommunityVerified(afterFail) && host.IsEnabled(afterFail) && host.PendingConsent(afterFail).Count == 0,
+                "回滚后市场回执、已审核记录与授权状态保持一致");
+
+            // 2. 模拟异常退出（仅留 .backup- 目录，原目录不在）→ 重启新 PluginHost 自动恢复
+            var targetDir = Path.Combine(tmp, "plugins", id);
+            var crashBackup = Path.Combine(tmp, "plugins", $".backup-{id}-20261208170000000-abcd1234");
+            Directory.Move(targetDir, crashBackup);
+            var hostRestart = new PluginHost(ui, tmp);
+            hostRestart.Reload();
+            var recovered = hostRestart.Find(id);
+            Assert(recovered != null && recovered.Manifest.Version == "1.0.0" && Directory.Exists(targetDir) && !Directory.Exists(crashBackup),
+                "重启后从 .backup- 自动恢复原位并清理备份");
+            Assert(hostRestart.IsCommunityVerified(recovered!) && hostRestart.PendingConsent(recovered!).Count == 0,
+                "崩溃恢复后回执与授权一致");
+
+            // 3. 清理备份失败时：更新成功、只显示一份插件；且遗留 .old- 目录不参与加载
+            hostRestart.DeleteDirectoryHook = _ => throw new IOException("locked backup");
+            var rLock = hostRestart.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+            hostRestart.DeleteDirectoryHook = null;
+            Assert(rLock.Ok, "清理备份失败时仍完成更新: " + rLock.Message);
+            var legacyOld = Path.Combine(tmp, "plugins", $"{id}.old-20261201120000");
+            Directory.CreateDirectory(legacyOld);
+            File.WriteAllText(Path.Combine(legacyOld, "plugin.json"), File.ReadAllText(Path.Combine(targetDir, "plugin.json")).Replace("2.0.0", "0.9.0"));
+            hostRestart.Reload();
+            var matches = hostRestart.All.Where(x => x.Id == id).ToList();
+            Assert(matches.Count == 1 && matches[0].Manifest.Version == "2.0.0" && hostRestart.IsCommunityVerified(matches[0]),
+                "清理备份失败与遗留 .old- 并存时只显示一份插件，且为新版 2.0.0");
+            Assert(!Directory.Exists(legacyOld), "下次 Reload 时自动清除了未锁定的遗留 .old- 备份");
+            // 新版入口文件变了，PendingConsent 应要求重新确认
+            Assert(hostRestart.IsEnabled(matches[0]) && hostRestart.PendingConsent(matches[0]).Count > 0 && !hostRestart.Runnable(matches[0]),
+                "L3 新版入口哈希变化后要求重新授权，授权状态与文件一致");
+
+            // 4. 秒级重复安装 + 本地未验签包覆盖时清掉已审核状态
+            var rSameSec1 = hostRestart.Import(WriteTempZip(tmp, MakeL3PluginZip(id, "2.0.1", "Write-Output '{}'")));
+            var rSameSec2 = hostRestart.Import(WriteTempZip(tmp, MakeL3PluginZip(id, "2.0.2", "Write-Output '{}'")));
+            Assert(rSameSec1.StartsWith("已") && rSameSec2.StartsWith("已"), "同秒内重复安装不撞备份名");
+            var finalEntry = hostRestart.Find(id)!;
+            Assert(finalEntry.Manifest.Version == "2.0.2" && !hostRestart.IsCommunityVerified(finalEntry),
+                "本地包覆盖后版本号正确且撤销已审核记录");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    private static string WriteTempZip(string dir, byte[] bytes)
+    {
+        var p = Path.Combine(dir, Guid.NewGuid().ToString("N")[..8] + ".zip");
+        File.WriteAllBytes(p, bytes);
+        return p;
+    }
+
+    private static void VerifyTrayControlsAndSettingsDpi()
+    {
+        var app = SharedApp();
+        foreach (var look in new[] { Theme.Look.Light, Theme.Look.Dark })
+        {
+            Theme.Apply(look);
+            var tc = new TrayControls(app);
+            tc.ShowInTaskbar = false;
+            try
+            {
+                Assert(tc.UseLayoutRounding && tc.SnapsToDevicePixels
+                    && TextOptions.GetTextFormattingMode(tc) == TextFormattingMode.Display
+                    && KeyboardNavigation.GetTabNavigation(tc) == KeyboardNavigationMode.Cycle,
+                    $"TrayControls ({look}) 保留像素对齐、Display 文字格式和循环键盘焦点");
+                var surface = ((SolidColorBrush)tc.Resources["Surface"]).Color;
+                var tile = ((SolidColorBrush)tc.Resources["Tile"]).Color;
+                var primary = ((SolidColorBrush)tc.Resources["Primary"]).Color;
+                var selected = ((SolidColorBrush)tc.Resources["Selected"]).Color;
+                var focusRing = ((SolidColorBrush)tc.Resources["FocusRing"]).Color;
+                if (look == Theme.Look.Light)
+                    Assert(surface.R > 0xD0 && tile.R > 0xD0 && primary.R > 0xD0 && selected.G > selected.R && focusRing.B > focusRing.R,
+                        "浅色主题下 TrayControls 使用轻量色块与高对比焦点框");
+                else
+                    Assert(surface.R < 0x30 && tile.R < 0x35 && primary.R < 0x35 && selected.G > selected.R && focusRing.B > focusRing.R,
+                        "深色主题下 TrayControls 使用深色轻量色块与亮焦点框");
+
+                tc.Measure(new Size(284, 242));
+                tc.Arrange(new Rect(0, 0, 284, 242));
+                tc.UpdateLayout();
+                var homeGrid = (Grid)tc.FindName("Home");
+                var morePage = (StackPanel)tc.FindName("MorePage");
+                var skipBtn = (System.Windows.Controls.Button)tc.FindName("Skip");
+                var verTb = (TextBlock)tc.FindName("Version");
+                Assert(homeGrid.Visibility == Visibility.Visible && morePage.Visibility == Visibility.Collapsed, "默认停在首页");
+
+                tc.ShowMore("v9.9.9");
+                Assert(homeGrid.Visibility == Visibility.Collapsed && morePage.Visibility == Visibility.Visible
+                    && skipBtn.Visibility == Visibility.Visible && verTb.Text == "新版 v9.9.9",
+                    "ShowMore(v9.9.9) 切换到更多页并显示跳过按钮");
+
+                tc.ShowMore(null);
+                Assert(skipBtn.Visibility == Visibility.Collapsed && verTb.Text == $"v{Updater.Current}",
+                    "ShowMore(null) 隐藏跳过按钮并显示当前版本");
+            }
+            finally
+            {
+                tc.Close();
+            }
+        }
+        Theme.Apply(Theme.Look.Dark);
     }
 }

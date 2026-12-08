@@ -35,10 +35,10 @@ public static class DialogKit
     private static Brush BA(byte a, byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
 
     /// <summary>把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。</summary>
-    public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false)
+    public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false, bool opaque = false)
     {
         w.Title = title;
-        w.WindowStyle = WindowStyle.None; w.AllowsTransparency = true; w.Background = Brushes.Transparent;
+        w.WindowStyle = WindowStyle.None; w.AllowsTransparency = !opaque; w.Background = opaque ? Surface : Brushes.Transparent;
         w.ResizeMode = ResizeMode.NoResize; w.SizeToContent = SizeToContent.WidthAndHeight;
         w.WindowStartupLocation = WindowStartupLocation.CenterScreen; w.Topmost = topmost; w.ShowInTaskbar = true;
         // 和岛体一样让布局与物理像素对齐：200% 下边框、1 px 分隔线、小字号不会停在半像素上发糊
@@ -62,11 +62,22 @@ public static class DialogKit
         // 阴影不用 DropShadowEffect：它会把整棵设置内容当成一张位图先模糊再合成，200% 下文字跟着糊。
         // 改为和岛体同思路的叠层圆角矩形，做成卡片后面的独立兄弟元素，不包住内容；
         // 卡片底色不透明，阴影只会从圆角边缘露出来，不会透进设置内容里。
-        var shadow = BuildShadow();
-        var stage = new Grid();
-        stage.Children.Add(shadow);
-        stage.Children.Add(card);
-        w.Content = stage;
+        Grid? shadow = null;
+        if (opaque)
+        {
+            card.Margin = new Thickness(0);
+            card.CornerRadius = new CornerRadius(0);
+            w.Content = card;
+            w.SourceInitialized += (_, _) => ApplyNativeCorners(w);
+        }
+        else
+        {
+            shadow = BuildShadow();
+            var stage = new Grid();
+            stage.Children.Add(shadow);
+            stage.Children.Add(card);
+            w.Content = stage;
+        }
 
         void ApplyChrome()
         {
@@ -75,6 +86,12 @@ public static class DialogKit
             titleText.Foreground = Fg;
             close.Foreground = Sub;
             ApplyWindowResources(w);
+            if (opaque)
+            {
+                w.Background = Surface;
+                TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
+                TextOptions.SetTextRenderingMode(w, TextRenderingMode.Auto);
+            }
         }
         ApplyChrome();
         Action onTheme = () => { try { w.Dispatcher.BeginInvoke(ApplyChrome); } catch { } };
@@ -86,7 +103,7 @@ public static class DialogKit
         head.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == close) return; try { w.DragMove(); } catch { } };
         w.KeyDown += (_, e) => { if (e.Key == Key.Escape) w.Close(); };
         // 打开时轻轻浮起（精简动效时直接出现）；卡片和阴影一起动
-        if (!IslandWindow.ReducedMotion)
+        if (shadow != null && !IslandWindow.ReducedMotion)
         {
             var tt = new TranslateTransform(0, 10);
             var stt = new TranslateTransform(0, 10);
@@ -115,6 +132,13 @@ public static class DialogKit
                 stt.BeginAnimation(TranslateTransform.YProperty, shadowRise);
             };
         }
+    }
+
+    internal static void ApplyNativeCorners(Window window)
+    {
+        int rounded = 2; // DWMWCP_ROUND，旧系统保留矩形窗口。
+        Native.DwmSetWindowAttribute(new System.Windows.Interop.WindowInteropHelper(window).Handle,
+            Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref rounded, sizeof(int));
     }
 
     /// <summary>
@@ -365,12 +389,18 @@ public static class DialogKit
         {
             e.Handled = true;
             var v = !(bool)track.Tag;
-            track.Tag = v;
-            track.Background = v ? Accent : Line;
-            Slide(tt, v ? 16 : 0);
+            SyncSwitch(track, v);
             changed(v);
         };
         return track;
+    }
+
+    internal static void SyncSwitch(Border track, bool value)
+    {
+        if (Equals(track.Tag, value)) return;
+        track.Tag = value;
+        track.Background = value ? Accent : Line;
+        Slide((TranslateTransform)track.Child.RenderTransform, value ? 16 : 0);
     }
 
     private static void Slide(TranslateTransform tt, double to)

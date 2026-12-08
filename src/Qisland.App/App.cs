@@ -19,6 +19,7 @@ public sealed partial class App : Application
     private ApiServer? _api;
     private bool _apiReady; // 只有 Start() 成功后才为 true：监听失败时绝不让宿主把 Token 发给占端口的陌生进程
     private System.Windows.Forms.NotifyIcon? _tray;
+    private TrayControls? _trayControls;
     private FileSystemWatcher? _inboxWatcher;
     private readonly DispatcherTimer _trim = new() { Interval = TimeSpan.FromMinutes(3) }; // 收起后闲 3 分钟才压工作集，免得刚收起又展开时把页面一页页换回来（展开卡顿）
     private ToastMirror? _toasts;
@@ -144,7 +145,7 @@ public sealed partial class App : Application
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnProcessExit();
         Autostart.InstallCrashRestart();
 #if !QISLAND_CRASHTEST
-        Autostart.EnsureDefault();
+        if (!args.Contains("--demo")) Autostart.EnsureDefault();
 #endif
         SyncSetupVersion();
         if (args.Contains("--restarted")) Log("已自动重启");
@@ -364,6 +365,7 @@ public sealed partial class App : Application
     {
         _sys = new SystemWatch(_store);
         _upd = new Updater(_store, Http, () => Quit("更新器：覆盖前退出"));
+        _upd.StateChanged += () => Dispatcher.BeginInvoke(() => _refreshTray?.Invoke());
         if (_args.Contains("--update-failed")) _upd.ReportFailedUpdate();
         _ = _upd.Loop();
         StartHealth();
@@ -1034,12 +1036,12 @@ public sealed partial class App : Application
         clear.Click += (_, _) => Dispatcher.BeginInvoke(() => { foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id); });
         menu.Items.Add(clear);
         var check = new System.Windows.Forms.ToolStripMenuItem($"检查更新（当前 v{Updater.Current}）") { ToolTipText = "马上去 GitHub 看有没有新版本；有的话岛上会出现一条，点一下下载并重启" };
-        check.Click += (_, _) => Dispatcher.BeginInvoke(() => _ = _upd.Check(manual: true));
+        check.Click += (_, _) => Dispatcher.BeginInvoke(CheckForUpdate);
         menu.Items.Add(check);
         var skip = new System.Windows.Forms.ToolStripMenuItem("跳过这个新版本") { Enabled = false, ToolTipText = "岛上提示了新版本、这一版暂时不想更新时点这里：这个版本不再自动提醒，更新的版本出来后照常提醒。有新版本时才能点" };
-        skip.Click += (_, _) => Dispatcher.BeginInvoke(() => _upd.Skip());
+        skip.Click += (_, _) => Dispatcher.BeginInvoke(SkipUpdate);
         menu.Items.Add(skip);
-        menu.Items.Add("打开数据目录", null, (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", DataDir) { UseShellExecute = true }));
+        menu.Items.Add("打开数据目录", null, (_, _) => OpenDataDirectory());
 
         // 状态刷新：开机自启 / 检查更新 / 跳过这个新版本的文字随当前状态变；托盘每次弹出、设置页每次重画时调用
         void Refresh()
@@ -1054,51 +1056,39 @@ public sealed partial class App : Application
         }
         _refreshTray = Refresh;
 
-        var tray = BuildSlimTray(auto, check, skip);
         _tray = new System.Windows.Forms.NotifyIcon
         {
             Text = $"Qisland v{Updater.Current}",
             Icon = TrayIcon(),
-            ContextMenuStrip = tray,
             Visible = true,
         };
-        _tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() => OpenSettings());    }
-
-    /// <summary>托盘右键菜单（精简版）：只留天天会点的几项。完整的功能菜单（SetupTray 里的 menu）不显示，设置窗里每一项都有对应入口；「跳过这个新版本」只在发现了新版本时才出现。</summary>
-    private System.Windows.Forms.ContextMenuStrip BuildSlimTray(System.Windows.Forms.ToolStripMenuItem auto, System.Windows.Forms.ToolStripMenuItem check, System.Windows.Forms.ToolStripMenuItem skip)
-    {
-        var refresh = _refreshTray ?? (() => { });
-        // 只留天天会点的几项；上面那份完整的功能菜单不显示，设置窗里每一项都有对应入口。
-        // 「跳过这个新版本」只在发现了新版本时才出现。
-        var tray = new System.Windows.Forms.ContextMenuStrip();
-        var openSettings = new System.Windows.Forms.ToolStripMenuItem("设置…") { Font = new System.Drawing.Font(tray.Font, System.Drawing.FontStyle.Bold) };
-        openSettings.Click += (_, _) => Dispatcher.BeginInvoke(() => OpenSettings());
-        tray.Items.Add(openSettings);
-        tray.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        tray.Items.Add(ClickLockMenu(tray));
-        var autoTray = new System.Windows.Forms.ToolStripMenuItem("开机自启");
-        autoTray.Click += (_, _) => auto.PerformClick();
-        tray.Items.Add(autoTray);
-        tray.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        var checkTray = new System.Windows.Forms.ToolStripMenuItem(check.Text) { ToolTipText = check.ToolTipText };
-        checkTray.Click += (_, _) => check.PerformClick();
-        tray.Items.Add(checkTray);
-        var skipTray = new System.Windows.Forms.ToolStripMenuItem(skip.Text) { Available = false, ToolTipText = skip.ToolTipText };
-        skipTray.Click += (_, _) => skip.PerformClick();
-        tray.Items.Add(skipTray);
-        tray.Items.Add("打开数据目录", null, (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", DataDir) { UseShellExecute = true }));
-        tray.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        tray.Items.Add("退出 Qisland", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => Quit("托盘菜单"))));
-        Action sync = () =>
+        _tray.MouseUp += (_, e) =>
         {
-            autoTray.Checked = auto.Checked; autoTray.Text = auto.Text;
-            checkTray.Text = check.Text;
-            skipTray.Text = skip.Text; skipTray.Available = skip.Enabled;
+            if (e.Button != System.Windows.Forms.MouseButtons.Right) return;
+            var anchor = System.Windows.Forms.Cursor.Position;
+            Dispatcher.BeginInvoke(() => ShowTrayControls(anchor));
         };
-        tray.Tag = sync;   // 快照渲染时不弹菜单，直接调这个把文字对齐
-        tray.Opening += (_, _) => { refresh(); sync(); };
-        return tray;
+        _tray.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.BeginInvoke(() => OpenSettings());
+        };
     }
+
+    private void ShowTrayControls(System.Drawing.Point anchor)
+    {
+        if (_quitting != 0) return;
+        _trayControls?.Close();
+        var panel = new TrayControls(this);
+        _trayControls = panel;
+        panel.Closed += (_, _) => _trayControls = null;
+        panel.ShowAt(anchor);
+    }
+
+    internal string? FoundUpdateTag => _upd?.FoundTag;
+    internal void CheckForUpdate() => _ = _upd.Check(manual: true);
+    internal void SkipUpdate() => _upd.Skip();
+    internal static void OpenDataDirectory() => Process.Start(new ProcessStartInfo("explorer.exe", DataDir) { UseShellExecute = true });
+    internal void QuitFromTray() => Quit("托盘菜单");
 
     /// <summary>托盘图标：从内嵌的 qisland.ico 里按系统小图标尺寸（16 / 20 / 24…）取最合适的一帧，比从 exe 取 32 px 再缩清楚。</summary>
     private static System.Drawing.Icon TrayIcon()
@@ -1132,6 +1122,7 @@ public sealed partial class App : Application
                 }
                 catch (Exception ex) { Log("API 停机出错: " + ex.GetType().Name + ": " + ex.Message); }
             }
+            Safe("随手控制", () => _trayControls?.Close());
             Safe("托盘", () => { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } });
             Safe("音量", () => _volume?.Dispose());
             Safe("隐私指示", () => _privacy?.Dispose());

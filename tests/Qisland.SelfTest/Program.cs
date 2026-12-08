@@ -1031,7 +1031,7 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("PrivilegesRequired=lowest\n"), "免管理员权限");
         Check(Has("UsePreviousAppDir=yes") && Has("UsePreviousTasks=yes") && Has("DisableDirPage=auto"), "覆盖更新沿用上次的目录和选项");
         Check(Has("CloseApplications=yes") && Has("CloseApplicationsFilter={#AppExe}") && Has("RestartApplications=no"), "安装前关闭正在运行的 Qisland");
-        Check(Has("function PrepareToInstall(") && Has("taskkill.exe'), '/IM {#AppExe}'"), "先温和请它退出，再强制结束");
+        Check(Has("function PrepareToInstall(") && Has("FindOurRunningPids(") && Has("QueryFullProcessImageNameW") && Has("taskkill.exe'), '/PID '") && !Has("/IM {#AppExe}"), "按规范化完整映像路径匹配 PID，先温和请它退出，再强制结束");
         Check(Has("SetupIconFile=..\\src\\Qisland.App\\Assets\\qisland.ico") && File.Exists(Path.Combine(root, "src", "Qisland.App", "Assets", "qisland.ico")), "安装程序图标用 qisland.ico");
         Check(Has("UninstallDisplayIcon={app}\\{#AppExe}"), "卸载图标用程序图标");
         Check(Has("LicenseFile=..\\LICENSE") && File.Exists(Path.Combine(root, "LICENSE")) && File.ReadAllText(Path.Combine(root, "LICENSE")).Contains("MIT License"), "MIT 许可协议页");
@@ -1041,22 +1041,23 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("#elif FileExists(AddBackslash(SourcePath) + \"Languages\\ChineseSimplified.isl\")") && File.Exists(zhIsl) && File.ReadAllText(zhIsl).Contains("LanguageID=$0804"), "仓库附带简体中文 .isl（官方 Inno Setup 安装包不带），编译器没有时自动改用它");
         Check(Has("chinesesimplified.TaskAutostart=") && Has("english.TaskAutostart=") && Has("chinesesimplified.AskDeleteData=") && Has("english.AskDeleteData="), "自定义文案中英文都有");
         Check(Has("Name: \"desktopicon\";") && Has("Flags: unchecked") && Has("Name: \"autostart\";"), "勾选：桌面快捷方式（默认不勾）、开机自启");
-        Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Flags: uninsdeletevalue"), "开机自启走程序自己的 Run 键约定（--autostart），卸载时删掉");
+        Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Check: CanClaimRunAutostart") && !Has("Flags: uninsdeletevalue") && Has("RemoveRunValueIfOurs") && Has("RemoveLogonTaskIfOurs"), "开机自启按可执行文件归属写入并清理 Run 与计划任务，绝不无条件删除");
         Check(Has("autostart.off"), "不勾自启时写程序认的关闭标记，第一次启动不会把自己加回去");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent"), "装完可勾选「立即启动」");
         Check(Has("{userappdata}\\Qisland") && Has("MB_YESNO or MB_DEFBUTTON2") && Has("not UninstallSilent()"), "卸载时询问是否删数据，默认「否」，静默卸载从不删");
         Check(!Has("{localappdata}\\Qisland'") && !Has("DelTree(ExpandConstant('{localappdata}"), "不会去删 %LOCALAPPDATA% 下的其他东西");
-        Check(Has("CompareText(ExtractFileName(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))), 'Qisland') = 0"), "清理程序目录前确认目录名是 Qisland");
+        Check(!Has("DelTree(ExpandConstant('{app}')") && Has("LoadUninstallManifest") && Has("CleanManifestedUpdateFiles") && Has("qisland-files/1") && Has("GetSHA256OfFile"), "卸载仅移除安装器登记文件与按 SHA-256 证实归属的更新文件，不递归删安装目录");
         Check(Has("Source: \"{#SourceDir}\\*\"") && Has("#define SourceDir \"..\\publish\\Qisland-full\""), "安装包基于自带运行时的发布目录");
         Check(Has("ArchitecturesInstallIn64BitMode=x64compatible") && Has("MinVersion=10.0.17763"), "只装 x64 的 Windows 10 1809+");
         var code = iss[(iss.IndexOf("[Code]", StringComparison.Ordinal) + 6)..];
-        code = System.Text.RegularExpressions.Regex.Replace(code, @"\{[^}]*\}|'[^']*'|//[^\n]*", " ");
-        Eq(System.Text.RegularExpressions.Regex.Matches(code, @"\bbegin\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count,
-           System.Text.RegularExpressions.Regex.Matches(code, @"\bend\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count, "[Code] 的 begin / end 配得上");
+        code = System.Text.RegularExpressions.Regex.Replace(code, @"'[^']*'|//[^\n]*|\{[^}]*\}", " ");
+        Eq(System.Text.RegularExpressions.Regex.Matches(code, @"\b(begin|record|case|try)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count,
+           System.Text.RegularExpressions.Regex.Matches(code, @"\bend\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count, "[Code] 的块起始 / end 配得上");
 
         var rel = File.ReadAllText(Path.Combine(root, "scripts", "release.ps1"));
         var lib = File.ReadAllText(Path.Combine(root, "scripts", "release-lib.ps1"));
         Check(rel.Contains("[switch]$SkipInstaller") && rel.Contains("Find-Iscc $Iscc") && rel.Contains("installer\\Qisland.iss"), "release.ps1：检测 ISCC、支持 -SkipInstaller");
+        Check(rel.Contains("Qisland.SelfTest.exe") && rel.Contains("Qisland.App.Tests.csproj") && rel.Contains("Qisland.App.Tests.exe") && rel.Contains("throw \"缺少 Inno Setup 6（ISCC.exe）"), "release.ps1：显式重建并运行 SelfTest 与 App.Tests，缺 ISCC 默认报错停止");
         Check(rel.Contains("$outFull") && rel.Contains("/DSourceDir=") && rel.Contains("Get-SetupFileName $Version"), "release.ps1：基于全量发布目录打 Setup.exe");
         Check(rel.Contains("Qisland-$Version-win-x64.zip") && rel.Contains("Qisland-$Version-full-x64.zip"), "release.ps1：两个 zip 照旧");
         Check(rel.Contains("SHA256SUMS-$Version.txt") && rel.Contains("Get-FileHash -Algorithm SHA256"), "release.ps1：输出并保存 SHA-256");
@@ -2092,38 +2093,50 @@ void Eq<T>(T actual, T expected, string name)
     // Run 项 / 计划任务命令解析
     Eq(AutostartPolicy.ExePathOf("\"D:\\a b\\Qisland.exe\" --autostart"), "D:\\a b\\Qisland.exe", "Run 值：带引号的路径（含空格）");
     Eq(AutostartPolicy.ExePathOf("C:\\x\\Qisland.exe --autostart"), "C:\\x\\Qisland.exe", "Run 值：不带引号");
+    Eq(AutostartPolicy.ExePathOf("C:\\my.exe.dir\\Qisland.exe --autostart"), "C:\\my.exe.dir\\Qisland.exe", "Run 值：上层目录名带 .exe 仍能取到真实 exe");
+    Check(AutostartPolicy.ExePathOf("C:\\x\\Qisland.exe2 --autostart") is null, "Run 值：.exe 后紧跟非空白字符不误认");
     Check(AutostartPolicy.ExePathOf("") is null && AutostartPolicy.ExePathOf(null) is null && AutostartPolicy.ExePathOf("\"unterminated") is null && AutostartPolicy.ExePathOf("notanexe") is null, "Run 值：空 / 残缺返回 null");
     var xml = "<Task><Actions><Exec><Command>D:\\p &amp; q\\Qisland.exe</Command><Arguments>--autostart</Arguments></Exec></Actions></Task>";
     Eq(AutostartPolicy.TaskCommand(xml), "D:\\p & q\\Qisland.exe", "任务 XML：Command 解 XML 转义");
     Check(AutostartPolicy.TaskCommand("<Task/>") is null && AutostartPolicy.TaskCommand(null) is null, "任务 XML：没有 Command 返回 null");
+    Check(AutostartPolicy.TaskCommand("<Task><Actions><Exec><Command>C:\\a\\Qisland.exe</Command></Exec><Exec><Command>C:\\b\\evil.exe</Command></Exec></Actions></Task>") is null, "任务 XML：多动作拒绝归属");
+    Check(AutostartPolicy.TaskCommand("<Task><Actions><ComHandler><ClassId>{00000000-0000-0000-0000-000000000000}</ClassId></ComHandler></Actions></Task>") is null, "任务 XML：非 Exec 动作拒绝归属");
     Check(AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.EndsWith("\\x.exe") && !AutostartPolicy.TaskCommand("<Command>%SystemRoot%\\x.exe</Command>")!.Contains('%'), "任务 XML：展开环境变量");
     Check(AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "d:\\a\\qisland.EXE") && !AutostartPolicy.SamePath("D:\\A\\Qisland.exe", "D:\\B\\Qisland.exe") && !AutostartPolicy.SamePath(null, "x"), "路径比较：忽略大小写、不同目录不等");
 
     const string cur = @"C:\Apps\Qisland\app\Qisland.exe";
     const string stale = @"C:\Dev\Qisland\bin\Verify\Qisland.exe";
+    const string otherLive = @"C:\Apps\Qisland 2\Qisland.exe";
     string TaskXml(string exe) => $"<Task><Actions><Exec><Command>{exe}</Command></Exec></Actions></Task>";
     Eq(AutostartPolicy.ClassifyTask(TaskXml(cur), cur, _ => true), TaskTarget.Current, "任务：指向当前 exe");
     Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, p => p == stale), TaskTarget.OtherExisting, "任务：指向另一个还在的安装");
     Eq(AutostartPolicy.ClassifyTask(TaskXml(stale), cur, _ => false), TaskTarget.OtherMissing, "任务：指向已不存在的路径");
+    Eq(AutostartPolicy.ClassifyTask("<Task/>", cur, _ => true), TaskTarget.Unknown, "任务：无法确认归属返回 Unknown");
     Eq(AutostartPolicy.ClassifyTask(null, cur, _ => true), TaskTarget.None, "任务：不存在");
 
-    // Run 项决策矩阵（本次真实现场：任务指向 app\，Run 指向另一处的旧验证构建）
-    var staleRun = $"\"{stale}\" --autostart"; var curRun = $"\"{cur}\" --autostart";
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, staleRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向旧构建 → 清掉");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, curRun, cur), RunAction.Delete, "决策：任务正常 + Run 指向当前（重复）→ 清掉");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, null, cur), RunAction.Leave, "决策：任务正常 + 没有 Run → 不动");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur), RunAction.Delete, "决策：任务属于另一个安装 + 本程序的 Run 重复 → 清掉");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur), RunAction.SetCurrent, "决策：没有任务 + Run 指向旧构建 → 改成当前");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, staleRun, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 + Run 过期 → 改成当前");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, null, cur), RunAction.SetCurrent, "决策：任务指向的路径没了 → 补 Run");
-    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, staleRun, cur), RunAction.Delete, "决策：自启关着 + Run 残留 → 清掉");
-    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, null, cur), RunAction.Leave, "决策：自启关着 + 没有 Run → 不补");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"C:\\Other\\NotMine.exe\" --x", cur), RunAction.Leave, "决策：名字叫 Qisland 但程序不是 Qisland.exe → 不碰");
-    Eq(AutostartPolicy.DecideRun(true, TaskTarget.Current, "garbage", cur), RunAction.Leave, "决策：值解析不出程序 → 不碰");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"c:\\APPS\\QISLAND\\APP\\QISLAND.EXE\"", cur), RunAction.Leave, "决策：大小写不同的同一路径视为当前");
+    // Run 项决策矩阵（区分「旧构建已不存在」与「另一份仍在磁盘上的安装 B」）
+    var staleRun = $"\"{stale}\" --autostart"; var curRun = $"\"{cur}\" --autostart"; var otherLiveRun = $"\"{otherLive}\" --autostart";
+    Func<string, bool> onlyLive = p => AutostartPolicy.SamePath(p, cur) || AutostartPolicy.SamePath(p, otherLive);
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, staleRun, cur, onlyLive), RunAction.Delete, "决策：任务正常 + Run 指向旧构建 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, curRun, cur, onlyLive), RunAction.Delete, "决策：任务正常 + Run 指向当前（重复）→ 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, null, cur, onlyLive), RunAction.Leave, "决策：任务正常 + 没有 Run → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur, onlyLive), RunAction.Delete, "决策：任务属于另一个安装 + 本程序的 Run 重复 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务 + Run 指向已不存在的旧构建 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur, onlyLive), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, staleRun, cur, onlyLive), RunAction.SetCurrent, "决策：任务指向的路径没了 + Run 过期 → 改成当前");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherMissing, null, cur, onlyLive), RunAction.SetCurrent, "决策：任务指向的路径没了 → 补 Run");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, staleRun, cur, onlyLive), RunAction.Delete, "决策：自启关着 + 已失效 Run 残留 → 清掉");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, curRun, cur, onlyLive), RunAction.Delete, "决策：自启关着 + 本安装 Run 残留 → 清掉");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, null, cur, onlyLive), RunAction.Leave, "决策：自启关着 + 没有 Run → 不补");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, otherLiveRun, cur, onlyLive), RunAction.Leave, "决策：Run 指向另一份仍在磁盘上的安装 B → 绝不接管");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.None, otherLiveRun, cur, onlyLive), RunAction.Leave, "决策：自启关着但 Run 属于另一份有效安装 B → 绝不删除");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, otherLiveRun, cur, onlyLive), RunAction.Leave, "决策：即使本安装有任务，Run 属于另一份有效安装 B → 绝不删除");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.Unknown, null, cur, onlyLive), RunAction.Leave, "决策：任务归属未知 → 保留现状");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"C:\\Other\\NotMine.exe\" --x", cur, onlyLive), RunAction.Leave, "决策：名字叫 Qisland 但程序不是 Qisland.exe → 不碰");
+    Eq(AutostartPolicy.DecideRun(true, TaskTarget.Current, "garbage", cur, onlyLive), RunAction.Leave, "决策：值解析不出程序 → 不碰");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, "\"c:\\APPS\\QISLAND\\APP\\QISLAND.EXE\"", cur, onlyLive), RunAction.Leave, "决策：大小写不同的同一路径视为当前");
 }
 // ───────────── 设置窗 200% DPI：布局取整 + 卡片阴影不再包住内容 ─────────────
 {
@@ -2155,7 +2168,7 @@ void Eq<T>(T actual, T expected, string name)
             "DialogKit 的代码里不再挂 DropShadowEffect / BlurEffect / 其他 Effect");
         var shadowAt = dialogKit.IndexOf("stage.Children.Add(shadow);", StringComparison.Ordinal);
         var cardAt = dialogKit.IndexOf("stage.Children.Add(card);", StringComparison.Ordinal);
-        Check(dialogKit.Contains("var shadow = BuildShadow();", StringComparison.Ordinal) && shadowAt >= 0 && cardAt > shadowAt,
+        Check(dialogKit.Contains("shadow = BuildShadow();", StringComparison.Ordinal) && shadowAt >= 0 && cardAt > shadowAt,
             "卡片阴影是独立兄弟层，不包住设置内容");
         Check(dialogKit.Contains("card.RenderTransform = null;", StringComparison.Ordinal) &&
               dialogKit.Contains("card.Opacity = 1;", StringComparison.Ordinal), "开场动画结束后清掉临时变换并固定不透明");

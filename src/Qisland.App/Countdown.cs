@@ -77,93 +77,40 @@ public sealed class Countdowns : IDisposable
     public void Dispose() => _watcher.Dispose();
 }
 
-/// <summary>开机自启（HKCU\...\Run）+ 崩溃后自动拉起。</summary>
-public static class Autostart
+internal interface IAutostartEnv
+{
+    string ExePath { get; }
+    string UserName { get; }
+    string OffFlagPath { get; }
+    string TaskXmlTempPath { get; }
+    bool FileExists(string path);
+    void WriteFile(string path, string content);
+    void WriteUnicodeBomFile(string path, string content);
+    void DeleteFile(string path);
+    string? ReadRunValue();
+    void WriteRunValue(string value);
+    void DeleteRunValue();
+    (int ExitCode, string Output) QueryTaskXml(string taskName);
+    bool TaskExists(string taskName);
+    void RunElevatedSchtasks(string args);
+    void Log(string msg);
+}
+
+internal sealed class WindowsAutostartEnv : IAutostartEnv
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string Name = "Qisland";
-    private const string TaskName = "Qisland";
-    private static string OffFlag => Path.Combine(App.DataDir, "autostart.off");
-    private static string Exe => Environment.ProcessPath!;
 
-    /// <summary>
-    /// 两种方式：
-    /// 1. 计划任务（登录触发，不排队）——Run 键里的程序是串行启动的，每个最多等 30 秒，
-    ///    排在后面会晚好几分钟才出来；计划任务登录即并行启动。创建它要一次 UAC。
-    /// 2. Run 键——不需要管理员，作为兜底（用户拒绝 UAC 时）。
-    /// 两个都在也没关系，单实例互斥锁会让第二个直接退出。
-    /// </summary>
-    public static bool Enabled => TaskOk() || RunOk();
+    public string ExePath => Environment.ProcessPath!;
+    public string UserName => System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+    public string OffFlagPath => Path.Combine(App.DataDir, "autostart.off");
+    public string TaskXmlTempPath => Path.Combine(App.DataDir, "autostart-task.xml");
+    public bool FileExists(string path) => File.Exists(path);
+    public void WriteFile(string path, string content) => File.WriteAllText(path, content);
+    public void WriteUnicodeBomFile(string path, string content) => File.WriteAllText(path, content, new System.Text.UnicodeEncoding(false, true));
+    public void DeleteFile(string path) => File.Delete(path);
 
-    public static bool TaskOk()
-    {
-        var xml = Schtasks($"/query /tn {TaskName} /xml", out var code);
-        return code == 0 && xml.Contains(Exe, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool RunOk()
-    {
-        using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey);
-        return k?.GetValue(Name) is string s && s.Contains(Exe, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static void SetRun(bool on)
-    {
-        try
-        {
-            using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
-            if (on) k.SetValue(Name, $"\"{Exe}\" --autostart"); else k.DeleteValue(Name, false);
-        }
-        catch (Exception ex) { App.Log("自启 Run 键: " + ex.Message); }
-    }
-
-    public static void Set(bool on)
-    {
-        if (on)
-        {
-            File.Delete(OffFlag);
-            if (CreateTask()) { SetRun(false); App.Log("自启：已改为登录计划任务"); }
-            else SetRun(true);
-        }
-        else
-        {
-            File.WriteAllText(OffFlag, "");
-            SetRun(false);
-            if (TaskExists()) Elevated($"/delete /tn {TaskName} /f");
-        }
-    }
-
-    private static bool TaskExists() { Schtasks($"/query /tn {TaskName}", out var c); return c == 0; }
-
-    /// <summary>
-    /// 默认打开；用户在托盘里关掉过就尊重他的选择。启动时从不弹 UAC，只在托盘里切换时弹。
-    /// 计划任务 \Qisland 和 Run 键里的 Qisland 项只留一个：任务指向当前 exe 或另一个还在的安装，Run 项就是重复的，清掉；
-    /// 没有可用的任务时，Run 项缺失或指向别的路径（比如跑过的测试构建、挪走的旧目录）就改成当前 exe。只动名字叫 Qisland、程序名是 Qisland.exe 的那一项。
-    /// </summary>
-    public static void EnsureDefault()
-    {
-        try
-        {
-            var xml = Schtasks($"/query /tn {TaskName} /xml", out var code);
-            var task = code == 0 ? AutostartPolicy.ClassifyTask(xml, Exe, File.Exists) : TaskTarget.None;
-            var run = ReadRun();
-            switch (AutostartPolicy.DecideRun(File.Exists(OffFlag), task, run, Exe))
-            {
-                case RunAction.Delete:
-                    SetRun(false);
-                    App.Log($"自启：清掉了重复 / 过期的 Run 项（原来指向 {AutostartPolicy.ExePathOf(run)}；计划任务：{task}，自启{(File.Exists(OffFlag) ? "已关" : "开着")}）");
-                    break;
-                case RunAction.SetCurrent:
-                    SetRun(true);
-                    App.Log($"自启：Run 项改为当前程序（原来：{(run is null ? "没有" : AutostartPolicy.ExePathOf(run))}；计划任务：{task}）");
-                    break;
-            }
-            if (task == TaskTarget.OtherMissing) App.Log("自启：计划任务指向的程序已经不存在，登录时拉不起来；在托盘里重新打开一次「开机自启」可以改成当前位置");
-        }
-        catch (Exception ex) { App.Log("自启检查: " + ex.Message); }
-    }
-
-    private static string? ReadRun()
+    public string? ReadRunValue()
     {
         try
         {
@@ -172,9 +119,164 @@ public static class Autostart
         }
         catch { return null; }
     }
-    private static bool CreateTask()
+
+    public void WriteRunValue(string value)
     {
-        var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+        using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
+        k.SetValue(Name, value);
+    }
+
+    public void DeleteRunValue()
+    {
+        using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
+        k.DeleteValue(Name, false);
+    }
+
+    public (int ExitCode, string Output) QueryTaskXml(string taskName)
+    {
+        var o = Schtasks($"/query /tn \\{taskName} /xml", out var code);
+        return (code, o);
+    }
+
+    public bool TaskExists(string taskName)
+    {
+        Schtasks($"/query /tn \\{taskName}", out var c);
+        return c == 0;
+    }
+
+    public void RunElevatedSchtasks(string args)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", args)
+            { UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden });
+            p?.WaitForExit(30000);
+        }
+        catch (Exception ex) { Log("自启 UAC: " + ex.Message); }
+    }
+
+    public void Log(string msg) => App.Log(msg);
+
+    private static string Schtasks(string args, out int code)
+    {
+        code = -1;
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", args)
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true });
+            if (p == null) return "";
+            var o = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000); code = p.ExitCode; return o;
+        }
+        catch { return ""; }
+    }
+}
+
+internal sealed class AutostartService(IAutostartEnv env)
+{
+    private const string TaskName = "Qisland";
+
+    public bool Enabled => TaskOk() || RunOk();
+
+    internal TaskTarget ClassifyCurrentTask()
+    {
+        var (code, xml) = env.QueryTaskXml(TaskName);
+        if (code == 0) return AutostartPolicy.ClassifyTask(xml, env.ExePath, env.FileExists);
+        return env.TaskExists(TaskName) ? TaskTarget.Unknown : TaskTarget.None;
+    }
+
+    public bool TaskOk() => ClassifyCurrentTask() == TaskTarget.Current;
+
+    public bool RunOk()
+    {
+        var val = env.ReadRunValue();
+        return AutostartPolicy.SamePath(AutostartPolicy.ExePathOf(val), env.ExePath);
+    }
+
+    internal bool SetRun(bool on)
+    {
+        try
+        {
+            var cur = env.ReadRunValue();
+            var curExe = AutostartPolicy.ExePathOf(cur);
+            if (on)
+            {
+                if (!string.IsNullOrWhiteSpace(cur))
+                {
+                    if (curExe is null || !string.Equals(Path.GetFileName(curExe), "Qisland.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        env.Log("自启 Run 键: 已有非 Qisland 或无法识别的项，保留现状");
+                        return false;
+                    }
+                    if (!AutostartPolicy.SamePath(curExe, env.ExePath) && env.FileExists(curExe))
+                    {
+                        env.Log($"自启 Run 键: 属于另一个有效安装 ({curExe})，保留现状");
+                        return false;
+                    }
+                }
+                env.WriteRunValue($"\"{env.ExePath}\" --autostart");
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(cur)) return true;
+            if (!AutostartPolicy.SamePath(curExe, env.ExePath))
+            {
+                env.Log($"自启 Run 键: 指向其他位置 ({curExe ?? "无法解析"})，保留现状");
+                return false;
+            }
+            env.DeleteRunValue();
+            return true;
+        }
+        catch (Exception ex) { env.Log("自启 Run 键: " + ex.Message); return false; }
+    }
+
+    public void Set(bool on)
+    {
+        if (on)
+        {
+            try { env.DeleteFile(env.OffFlagPath); } catch { }
+            if (CreateTask()) { SetRun(false); env.Log("自启：已改为登录计划任务"); }
+            else SetRun(true);
+        }
+        else
+        {
+            env.WriteFile(env.OffFlagPath, "");
+            SetRun(false);
+            if (TaskOk()) env.RunElevatedSchtasks($"/delete /tn \\{TaskName} /f");
+        }
+    }
+
+    public void EnsureDefault()
+    {
+        try
+        {
+            var task = ClassifyCurrentTask();
+            var run = env.ReadRunValue();
+            switch (AutostartPolicy.DecideRun(env.FileExists(env.OffFlagPath), task, run, env.ExePath, env.FileExists))
+            {
+                case RunAction.Delete:
+                    env.DeleteRunValue();
+                    env.Log($"自启：清掉了重复 / 过期的 Run 项（原来指向 {AutostartPolicy.ExePathOf(run)}；计划任务：{task}，自启{(env.FileExists(env.OffFlagPath) ? "已关" : "开着")}）");
+                    break;
+                case RunAction.SetCurrent:
+                    env.WriteRunValue($"\"{env.ExePath}\" --autostart");
+                    env.Log($"自启：Run 项改为当前程序（原来：{(run is null ? "没有" : AutostartPolicy.ExePathOf(run))}；计划任务：{task}）");
+                    break;
+            }
+            if (task == TaskTarget.OtherMissing) env.Log("自启：计划任务指向的程序已经不存在，登录时拉不起来；在托盘里重新打开一次「开机自启」可以改成当前位置");
+        }
+        catch (Exception ex) { env.Log("自启检查: " + ex.Message); }
+    }
+
+    internal bool CreateTask()
+    {
+        var currentTask = ClassifyCurrentTask();
+        if (currentTask is TaskTarget.OtherExisting or TaskTarget.Unknown)
+        {
+            env.Log($"自启计划任务: 已有其他有效或未知归属任务 ({currentTask})，保留现状");
+            return false;
+        }
+
+        var user = env.UserName;
         var esc = System.Security.SecurityElement.Escape;
         var xml = $"""
             <?xml version="1.0" encoding="UTF-16"?>
@@ -195,44 +297,44 @@ public static class Autostart
                 <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
                 <Priority>4</Priority>
               </Settings>
-              <Actions Context="Author"><Exec><Command>{esc(Exe)}</Command><Arguments>--autostart</Arguments><WorkingDirectory>{esc(Path.GetDirectoryName(Exe)!)}</WorkingDirectory></Exec></Actions>
+              <Actions Context="Author"><Exec><Command>{esc(env.ExePath)}</Command><Arguments>--autostart</Arguments><WorkingDirectory>{esc(Path.GetDirectoryName(env.ExePath)!)}</WorkingDirectory></Exec></Actions>
             </Task>
             """;
-        var file = Path.Combine(App.DataDir, "autostart-task.xml");
+        var file = env.TaskXmlTempPath;
         try
         {
-            File.WriteAllText(file, xml, new System.Text.UnicodeEncoding(false, true));
-            Elevated($"/create /tn {TaskName} /xml \"{file}\" /f");
+            env.WriteUnicodeBomFile(file, xml);
+            env.RunElevatedSchtasks($"/create /tn \\{TaskName} /xml \"{file}\" /f");
         }
-        catch (Exception ex) { App.Log("自启计划任务: " + ex.Message); }
-        finally { try { File.Delete(file); } catch { } }
+        catch (Exception ex) { env.Log("自启计划任务: " + ex.Message); }
+        finally { try { env.DeleteFile(file); } catch { } }
         return TaskOk();
     }
+}
 
-    /// <summary>以管理员身份跑 schtasks（弹 UAC）。用户点了取消会抛 Win32Exception 1223，当作失败。</summary>
-    private static void Elevated(string args)
-    {
-        try
-        {
-            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", args)
-            { UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden });
-            p?.WaitForExit(30000);
-        }
-        catch (Exception ex) { App.Log("自启 UAC: " + ex.Message); }
-    }
+/// <summary>开机自启（HKCU\...\Run）+ 崩溃后自动拉起。</summary>
+public static class Autostart
+{
+    private static readonly AutostartService Default = new(new WindowsAutostartEnv());
 
-    private static string Schtasks(string args, out int code)
-    {
-        code = -1;
-        try
-        {
-            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", args)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true });
-            if (p == null) return "";
-            var o = p.StandardOutput.ReadToEnd(); p.WaitForExit(5000); code = p.ExitCode; return o;
-        }
-        catch { return ""; }
-    }
+    /// <summary>
+    /// 两种方式：
+    /// 1. 计划任务（登录触发，不排队）——Run 键里的程序是串行启动的，每个最多等 30 秒，
+    ///    排在后面会晚好几分钟才出来；计划任务登录即并行启动。创建它要一次 UAC。
+    /// 2. Run 键——不需要管理员，作为兜底（用户拒绝 UAC 时）。
+    /// 两个都在也没关系，单实例互斥锁会让第二个直接退出。
+    /// </summary>
+    public static bool Enabled => Default.Enabled;
+
+    public static bool TaskOk() => Default.TaskOk();
+
+    public static void Set(bool on) => Default.Set(on);
+
+    /// <summary>
+    /// 默认打开；用户在托盘里关掉过就尊重他的选择。启动时从不弹 UAC，只在托盘里切换时弹。
+    /// 计划任务 \Qisland 和 Run 键里的 Qisland 项只留一个：只处理属于当前安装或已失效的路径，绝不干扰其他有效安装。
+    /// </summary>
+    public static void EnsureDefault() => Default.EnsureDefault();
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int RegisterApplicationRestart(string args, int flags);
