@@ -2049,28 +2049,48 @@ internal static class Program
                 });
                 var setupStarted = "";
                 var updaterStarted = false;
-                // 模拟 v5.2.0 Setup 经 full ZIP 升到 5.2.1，且 App.Setup.cs 已把 DisplayVersion 同步成 5.2.1，但仍无独立 QislandUninstallerVersion 记录
+                // 模拟 v5.2.0 Setup 经 full ZIP 升到 5.2.1，且 App.Setup.cs 已把 DisplayVersion 同步成 5.2.1，但仍无独立卸载器清理记录
                 var regUninstVer = (string?)null;
                 var regUninstDir = (string?)null;
+                var regUninstClean = (string?)null;
+                var regUninstStr = $"\"{Path.Combine(appDir, "unins000.exe")}\"";
+                var hasDatFile = true;
                 Updater.SetupInstallStatus DetectFromMockRegistry(string dir) =>
                     Updater.EvaluateSetupInstall(
                         uninsExeExists: true,
+                        uninsDatExists: hasDatFile,
                         installLocation: dir,
-                        uninstallString: $"\"{Path.Combine(dir, "unins000.exe")}\"",
+                        uninstallString: regUninstStr,
                         uninstallerVersion: regUninstVer,
                         uninstallerDir: regUninstDir,
+                        uninstallerClean: regUninstClean,
                         appDir: dir);
 
                 // 即使 SyncSetupVersion 把 DisplayVersion 改写成 "5.2.1"，EvaluateSetupInstall 仍因缺独立卸载器记录返回 UninstallerVersion=null
                 Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
                     "无 QislandUninstallerVersion 记录时不受 DisplayVersion 干扰");
-                // 绑定到别的目录的记录也不能算数
+                // 绑定到别的目录、或缺乏 QislandUninstallerClean=1、或 UninstallString 实际指向别的安装入口时都不能算数
                 regUninstVer = "5.2.1";
                 regUninstDir = Path.Combine(tmp, "other-dir");
+                regUninstClean = "1";
                 Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
                     "QislandUninstallerDir 指向别的目录时不视为当前目录已修复");
+                regUninstDir = appDir;
+                regUninstClean = null;
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "缺少 QislandUninstallerClean=1（旧卸载日志未清理）时不视为已修复");
+                regUninstClean = "1";
+                regUninstStr = $"\"{Path.Combine(tmp, "other-dir", "unins000.exe")}\"";
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "实际生效的 UninstallString 指向别的安装入口时不视为当前目录已修复");
+                regUninstStr = $"\"{Path.Combine(appDir, "unins000.exe")}\"";
+                hasDatFile = false;
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "缺少 unins000.dat 时不视为已修复");
+                hasDatFile = true;
                 regUninstVer = null;
                 regUninstDir = null;
+                regUninstClean = null;
 
                 var storeSetup = new ActivityStore();
                 var updSetup = new Updater(storeSetup,
@@ -2092,9 +2112,10 @@ internal static class Program
                 Assert(!updaterStarted && setupStarted.StartsWith(SetupInfo.SetupFileName(setupTag) + "|", StringComparison.OrdinalIgnoreCase),
                     "点击修复卡片通过 SHA-256 校验后启动新版 Setup 覆盖安装，而不再走 ZIP 替换: " + setupStarted);
 
-                // 当新版 Setup 在 ssPostInstall 写入目录绑定的 QislandUninstallerVersion=5.2.1 后，提示消失
+                // 当新版 Setup 在 ssPostInstall 写入目录绑定的 QislandUninstallerVersion=5.2.1 + Clean=1 后，提示消失
                 regUninstVer = "5.2.1";
                 regUninstDir = appDir;
+                regUninstClean = "1";
                 var storeClean = new ActivityStore();
                 var updOkSetup = new Updater(storeClean,
                     new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
@@ -2470,6 +2491,38 @@ internal static class Program
                     && Directory.GetDirectories(Path.Combine(protSnap, "plugins"), ".backup-*").Length == 0
                     && Directory.GetFiles(Path.Combine(protSnap, "plugins"), ".tx-*.json").Length == 0,
                     "阻塞解除后再次恢复完成一致提交并清理旧备份");
+
+                // 2E. 状态写入失败 + 回滚时新版文件被真实占用（回滚失败 -> Import 内 Reload 与后续 Reload 都绝不删旧备份）
+                var tmpLockFail = Path.Combine(tmp, "write-fail-lock-rb");
+                Directory.CreateDirectory(tmpLockFail);
+                var hostLockFail = new PluginHost(ui, tmpLockFail) { Confirm = (e, _) => e.Manifest.LocalSources.ToList() };
+                hostLockFail.Reload();
+                hostLockFail.InstallFromMarket(new MarketListing(itemV1, src, Verified: true, Builtin: false), zipV1);
+                hostLockFail.SetEnabled(hostLockFail.Find(id)!, true);
+                if (hostLockFail.Find(id)!.ActiveRun != null) WaitWithPump(hostLockFail.Find(id)!.ActiveRun!);
+                hostLockFail.WriteStateHook = (_, _) => false;
+                FileStream? lockedV2 = null;
+                hostLockFail.BeforeSaveStateInImportHook = () =>
+                {
+                    // 真实独占打开刚换入的新版 run.ps1，使得随后 TrySaveState 失败触发回滚移动时因文件占用失败
+                    lockedV2 = File.Open(Path.Combine(tmpLockFail, "plugins", id, "run.ps1"), FileMode.Open, FileAccess.Read, FileShare.None);
+                };
+                var rLockFail = hostLockFail.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+                hostLockFail.BeforeSaveStateInImportHook = null;
+                hostLockFail.WriteStateHook = null;
+                var backupsAfterImportFail = Directory.GetDirectories(Path.Combine(tmpLockFail, "plugins"), ".backup-*").Length;
+                var txAfterImportFail = Directory.GetFiles(Path.Combine(tmpLockFail, "plugins"), ".tx-*.json").Length;
+                lockedV2?.Dispose();
+                Console.WriteLine($"  [Repro 2E] ok={rLockFail.Ok}, backupsAfterImportFail={backupsAfterImportFail}, txAfterImportFail={txAfterImportFail}");
+                Assert(!rLockFail.Ok && backupsAfterImportFail == 1 && txAfterImportFail == 1,
+                    $"状态写入失败且新版被占用时回滚失败，Import 后旧备份与事务日志必须仍在 (backups={backupsAfterImportFail}, tx={txAfterImportFail})");
+                var hostLockRec = new PluginHost(ui, tmpLockFail);
+                hostLockRec.Reload();
+                var lockRecEntry = hostLockRec.Find(id)!;
+                Assert(lockRecEntry.Manifest.Version == "2.0.0" && hostLockRec.IsCommunityVerified(lockRecEntry)
+                    && hostLockRec.IsEnabled(lockRecEntry) && hostLockRec.PendingConsent(lockRecEntry).Count > 0
+                    && Directory.GetDirectories(Path.Combine(tmpLockFail, "plugins"), ".backup-*").Length == 0,
+                    "释放占用后重启恢复完成一致提交并清理旧备份");
             }
 
             // 3. 模拟旧目录移出后中断（仅留 .backup- 目录，原目录不在）→ 重启新 PluginHost 自动恢复

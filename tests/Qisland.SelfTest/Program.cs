@@ -1044,8 +1044,9 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Check: ShouldWriteRunAutostart") && !Has("Flags: uninsdeletevalue") && Has("RemoveRunValueIfOurs") && Has("RemoveLogonTaskIfOurs"), "开机自启按可执行文件归属及静默保留策略写入并清理 Run 与计划任务");
         Check(Has("AutostartStateName = 'autostart.state'") && Has("AutostartStateSetOurExe") && Has("AutostartStateRemoveOurExe")
             && Has("PreserveExistingAutostart") && Has("QISLAND_KEEP_AUTOSTART") && Has("HasExplicitTasksParam")
-            && Has("WriteUninstallerRecord") && Has(SetupInfo.UninstallerVersionValue) && Has(SetupInfo.UninstallerDirValue),
-            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启，并写入独立卸载器记录");
+            && Has("WriteUninstallerRecord") && Has(SetupInfo.UninstallerVersionValue) && Has(SetupInfo.UninstallerDirValue)
+            && Has(SetupInfo.UninstallerLogCleanValue) && Has("MigrateLegacyUninstallLog"),
+            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、迁移消除旧 unins000.dat 遗留并写入独立卸载器记录");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
             && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate"),
             "装完可勾选启动，Setup 静默升级支持重启");

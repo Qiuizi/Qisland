@@ -276,16 +276,18 @@ internal sealed class PluginHost
 
     private void RecoverPendingBackups()
     {
+        // Import() 正在活动栈上管理自己的暂存与回滚：绝不提前移动或删除任何暂存/备份目录
+        if (_importDepth > 0) return;
+
         var rootFull = Path.GetFullPath(InstanceUserDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
-        var protectedBackups = _importDepth == 0
-            ? RecoverSwapJournals(rootFull)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var protectedBackups = RecoverSwapJournals(rootFull);
+        CollectTransactionProtectedBackups(rootFull, protectedBackups);
 
         var backups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).ToList())
         {
             var name = Path.GetFileName(dir);
-            if (_importDepth == 0 && name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
+            if (name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
             {
                 TryDeleteDir(dir, "清理遗留暂存");
                 continue;
@@ -296,7 +298,7 @@ internal sealed class PluginHost
             var entry = LoadDir(dir);
             if (entry == null || !entry.Manifest.IsValid || entry.LoadError != null)
             {
-                if (_importDepth == 0 && !protectedBackups.Contains(dirFull)) TryDeleteDir(dir, "清理无效备份");
+                if (!protectedBackups.Contains(dirFull)) TryDeleteDir(dir, "清理无效备份");
                 continue;
             }
             if (!backups.TryGetValue(entry.Id, out var list))
@@ -330,6 +332,28 @@ internal sealed class PluginHost
                 TryDeleteDir(leftover, "清理旧备份");
             }
         }
+    }
+
+    private void CollectTransactionProtectedBackups(string rootFull, HashSet<string> protectedBackups)
+    {
+        try
+        {
+            foreach (var txPath in Directory.EnumerateFiles(InstanceUserDir, ".tx-*.json"))
+            {
+                try
+                {
+                    var tx = JsonSerializer.Deserialize<PluginSwapJournal>(File.ReadAllText(txPath, Encoding.UTF8), StateJson);
+                    if (tx != null && !string.IsNullOrWhiteSpace(tx.BackupDir))
+                    {
+                        var norm = Path.GetFullPath(tx.BackupDir).TrimEnd('\\', '/');
+                        if (norm.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                            protectedBackups.Add(norm);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 
     private HashSet<string> RecoverSwapJournals(string rootFull)

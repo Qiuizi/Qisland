@@ -152,6 +152,9 @@ var
   UninstallManifestValid: Boolean;
   UninstallManifestEntries: array of TManifestEntry;
   UninstallAppDir: String;
+  PreInstallWasExisting: Boolean;
+  PreInstallEvaluated: Boolean;
+  LegacyLogResetOk: Boolean;
 
 function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
   external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
@@ -472,7 +475,7 @@ var
   Lines: TArrayOfString;
   Code, I, WideLen: Integer;
 begin
-  Tmp := AddBackslash(GetTempDir()) + 'qisland-task-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '.xml';
+  Tmp := AddBackslash(GetTempDir()) + 'qisland-task-' + GetDateTimeString('yyyymmddhhnnss', '-', '-') + '.xml';
   DeleteFile(Tmp);
   try
     if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{sys}\schtasks.exe') + '" /query /tn \Qisland /xml > "' + Tmp + '""', '', SW_HIDE, ewWaitUntilTerminated, Code) then
@@ -679,7 +682,7 @@ var
   Code, I, WideLen: Integer;
 begin
   Result := False;
-  Tmp := AddBackslash(GetTempDir()) + 'qisland-taskchk-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '.xml';
+  Tmp := AddBackslash(GetTempDir()) + 'qisland-taskchk-' + GetDateTimeString('yyyymmddhhnnss', '-', '-') + '.xml';
   DeleteFile(Tmp);
   try
     if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{sys}\schtasks.exe') + '" /query /tn \Qisland /xml > "' + Tmp + '""', '', SW_HIDE, ewWaitUntilTerminated, Code) then
@@ -746,6 +749,11 @@ function IsExistingInstallation(): Boolean;
 var
   Loc, UninsStr, UninsDir, OurExe: String;
 begin
+  if PreInstallEvaluated then
+  begin
+    Result := PreInstallWasExisting;
+    Exit;
+  end;
   Result := False;
   OurExe := ExpandConstant('{app}\{#AppExe}');
   if RegQueryStringValue(HKCU, UninstallRegSubkey, 'InstallLocation', Loc) then
@@ -782,16 +790,6 @@ begin
   Result := CanClaimRunAutostart();
 end;
 
-procedure WriteUninstallerRecord();
-var
-  AppNorm: String;
-begin
-  AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
-  if AppNorm = '' then Exit;
-  RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
-  RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
-end;
-
 { 仅在主动勾选任务（或非静默覆盖）时写入自启选择；静默覆盖升级保留用户当前真实自启设置，并写入新版 autostart.state 绝不写旧版 autostart.off }
 procedure ApplyAutostartChoice();
 begin
@@ -805,15 +803,6 @@ begin
     AutostartStateSetOurExe(False);
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
-  end;
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-  begin
-    ApplyAutostartChoice();
-    WriteUninstallerRecord();
   end;
 end;
 
@@ -1171,6 +1160,226 @@ begin
     UninstallManifestValid := True
   else
     SetArrayLength(UninstallManifestEntries, 0);
+end;
+
+function JsonEscapeStr(const S: String): String;
+var
+  I: Integer;
+  Ch: Char;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if Ch = '\' then Result := Result + '\\'
+    else if Ch = '"' then Result := Result + '\"'
+    else Result := Result + Ch;
+  end;
+end;
+
+function ContainsManifestEntry(const FullPath: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to GetArrayLength(UninstallManifestEntries) - 1 do
+    if CompareText(UninstallManifestEntries[I].FullPath, FullPath) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+procedure AppendManifestEntry(const FullPath, Sha256Hex: String);
+var
+  Count: Integer;
+begin
+  if ContainsManifestEntry(FullPath) then Exit;
+  Count := GetArrayLength(UninstallManifestEntries);
+  SetArrayLength(UninstallManifestEntries, Count + 1);
+  UninstallManifestEntries[Count].FullPath := FullPath;
+  UninstallManifestEntries[Count].Sha256 := Lowercase(Sha256Hex);
+end;
+
+function IsUninsDatStopChar(ChCode: Integer): Boolean;
+begin
+  Result := (ChCode < 32) or (ChCode = $00FE) or (ChCode = $00FF)
+    or (ChCode = Ord('"')) or (ChCode = Ord('*')) or (ChCode = Ord('?'))
+    or (ChCode = Ord('<')) or (ChCode = Ord('>')) or (ChCode = Ord('|'));
+end;
+
+function ReadUtf16Code(const Raw: AnsiString; BytePos: Integer): Integer;
+begin
+  Result := Ord(Raw[BytePos]) + (Ord(Raw[BytePos + 1]) shl 8);
+end;
+
+procedure MigrateLegacyFilesFromUninstallLog(const DatPath, AppNorm: String);
+var
+  RawBytes: AnsiString;
+  AppRootPrefix, PrefixUpper, PrefixLower, Rel, ResolvedFull, Sha: String;
+  RawLen, PrefixLen, BytePos, K, Code0, Code1, Code2, ChCode, MatchLen, AddedCount, I: Integer;
+  Matched: Boolean;
+  JsonLines: TArrayOfString;
+  BaseName, RelOut: String;
+begin
+  if not FileExists(DatPath) then Exit;
+  if not LoadStringFromFile(DatPath, RawBytes) then Exit;
+  RawLen := Length(RawBytes);
+  AppRootPrefix := AddBackslash(AppNorm);
+  PrefixLen := Length(AppRootPrefix);
+  if (PrefixLen < 4) or (RawLen < PrefixLen * 2 + 4) then Exit;
+
+  PrefixUpper := Uppercase(AppRootPrefix);
+  PrefixLower := Lowercase(AppRootPrefix);
+  LoadUninstallManifest();
+  AddedCount := 0;
+
+  for BytePos := 1 to RawLen - (PrefixLen * 2) do
+  begin
+    Code0 := ReadUtf16Code(RawBytes, BytePos);
+    if (Code0 <> Ord(PrefixUpper[1])) and (Code0 <> Ord(PrefixLower[1])) then Continue;
+    Code1 := ReadUtf16Code(RawBytes, BytePos + 2);
+    if Code1 <> Ord(PrefixUpper[2]) then Continue;
+    Code2 := ReadUtf16Code(RawBytes, BytePos + 4);
+    if Code2 <> Ord(PrefixUpper[3]) then Continue;
+
+    Matched := True;
+    for K := 4 to PrefixLen do
+    begin
+      ChCode := ReadUtf16Code(RawBytes, BytePos + (K - 1) * 2);
+      if (ChCode <> Ord(PrefixUpper[K])) and (ChCode <> Ord(PrefixLower[K])) then
+      begin
+        Matched := False;
+        Break;
+      end;
+    end;
+    if not Matched then Continue;
+
+    Rel := '';
+    K := BytePos + PrefixLen * 2;
+    while K + 1 <= RawLen do
+    begin
+      ChCode := ReadUtf16Code(RawBytes, K);
+      if IsUninsDatStopChar(ChCode) then Break;
+      Rel := Rel + Chr(ChCode);
+      K := K + 2;
+    end;
+    Rel := Trim(Rel);
+    if Rel = '' then Continue;
+    BaseName := Lowercase(ExtractFileName(Rel));
+    if (BaseName = 'unins000.exe') or (BaseName = 'unins000.dat') or (BaseName = 'unins000.msg') or (BaseName = InstallManifestName) then Continue;
+
+    if IsSafeManifestRelPath(Rel, AppRootPrefix, ResolvedFull) and FileExists(ResolvedFull) then
+    begin
+      if not ContainsManifestEntry(ResolvedFull) then
+      begin
+        Sha := Lowercase(GetSHA256OfFile(ResolvedFull));
+        if IsValidSha256Hex(Sha) then
+        begin
+          AppendManifestEntry(ResolvedFull, Sha);
+          AddedCount := AddedCount + 1;
+        end;
+      end;
+    end;
+  end;
+
+  if AddedCount > 0 then
+  begin
+    MatchLen := GetArrayLength(UninstallManifestEntries);
+    SetArrayLength(JsonLines, MatchLen + 6);
+    JsonLines[0] := '{';
+    JsonLines[1] := '  "format": "qisland-files/1",';
+    JsonLines[2] := '  "version": "5.2.0-migrated",';
+    JsonLines[3] := '  "files": [';
+    for I := 0 to MatchLen - 1 do
+    begin
+      RelOut := Copy(UninstallManifestEntries[I].FullPath, Length(AppRootPrefix) + 1, Length(UninstallManifestEntries[I].FullPath) - Length(AppRootPrefix));
+      if I < MatchLen - 1 then
+        JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"},'
+      else
+        JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"}';
+    end;
+    JsonLines[4 + MatchLen] := '  ]';
+    JsonLines[5 + MatchLen] := '}';
+    SaveStringsToUTF8File(AppRootPrefix + InstallManifestName, JsonLines, False);
+  end;
+  SetArrayLength(UninstallManifestEntries, 0);
+  UninstallManifestValid := False;
+end;
+
+function IsCurrentCleanUninstallerRecorded(const AppNorm: String): Boolean;
+var
+  VClean, VDir, VVer: String;
+begin
+  Result := RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean', VClean)
+    and (Trim(VClean) = '1')
+    and RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', VDir)
+    and IsSameExePath(AddBackslash(VDir) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}')
+    and RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', VVer)
+    and (Trim(VVer) <> '')
+    and (Trim(VVer) <> '5.2.0');
+end;
+
+{ 消除旧版 Setup（v5.2.0）在 unins000.dat 遗留的 Run\Qisland uninsdeletevalue：迁移已登记应用文件至 qisland-files.json 后重置卸载器日志 }
+procedure MigrateLegacyUninstallLog();
+var
+  AppNorm, DatPath, ExePath, MsgPath: String;
+begin
+  LegacyLogResetOk := True;
+  AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
+  if AppNorm = '' then Exit;
+  DatPath := AddBackslash(AppNorm) + 'unins000.dat';
+  ExePath := AddBackslash(AppNorm) + 'unins000.exe';
+  MsgPath := AddBackslash(AppNorm) + 'unins000.msg';
+  if not FileExists(DatPath) then Exit;
+  if IsCurrentCleanUninstallerRecorded(AppNorm) then Exit;
+
+  MigrateLegacyFilesFromUninstallLog(DatPath, AppNorm);
+  DeleteFile(DatPath);
+  if FileExists(ExePath) then DeleteFile(ExePath);
+  if FileExists(MsgPath) then DeleteFile(MsgPath);
+  LegacyLogResetOk := (not FileExists(DatPath)) and (not FileExists(ExePath));
+end;
+
+procedure WriteUninstallerRecord();
+var
+  AppNorm, UninsStr, ExeFromReg, ExpectedUnins, DatPath: String;
+begin
+  AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
+  if AppNorm = '' then Exit;
+  ExpectedUnins := AddBackslash(AppNorm) + 'unins000.exe';
+  DatPath := AddBackslash(AppNorm) + 'unins000.dat';
+  ExeFromReg := '';
+  if RegQueryStringValue(HKCU, UninstallRegSubkey, 'UninstallString', UninsStr) then
+    ExeFromReg := ExtractExeFromCommand(UninsStr);
+
+  if LegacyLogResetOk and FileExists(ExpectedUnins) and FileExists(DatPath) and IsSameExePath(ExeFromReg, ExpectedUnins) then
+  begin
+    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
+    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
+    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean', '1');
+  end
+  else
+  begin
+    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion');
+    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir');
+    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean');
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+  begin
+    PreInstallWasExisting := IsExistingInstallation();
+    PreInstallEvaluated := True;
+    MigrateLegacyUninstallLog();
+  end;
+  if CurStep = ssPostInstall then
+  begin
+    ApplyAutostartChoice();
+    WriteUninstallerRecord();
+  end;
 end;
 
 procedure PruneEmptyParentDirs(const FilePath, AppDir: String);

@@ -15,6 +15,7 @@ public static class SetupInfo
     public const string SetupFileFormat = "Qisland-{0}-Setup.exe";
     public const string UninstallerVersionValue = "QislandUninstallerVersion";
     public const string UninstallerDirValue = "QislandUninstallerDir";
+    public const string UninstallerLogCleanValue = "QislandUninstallerClean";
     public const string AutostartStateFileName = "autostart.state";
     public const string LegacyAutostartOffFileName = "autostart.off";
 
