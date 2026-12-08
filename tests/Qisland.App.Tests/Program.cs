@@ -2087,7 +2087,21 @@ internal static class Program
                 hasDatFile = false;
                 Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
                     "缺少 unins000.dat 时不视为已修复");
+                // 支持实际登记的 unins001.exe 等卸载器文件名，拒绝伪造 exe 名，并拒绝归属其他目录的注册表入口
                 hasDatFile = true;
+                regUninstClean = "1";
+                regUninstVer = "5.2.1";
+                regUninstDir = appDir;
+                regUninstStr = $"\"{Path.Combine(appDir, "unins001.exe")}\"";
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, "5.2.1"),
+                    "支持实际登记的 unins001.exe（与对应 .dat）作为已修复卸载入口");
+                regUninstStr = $"\"{Path.Combine(appDir, "other.exe")}\"";
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "非 uninsNNN.exe 的伪造卸载入口不视为已修复");
+                Assert(Updater.EvaluateSetupInstall(true, true, Path.Combine(tmp, "other-dir"), $"\"{Path.Combine(tmp, "other-dir", "unins000.exe")}\"", "5.2.1", Path.Combine(tmp, "other-dir"), "1", appDir)
+                    == new Updater.SetupInstallStatus(false, null),
+                    "InstallLocation 与 UninstallString 均指向其他目录时，不把当前目录里的其他应用 unins000.exe 误认为 Qisland");
+                regUninstStr = $"\"{Path.Combine(appDir, "unins000.exe")}\"";
                 regUninstVer = null;
                 regUninstDir = null;
                 regUninstClean = null;

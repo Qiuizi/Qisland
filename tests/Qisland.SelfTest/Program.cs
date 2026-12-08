@@ -1045,8 +1045,9 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("AutostartStateName = 'autostart.state'") && Has("AutostartStateSetOurExe") && Has("AutostartStateRemoveOurExe")
             && Has("PreserveExistingAutostart") && Has("QISLAND_KEEP_AUTOSTART") && Has("HasExplicitTasksParam")
             && Has("WriteUninstallerRecord") && Has(SetupInfo.UninstallerVersionValue) && Has(SetupInfo.UninstallerDirValue)
-            && Has(SetupInfo.UninstallerLogCleanValue) && Has("MigrateLegacyUninstallLog"),
-            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、迁移消除旧 unins000.dat 遗留并写入独立卸载器记录");
+            && Has(SetupInfo.UninstallerLogCleanValue) && Has("MigrateLegacyUninstallLog")
+            && Has("ResolveOwnedQislandUninstaller") && Has("ParseAndVerifyDatLog") && Has("BuildAndWriteSanitizedDat"),
+            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、确认归属后按结构化记录与可恢复切换迁移旧卸载日志并写入独立卸载器记录");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
             && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate"),
             "装完可勾选启动，Setup 静默升级支持重启");
@@ -2129,6 +2130,9 @@ void Eq<T>(T actual, T expected, string name)
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个有效安装 B + 本安装已有 Run → 保留本安装的 Run");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
     Check(SetupInfo.IsSetupAsset("Qisland-5.2.1-Setup.exe") && !SetupInfo.IsSetupAsset("Qisland-5.2.1-full-x64.zip"), "Setup 资产名识别");
+    Check(SetupInfo.IsUninstallerFileName("unins000.exe") && SetupInfo.IsUninstallerFileName("unins001.exe")
+        && !SetupInfo.IsUninstallerFileName("unins000.dat") && !SetupInfo.IsUninstallerFileName("other.exe"),
+        "Setup 卸载器文件名校验（支持 unins000/unins001 等编号）");
 
     // 跨版本自启状态 autostart.state 与旧版 autostart.off 迁移
     Eq(AutostartOffPolicy.StateFileName, "autostart.state", "逐安装自启状态使用独立文件名 autostart.state");

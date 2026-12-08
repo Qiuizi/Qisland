@@ -119,17 +119,18 @@ public sealed class Updater
         if (!uninsExeExists) return new(false, null);
         var uninsExeFromReg = AutostartPolicy.ExePathOf(uninstallString);
         var uninsDir = uninsExeFromReg is { } u ? Path.GetDirectoryName(u) : null;
-        var expectedUninsExe = Path.Combine(appDir, "unins000.exe");
-        var entrypointMatchesApp = AutostartPolicy.SamePath(uninsExeFromReg, expectedUninsExe);
+        var uninsName = uninsExeFromReg is { } ux ? Path.GetFileName(ux) : null;
+        var entrypointMatchesApp = SetupInfo.SameDir(uninsDir, appDir) && SetupInfo.IsUninstallerFileName(uninsName);
         if (!entrypointMatchesApp && !(string.IsNullOrWhiteSpace(uninstallString) && SetupInfo.SameDir(installLocation, appDir)))
         {
             if (SetupInfo.SameDir(installLocation, appDir))
                 return new(true, null); // InstallLocation 指向本目录但真实 UninstallString 指向他处或无效 → 必须修复
             if (!SetupInfo.SameDir(uninsDir, appDir))
                 return new(false, null);
+            return new(true, null); // UninstallString 指向当前目录但卸载器文件名无效 → 不视为干净入口
         }
 
-        // 必须同时满足：实际生效的 UninstallString 指向当前目录 unins000.exe、存在 unins000.dat、独立记录写明已完成旧卸载日志清理且目录一致
+        // 必须同时满足：实际生效的 UninstallString 指向当前目录已登记卸载器（如 unins000.exe/unins001.exe）、对应 .dat 存在、独立记录写明已完成旧卸载日志清理且目录一致
         var verifiedVer = uninsDatExists
             && entrypointMatchesApp
             && string.Equals(uninstallerClean?.Trim(), "1", StringComparison.Ordinal)
@@ -145,10 +146,6 @@ public sealed class Updater
         try
         {
             if (string.IsNullOrWhiteSpace(appDir)) return new(false, null);
-            var uninsExeExists = File.Exists(Path.Combine(appDir, "unins000.exe"));
-            if (!uninsExeExists) return new(false, null);
-            var uninsDatExists = File.Exists(Path.Combine(appDir, "unins000.dat"));
-
             foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
             {
                 using var k = root.OpenSubKey(SetupInfo.UninstallKey);
@@ -158,6 +155,26 @@ public sealed class Updater
                 var uninstallerVer = k.GetValue(SetupInfo.UninstallerVersionValue) as string;
                 var uninstallerDir = k.GetValue(SetupInfo.UninstallerDirValue) as string;
                 var uninstallerClean = k.GetValue(SetupInfo.UninstallerLogCleanValue) as string;
+
+                var regExe = AutostartPolicy.ExePathOf(uninsStr);
+                bool uninsExeExists;
+                bool uninsDatExists;
+                if (regExe != null
+                    && SetupInfo.SameDir(Path.GetDirectoryName(regExe), appDir)
+                    && SetupInfo.IsUninstallerFileName(Path.GetFileName(regExe)))
+                {
+                    uninsExeExists = File.Exists(regExe);
+                    var datPath = SetupInfo.UninstallerDatPath(regExe);
+                    uninsDatExists = datPath != null && File.Exists(datPath);
+                }
+                else
+                {
+                    uninsExeExists = Directory.Exists(appDir)
+                        && Directory.EnumerateFiles(appDir, "unins???.exe").Any(p => SetupInfo.IsUninstallerFileName(Path.GetFileName(p)));
+                    uninsDatExists = Directory.Exists(appDir)
+                        && Directory.EnumerateFiles(appDir, "unins???.dat").Any(p => SetupInfo.IsUninstallerFileName(Path.ChangeExtension(Path.GetFileName(p), ".exe")));
+                }
+
                 var st = EvaluateSetupInstall(uninsExeExists, uninsDatExists, installLoc, uninsStr, uninstallerVer, uninstallerDir, uninstallerClean, appDir);
                 if (st.IsSetupInstall) return st;
             }

@@ -24,6 +24,19 @@ public static class SetupInfo
     public static bool IsSetupAsset(string? name) =>
         !string.IsNullOrWhiteSpace(name) && name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>校验实际登记的 Inno Setup 卸载器文件名（unins000.exe / unins001.exe 等）。</summary>
+    public static bool IsUninstallerFileName(string? fileName) =>
+        !string.IsNullOrWhiteSpace(fileName)
+        && fileName.Length == 12
+        && fileName.StartsWith("unins", StringComparison.OrdinalIgnoreCase)
+        && fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        && char.IsAsciiDigit(fileName[5])
+        && char.IsAsciiDigit(fileName[6])
+        && char.IsAsciiDigit(fileName[7]);
+
+    public static string? UninstallerDatPath(string? uninsExePath) =>
+        string.IsNullOrWhiteSpace(uninsExePath) ? null : Path.ChangeExtension(uninsExePath, ".dat");
+
     /// <summary>两个目录是不是同一个（忽略大小写、结尾斜杠、/ 和 \）。</summary>
     public static bool SameDir(string? a, string? b)
     {

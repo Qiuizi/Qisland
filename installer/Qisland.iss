@@ -155,6 +155,8 @@ var
   PreInstallWasExisting: Boolean;
   PreInstallEvaluated: Boolean;
   LegacyLogResetOk: Boolean;
+  ManifestMigrationOk: Boolean;
+  PreInstallOwnedUninstaller: Boolean;
 
 function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
   external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
@@ -174,6 +176,10 @@ function ExpandEnvironmentStringsW(lpSrc: String; lpDst: String; nSize: DWORD): 
   external 'ExpandEnvironmentStringsW@kernel32.dll stdcall';
 function MultiByteToWideChar(CodePage: UINT; dwFlags: DWORD; lpMultiByteStr: AnsiString; cbMultiByte: Integer; lpWideCharStr: String; cchWideChar: Integer): Integer;
   external 'MultiByteToWideChar@kernel32.dll stdcall';
+function CreateFileW(lpFileName: String; dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile: DWORD): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function WriteFileBytes(hFile: THandle; var lpBuffer: Byte; nNumberOfBytesToWrite: DWORD; var lpNumberOfBytesWritten: DWORD; lpOverlapped: DWORD): BOOL;
+  external 'WriteFile@kernel32.dll stdcall';
 
 function DataDir(): String;
 begin
@@ -745,9 +751,92 @@ begin
   Result := (Pos(' /TASKS=', Cmd) > 0) or (Pos(' /MERGETASKS=', Cmd) > 0) or (Pos(' -TASKS=', Cmd) > 0);
 end;
 
+function IsUninstallerExeName(const FileName: String): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := False;
+  if Length(FileName) <> 12 then Exit;
+  if CompareText(Copy(FileName, 1, 5), 'unins') <> 0 then Exit;
+  if CompareText(Copy(FileName, 9, 4), '.exe') <> 0 then Exit;
+  for I := 6 to 8 do
+  begin
+    C := FileName[I];
+    if (C < '0') or (C > '9') then Exit;
+  end;
+  Result := True;
+end;
+
+function IsUninstallerSidecarFile(const FileName: String): Boolean;
+var
+  Base: String;
+begin
+  Result := False;
+  if Length(FileName) <> 12 then Exit;
+  Base := Copy(FileName, 1, 8);
+  if IsUninstallerExeName(Base + '.exe') then
+    Result := (CompareText(Copy(FileName, 9, 4), '.exe') = 0)
+      or (CompareText(Copy(FileName, 9, 4), '.dat') = 0)
+      or (CompareText(Copy(FileName, 9, 4), '.msg') = 0);
+end;
+
+function HasQislandOwnedDatInDir(const AppNorm: String): Boolean;
+var
+  I: Integer;
+  NumStr, DatPath: String;
+  Raw: AnsiString;
+  IdStr, AppIdStr, AppNameStr: String;
+  J: Integer;
+  B: Byte;
+begin
+  Result := False;
+  if AppNorm = '' then Exit;
+  for I := 0 to 9 do
+  begin
+    NumStr := IntToStr(I);
+    while Length(NumStr) < 3 do NumStr := '0' + NumStr;
+    DatPath := AddBackslash(AppNorm) + 'unins' + NumStr + '.dat';
+    if FileExists(DatPath) and FileExists(AddBackslash(AppNorm) + 'unins' + NumStr + '.exe') then
+    begin
+      if LoadStringFromFile(DatPath, Raw) and (Length(Raw) >= 448) then
+      begin
+        IdStr := '';
+        for J := 1 to 64 do
+        begin
+          B := Byte(Ord(Raw[J]));
+          if B = 0 then Break;
+          IdStr := IdStr + Chr(B);
+        end;
+        AppIdStr := '';
+        for J := 65 to 192 do
+        begin
+          B := Byte(Ord(Raw[J]));
+          if B = 0 then Break;
+          AppIdStr := AppIdStr + Chr(B);
+        end;
+        AppNameStr := '';
+        for J := 193 to 320 do
+        begin
+          B := Byte(Ord(Raw[J]));
+          if B = 0 then Break;
+          AppNameStr := AppNameStr + Chr(B);
+        end;
+        if (CompareText(Copy(IdStr, 1, 28), 'Inno Setup Uninstall Log (b)') = 0)
+          and (CompareText(AppIdStr, '{' + '{#AppIdGuid}' + '}') = 0)
+          and (CompareText(AppNameStr, '{#AppName}') = 0) then
+        begin
+          Result := True;
+          Exit;
+        end;
+      end;
+    end;
+  end;
+end;
+
 function IsExistingInstallation(): Boolean;
 var
-  Loc, UninsStr, UninsDir, OurExe: String;
+  Loc, UninsStr, UninsDir, OurExe, AppNorm: String;
 begin
   if PreInstallEvaluated then
   begin
@@ -755,6 +844,7 @@ begin
     Exit;
   end;
   Result := False;
+  AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   OurExe := ExpandConstant('{app}\{#AppExe}');
   if RegQueryStringValue(HKCU, UninstallRegSubkey, 'InstallLocation', Loc) then
     if IsSameExePath(AddBackslash(Loc) + '{#AppExe}', OurExe) then
@@ -771,7 +861,7 @@ begin
       Exit;
     end;
   end;
-  Result := FileExists(OurExe) and FileExists(ExpandConstant('{app}\unins000.exe'));
+  Result := FileExists(OurExe) and HasQislandOwnedDatInDir(AppNorm);
 end;
 
 function PreserveExistingAutostart(): Boolean;
@@ -1208,163 +1298,753 @@ begin
     or (ChCode = Ord('<')) or (ChCode = Ord('>')) or (ChCode = Ord('|'));
 end;
 
-function ReadUtf16Code(const Raw: AnsiString; BytePos: Integer): Integer;
+function ReadUInt16LEAnsi(const S: AnsiString; P1: Integer): Integer;
 begin
-  Result := Ord(Raw[BytePos]) + (Ord(Raw[BytePos + 1]) shl 8);
+  Result := Ord(S[P1]) + (Ord(S[P1 + 1]) shl 8);
 end;
 
-procedure MigrateLegacyFilesFromUninstallLog(const DatPath, AppNorm: String);
-var
-  RawBytes: AnsiString;
-  AppRootPrefix, PrefixUpper, PrefixLower, Rel, ResolvedFull, Sha: String;
-  RawLen, PrefixLen, BytePos, K, Code0, Code1, Code2, ChCode, MatchLen, AddedCount, I: Integer;
-  Matched: Boolean;
-  JsonLines: TArrayOfString;
-  BaseName, RelOut: String;
+function ReadUInt32LEAnsi(const S: AnsiString; P1: Integer): DWORD;
 begin
-  if not FileExists(DatPath) then Exit;
-  if not LoadStringFromFile(DatPath, RawBytes) then Exit;
-  RawLen := Length(RawBytes);
-  AppRootPrefix := AddBackslash(AppNorm);
-  PrefixLen := Length(AppRootPrefix);
-  if (PrefixLen < 4) or (RawLen < PrefixLen * 2 + 4) then Exit;
+  Result := DWORD(Ord(S[P1]))
+    or (DWORD(Ord(S[P1 + 1])) shl 8)
+    or (DWORD(Ord(S[P1 + 2])) shl 16)
+    or (DWORD(Ord(S[P1 + 3])) shl 24);
+end;
 
-  PrefixUpper := Uppercase(AppRootPrefix);
-  PrefixLower := Lowercase(AppRootPrefix);
-  LoadUninstallManifest();
-  AddedCount := 0;
+function ReadInt32LEAnsi(const S: AnsiString; P1: Integer): Integer;
+var
+  U: DWORD;
+begin
+  U := ReadUInt32LEAnsi(S, P1);
+  if U <= $7FFFFFFF then
+    Result := Integer(U)
+  else
+    Result := -Integer(($FFFFFFFF - U) + 1);
+end;
 
-  for BytePos := 1 to RawLen - (PrefixLen * 2) do
+procedure WriteUInt32LEBytes(var B: array of Byte; ZeroPos: Integer; Val: DWORD);
+begin
+  B[ZeroPos] := Byte(Val and $FF);
+  B[ZeroPos + 1] := Byte((Val shr 8) and $FF);
+  B[ZeroPos + 2] := Byte((Val shr 16) and $FF);
+  B[ZeroPos + 3] := Byte((Val shr 24) and $FF);
+end;
+
+function Crc32AnsiSlice(const S: AnsiString; OneBasedStart, Len: Integer): DWORD;
+var
+  I, J: Integer;
+  C: DWORD;
+begin
+  C := $FFFFFFFF;
+  for I := 0 to Len - 1 do
   begin
-    Code0 := ReadUtf16Code(RawBytes, BytePos);
-    if (Code0 <> Ord(PrefixUpper[1])) and (Code0 <> Ord(PrefixLower[1])) then Continue;
-    Code1 := ReadUtf16Code(RawBytes, BytePos + 2);
-    if Code1 <> Ord(PrefixUpper[2]) then Continue;
-    Code2 := ReadUtf16Code(RawBytes, BytePos + 4);
-    if Code2 <> Ord(PrefixUpper[3]) then Continue;
-
-    Matched := True;
-    for K := 4 to PrefixLen do
+    C := C xor DWORD(Ord(S[OneBasedStart + I]));
+    for J := 0 to 7 do
     begin
-      ChCode := ReadUtf16Code(RawBytes, BytePos + (K - 1) * 2);
-      if (ChCode <> Ord(PrefixUpper[K])) and (ChCode <> Ord(PrefixLower[K])) then
+      if (C and 1) <> 0 then
+        C := (C shr 1) xor $EDB88320
+      else
+        C := C shr 1;
+    end;
+  end;
+  Result := C xor $FFFFFFFF;
+end;
+
+function Crc32ByteSlice(var B: array of Byte; ZeroBasedStart, Len: Integer): DWORD;
+var
+  I, J: Integer;
+  C: DWORD;
+begin
+  C := $FFFFFFFF;
+  for I := 0 to Len - 1 do
+  begin
+    C := C xor DWORD(B[ZeroBasedStart + I]);
+    for J := 0 to 7 do
+    begin
+      if (C and 1) <> 0 then
+        C := (C shr 1) xor $EDB88320
+      else
+        C := C shr 1;
+    end;
+  end;
+  Result := C xor $FFFFFFFF;
+end;
+
+function ReadNullTermAsciiAnsi(const S: AnsiString; OneBasedStart, MaxLen: Integer): String;
+var
+  I: Integer;
+  B: Byte;
+begin
+  Result := '';
+  for I := 0 to MaxLen - 1 do
+  begin
+    B := Byte(Ord(S[OneBasedStart + I]));
+    if B = 0 then Break;
+    Result := Result + Chr(B);
+  end;
+end;
+
+function DecodeInnoLogString(const S: AnsiString; var P1: Integer; Limit1: Integer; var OutStr: String; var HitEndMarker: Boolean): Boolean;
+var
+  Tag, RawLen, ByteLen, K, CodeUnit: Integer;
+begin
+  Result := False;
+  HitEndMarker := False;
+  OutStr := '';
+  if P1 > Limit1 then
+  begin
+    HitEndMarker := True;
+    Exit;
+  end;
+  Tag := Ord(S[P1]);
+  if Tag = $FF then
+  begin
+    HitEndMarker := True;
+    P1 := P1 + 1;
+    Exit;
+  end;
+  if Tag = $FE then
+  begin
+    if P1 + 4 > Limit1 then Exit;
+    RawLen := ReadInt32LEAnsi(S, P1 + 1);
+    P1 := P1 + 5;
+    if RawLen = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if RawLen < 0 then
+    begin
+      ByteLen := -RawLen;
+      if (ByteLen mod 2 <> 0) or (P1 + ByteLen - 1 > Limit1) then Exit;
+      K := 0;
+      while K < ByteLen do
       begin
-        Matched := False;
-        Break;
+        CodeUnit := Ord(S[P1 + K]) + (Ord(S[P1 + K + 1]) shl 8);
+        OutStr := OutStr + Chr(CodeUnit);
+        K := K + 2;
+      end;
+      P1 := P1 + ByteLen;
+      Result := True;
+      Exit;
+    end;
+    if P1 + RawLen - 1 > Limit1 then Exit;
+    for K := 0 to RawLen - 1 do
+      OutStr := OutStr + Chr(Ord(S[P1 + K]));
+    P1 := P1 + RawLen;
+    Result := True;
+    Exit;
+  end;
+  if P1 + Tag > Limit1 then Exit;
+  for K := 1 to Tag do
+    OutStr := OutStr + Chr(Ord(S[P1 + K]));
+  P1 := P1 + 1 + Tag;
+  Result := True;
+end;
+
+function IsLegacyRunDeleteRecord(const Stream: AnsiString; DataStart1, DSize: Integer): Boolean;
+var
+  P1, Limit1: Integer;
+  SubkeyStr, ValNameStr: String;
+  HitEnd: Boolean;
+begin
+  Result := False;
+  Limit1 := DataStart1 + DSize - 1;
+  P1 := DataStart1;
+  if not DecodeInnoLogString(Stream, P1, Limit1, SubkeyStr, HitEnd) then Exit;
+  if not DecodeInnoLogString(Stream, P1, Limit1, ValNameStr, HitEnd) then Exit;
+  Result := (CompareText(Trim(SubkeyStr), RunKey) = 0) and (CompareText(Trim(ValNameStr), 'Qisland') = 0);
+end;
+
+function ParseAndVerifyDatLog(const DatPath: String; var RawOut, StreamOut: AnsiString; var NumRecsOut, CompiledCodeCountOut: Integer; var HasLegacyRunDeleteOut: Boolean; var FileCandidatesOut: TArrayOfString): Boolean;
+var
+  RawLen, EndOff, BlockP1, ChunkSize, StreamLen, RecOffset1, RecType, DSize, Idx, CandCount: Integer;
+  NotSize, BlockCrc, HeaderCrc: DWORD;
+  IdStr, AppIdStr, AppNameStr, FileStr: String;
+  DummyP1: Integer;
+  HitEnd: Boolean;
+begin
+  Result := False;
+  RawOut := '';
+  StreamOut := '';
+  NumRecsOut := 0;
+  CompiledCodeCountOut := 0;
+  HasLegacyRunDeleteOut := False;
+  SetArrayLength(FileCandidatesOut, 0);
+
+  if not FileExists(DatPath) then Exit;
+  if not LoadStringFromFile(DatPath, RawOut) then Exit;
+  RawLen := Length(RawOut);
+  if RawLen < 448 then Exit;
+
+  IdStr := ReadNullTermAsciiAnsi(RawOut, 1, 64);
+  if CompareText(Copy(IdStr, 1, 28), 'Inno Setup Uninstall Log (b)') <> 0 then Exit;
+  AppIdStr := ReadNullTermAsciiAnsi(RawOut, 65, 128);
+  if CompareText(AppIdStr, '{' + '{#AppIdGuid}' + '}') <> 0 then Exit;
+  AppNameStr := ReadNullTermAsciiAnsi(RawOut, 193, 128);
+  if CompareText(AppNameStr, '{#AppName}') <> 0 then Exit;
+
+  NumRecsOut := ReadInt32LEAnsi(RawOut, 325);
+  EndOff := ReadInt32LEAnsi(RawOut, 329);
+  if (NumRecsOut < 0) or (EndOff < 448) or (EndOff > RawLen) then Exit;
+
+  HeaderCrc := ReadUInt32LEAnsi(RawOut, 445);
+  if HeaderCrc <> Crc32AnsiSlice(RawOut, 1, 444) then Exit;
+
+  BlockP1 := 449;
+  while BlockP1 <= EndOff do
+  begin
+    if BlockP1 + 11 > EndOff then Exit;
+    ChunkSize := ReadInt32LEAnsi(RawOut, BlockP1);
+    NotSize := ReadUInt32LEAnsi(RawOut, BlockP1 + 4);
+    BlockCrc := ReadUInt32LEAnsi(RawOut, BlockP1 + 8);
+    if (ChunkSize <= 0) or (ChunkSize > 65536) then Exit;
+    if (DWORD(ChunkSize) xor NotSize) <> $FFFFFFFF then Exit;
+    if BlockP1 + 11 + ChunkSize > EndOff then Exit;
+    if BlockCrc <> Crc32AnsiSlice(RawOut, BlockP1 + 12, ChunkSize) then Exit;
+    StreamOut := StreamOut + Copy(RawOut, BlockP1 + 12, ChunkSize);
+    BlockP1 := BlockP1 + 12 + ChunkSize;
+  end;
+  if BlockP1 <> EndOff + 1 then Exit;
+
+  StreamLen := Length(StreamOut);
+  RecOffset1 := 1;
+  Idx := 0;
+  CandCount := 0;
+  while (Idx < NumRecsOut) and (RecOffset1 + 9 <= StreamLen) do
+  begin
+    RecType := ReadUInt16LEAnsi(StreamOut, RecOffset1);
+    DSize := ReadInt32LEAnsi(StreamOut, RecOffset1 + 6);
+    if (DSize < 0) or (RecOffset1 + 9 + DSize > StreamLen) then Exit;
+    if RecType = $0020 then
+      CompiledCodeCountOut := CompiledCodeCountOut + 1
+    else if RecType = $0089 then
+    begin
+      if IsLegacyRunDeleteRecord(StreamOut, RecOffset1 + 10, DSize) then
+        HasLegacyRunDeleteOut := True;
+    end
+    else if RecType = $0082 then
+    begin
+      DummyP1 := RecOffset1 + 10;
+      if DecodeInnoLogString(StreamOut, DummyP1, RecOffset1 + 9 + DSize, FileStr, HitEnd) then
+      begin
+        if Trim(FileStr) <> '' then
+        begin
+          SetArrayLength(FileCandidatesOut, CandCount + 1);
+          FileCandidatesOut[CandCount] := FileStr;
+          CandCount := CandCount + 1;
+        end;
       end;
     end;
-    if not Matched then Continue;
+    RecOffset1 := RecOffset1 + 10 + DSize;
+    Idx := Idx + 1;
+  end;
+  if Idx <> NumRecsOut then Exit;
+  Result := True;
+end;
 
-    Rel := '';
-    K := BytePos + PrefixLen * 2;
-    while K + 1 <= RawLen do
-    begin
-      ChCode := ReadUtf16Code(RawBytes, K);
-      if IsUninsDatStopChar(ChCode) then Break;
-      Rel := Rel + Chr(ChCode);
-      K := K + 2;
-    end;
-    Rel := Trim(Rel);
-    if Rel = '' then Continue;
-    BaseName := Lowercase(ExtractFileName(Rel));
-    if (BaseName = 'unins000.exe') or (BaseName = 'unins000.dat') or (BaseName = 'unins000.msg') or (BaseName = InstallManifestName) then Continue;
+function ResolveOwnedQislandUninstallerInRoot(const AppNorm: String; RegRoot: Integer; var UninsExe, UninsDat, UninsMsg: String): Boolean;
+var
+  Loc, AppPathVal, UninsStr, ExeNorm, BaseNoExt, DatPath: String;
+  RawOut, StreamOut: AnsiString;
+  NumRecs, CodeCnt: Integer;
+  HasLegacy: Boolean;
+  Cands: TArrayOfString;
+begin
+  Result := False;
+  UninsExe := '';
+  UninsDat := '';
+  UninsMsg := '';
+  if AppNorm = '' then Exit;
+  if not RegQueryStringValue(RegRoot, UninstallRegSubkey, 'UninstallString', UninsStr) then Exit;
+  ExeNorm := NormalizeFullPath(ExtractExeFromCommand(UninsStr));
+  if ExeNorm = '' then Exit;
+  if not IsSameExePath(AddBackslash(ExtractFileDir(ExeNorm)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
+  if not IsUninstallerExeName(ExtractFileName(ExeNorm)) then Exit;
 
-    if IsSafeManifestRelPath(Rel, AppRootPrefix, ResolvedFull) and FileExists(ResolvedFull) then
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'InstallLocation', Loc) and (Trim(Loc) <> '') then
+    if not IsSameExePath(AddBackslash(Loc) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'Inno Setup: App Path', AppPathVal) and (Trim(AppPathVal) <> '') then
+    if not IsSameExePath(AddBackslash(AppPathVal) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
+
+  BaseNoExt := Copy(ExeNorm, 1, Length(ExeNorm) - 4);
+  DatPath := BaseNoExt + '.dat';
+  if (not FileExists(ExeNorm)) or (not FileExists(DatPath)) then Exit;
+  if not ParseAndVerifyDatLog(DatPath, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then Exit;
+
+  UninsExe := ExeNorm;
+  UninsDat := DatPath;
+  UninsMsg := BaseNoExt + '.msg';
+  Result := True;
+end;
+
+function ResolveOwnedQislandUninstaller(const AppNorm: String; var MatchedRoot: Integer; var UninsExe, UninsDat, UninsMsg: String): Boolean;
+begin
+  MatchedRoot := HKCU;
+  if ResolveOwnedQislandUninstallerInRoot(AppNorm, HKCU, UninsExe, UninsDat, UninsMsg) then
+  begin
+    MatchedRoot := HKCU;
+    Result := True;
+    Exit;
+  end;
+  if ResolveOwnedQislandUninstallerInRoot(AppNorm, HKLM, UninsExe, UninsDat, UninsMsg) then
+  begin
+    MatchedRoot := HKLM;
+    Result := True;
+    Exit;
+  end;
+  Result := False;
+end;
+
+function EnsureManifestFromCandidates(const AppNorm: String; const FileCandidates: TArrayOfString): Boolean;
+var
+  AppRootPrefix, ManifestPath, TmpPath, BakPath, CandFull, RelCand, ResolvedFull, Sha, BaseName, RelOut: String;
+  I, ExistingCount, MatchLen: Integer;
+  AddedNew: Boolean;
+  JsonLines: TArrayOfString;
+begin
+  Result := False;
+  AppRootPrefix := AddBackslash(AppNorm);
+  ManifestPath := AppRootPrefix + InstallManifestName;
+  LoadUninstallManifest();
+  if FileExists(ManifestPath) and (not UninstallManifestValid) then
+  begin
+    SetArrayLength(UninstallManifestEntries, 0);
+    Exit;
+  end;
+  ExistingCount := GetArrayLength(UninstallManifestEntries);
+  AddedNew := False;
+
+  for I := 0 to GetArrayLength(FileCandidates) - 1 do
+  begin
+    CandFull := NormalizeFullPath(FileCandidates[I]);
+    if (Length(CandFull) > Length(AppRootPrefix))
+      and (CompareText(Copy(CandFull, 1, Length(AppRootPrefix)), AppRootPrefix) = 0) then
     begin
-      if not ContainsManifestEntry(ResolvedFull) then
+      RelCand := Copy(CandFull, Length(AppRootPrefix) + 1, Length(CandFull) - Length(AppRootPrefix));
+      if IsSafeManifestRelPath(RelCand, AppRootPrefix, ResolvedFull) then
       begin
-        Sha := Lowercase(GetSHA256OfFile(ResolvedFull));
-        if IsValidSha256Hex(Sha) then
+        BaseName := Lowercase(ExtractFileName(ResolvedFull));
+        if IsUninstallerSidecarFile(BaseName) or (BaseName = InstallManifestName) then Continue;
+        if FileExists(ResolvedFull) and (not ContainsManifestEntry(ResolvedFull)) then
         begin
-          AppendManifestEntry(ResolvedFull, Sha);
-          AddedCount := AddedCount + 1;
+          Sha := Lowercase(GetSHA256OfFile(ResolvedFull));
+          if IsValidSha256Hex(Sha) then
+          begin
+            AppendManifestEntry(ResolvedFull, Sha);
+            AddedNew := True;
+          end;
         end;
       end;
     end;
   end;
 
-  if AddedCount > 0 then
+  if (not AddedNew) and ((ExistingCount = 0) or FileExists(ManifestPath)) then
   begin
-    MatchLen := GetArrayLength(UninstallManifestEntries);
-    SetArrayLength(JsonLines, MatchLen + 6);
-    JsonLines[0] := '{';
-    JsonLines[1] := '  "format": "qisland-files/1",';
-    JsonLines[2] := '  "version": "5.2.0-migrated",';
-    JsonLines[3] := '  "files": [';
-    for I := 0 to MatchLen - 1 do
+    SetArrayLength(UninstallManifestEntries, 0);
+    UninstallManifestValid := False;
+    Result := True;
+    Exit;
+  end;
+
+  MatchLen := GetArrayLength(UninstallManifestEntries);
+  if MatchLen = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  SetArrayLength(JsonLines, MatchLen + 6);
+  JsonLines[0] := '{';
+  JsonLines[1] := '  "format": "qisland-files/1",';
+  JsonLines[2] := '  "version": "5.2.0-migrated",';
+  JsonLines[3] := '  "files": [';
+  for I := 0 to MatchLen - 1 do
+  begin
+    RelOut := Copy(UninstallManifestEntries[I].FullPath, Length(AppRootPrefix) + 1, Length(UninstallManifestEntries[I].FullPath) - Length(AppRootPrefix));
+    if I < MatchLen - 1 then
+      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"},'
+    else
+      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"}';
+  end;
+  JsonLines[4 + MatchLen] := '  ]';
+  JsonLines[5 + MatchLen] := '}';
+
+  TmpPath := ManifestPath + '.tmp';
+  BakPath := ManifestPath + '.bak';
+  if FileExists(TmpPath) then DeleteFile(TmpPath);
+  if FileExists(BakPath) then DeleteFile(BakPath);
+  if not SaveStringsToUTF8File(TmpPath, JsonLines, False) then
+  begin
+    DeleteFile(TmpPath);
+    SetArrayLength(UninstallManifestEntries, 0);
+    UninstallManifestValid := False;
+    Exit;
+  end;
+
+  if FileExists(ManifestPath) then
+  begin
+    if not RenameFile(ManifestPath, BakPath) then
     begin
-      RelOut := Copy(UninstallManifestEntries[I].FullPath, Length(AppRootPrefix) + 1, Length(UninstallManifestEntries[I].FullPath) - Length(AppRootPrefix));
-      if I < MatchLen - 1 then
-        JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"},'
-      else
-        JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"}';
+      DeleteFile(TmpPath);
+      SetArrayLength(UninstallManifestEntries, 0);
+      UninstallManifestValid := False;
+      Exit;
     end;
-    JsonLines[4 + MatchLen] := '  ]';
-    JsonLines[5 + MatchLen] := '}';
-    SaveStringsToUTF8File(AppRootPrefix + InstallManifestName, JsonLines, False);
+  end;
+  if RenameFile(TmpPath, ManifestPath) then
+  begin
+    if FileExists(BakPath) then DeleteFile(BakPath);
+    LoadUninstallManifest();
+    Result := UninstallManifestValid;
+  end
+  else
+  begin
+    DeleteFile(TmpPath);
+    if FileExists(BakPath) and (not FileExists(ManifestPath)) then
+      RenameFile(BakPath, ManifestPath);
   end;
   SetArrayLength(UninstallManifestEntries, 0);
   UninstallManifestValid := False;
 end;
 
-function IsCurrentCleanUninstallerRecorded(const AppNorm: String): Boolean;
+function WriteByteArrayToFile(const FilePath: String; var Data: array of Byte; TotalLen: Integer): Boolean;
+var
+  H: THandle;
+  Written: DWORD;
+begin
+  Result := False;
+  if TotalLen <= 0 then Exit;
+  if FileExists(FilePath) then
+    if not DeleteFile(FilePath) then Exit;
+  H := CreateFileW(FilePath, $40000000, 0, 0, 2, $80, 0);
+  if (H = 0) or (H = INVALID_HANDLE_VALUE_U32) or (H = THandle(-1)) then Exit;
+  try
+    if WriteFileBytes(H, Data[0], DWORD(TotalLen), Written, 0) then
+      Result := Written = DWORD(TotalLen);
+  finally
+    CloseHandle(H);
+  end;
+end;
+
+function BuildAndWriteSanitizedDat(const OrigRaw, OrigStream: AnsiString; OrigNumRecs, CompiledCodeCount: Integer; const OutDatPath: String): Boolean;
+var
+  CleanStream, OutBuf: array of Byte;
+  RecOff1, StreamLen, RecType, DSize, Idx, SeenCode, CleanPos, KeepRecs, K, I, ChunkCnt, TotalFileLen, StreamCursor, OutCursor, CLen: Integer;
+  ChunkCrc, HdrCrc: DWORD;
+begin
+  Result := False;
+  StreamLen := Length(OrigStream);
+  SetArrayLength(CleanStream, StreamLen);
+  CleanPos := 0;
+  RecOff1 := 1;
+  Idx := 0;
+  SeenCode := 0;
+  KeepRecs := 0;
+
+  while (Idx < OrigNumRecs) and (RecOff1 + 9 <= StreamLen) do
+  begin
+    RecType := ReadUInt16LEAnsi(OrigStream, RecOff1);
+    DSize := ReadInt32LEAnsi(OrigStream, RecOff1 + 6);
+    if (DSize < 0) or (RecOff1 + 9 + DSize > StreamLen) then Exit;
+    Idx := Idx + 1;
+
+    if RecType = $0089 then
+    begin
+      if IsLegacyRunDeleteRecord(OrigStream, RecOff1 + 10, DSize) then
+      begin
+        RecOff1 := RecOff1 + 10 + DSize;
+        Continue;
+      end;
+    end
+    else if RecType = $0020 then
+    begin
+      SeenCode := SeenCode + 1;
+      if (CompiledCodeCount > 1) and (SeenCode < CompiledCodeCount) then
+      begin
+        RecOff1 := RecOff1 + 10 + DSize;
+        Continue;
+      end;
+    end;
+
+    for K := 0 to 9 + DSize do
+    begin
+      CleanStream[CleanPos] := Byte(Ord(OrigStream[RecOff1 + K]));
+      CleanPos := CleanPos + 1;
+    end;
+    KeepRecs := KeepRecs + 1;
+    RecOff1 := RecOff1 + 10 + DSize;
+  end;
+  if (Idx <> OrigNumRecs) or (CleanPos <= 0) then Exit;
+
+  ChunkCnt := (CleanPos + 4095) div 4096;
+  TotalFileLen := 448 + ChunkCnt * 12 + CleanPos;
+  SetArrayLength(OutBuf, TotalFileLen);
+
+  for I := 0 to 443 do
+    OutBuf[I] := Byte(Ord(OrigRaw[I + 1]));
+  WriteUInt32LEBytes(OutBuf, 324, DWORD(KeepRecs));
+  WriteUInt32LEBytes(OutBuf, 328, DWORD(TotalFileLen));
+  HdrCrc := Crc32ByteSlice(OutBuf, 0, 444);
+  WriteUInt32LEBytes(OutBuf, 444, HdrCrc);
+
+  StreamCursor := 0;
+  OutCursor := 448;
+  while StreamCursor < CleanPos do
+  begin
+    CLen := CleanPos - StreamCursor;
+    if CLen > 4096 then CLen := 4096;
+    for K := 0 to CLen - 1 do
+      OutBuf[OutCursor + 12 + K] := CleanStream[StreamCursor + K];
+    ChunkCrc := Crc32ByteSlice(OutBuf, OutCursor + 12, CLen);
+    WriteUInt32LEBytes(OutBuf, OutCursor, DWORD(CLen));
+    WriteUInt32LEBytes(OutBuf, OutCursor + 4, DWORD(CLen) xor $FFFFFFFF);
+    WriteUInt32LEBytes(OutBuf, OutCursor + 8, ChunkCrc);
+    StreamCursor := StreamCursor + CLen;
+    OutCursor := OutCursor + 12 + CLen;
+  end;
+
+  Result := WriteByteArrayToFile(OutDatPath, OutBuf, TotalFileLen);
+end;
+
+function FindNextFreeUninstallerSlot(const AppNorm: String; var NewExe, NewDat, NewMsg: String): Boolean;
+var
+  I: Integer;
+  NumStr, CandExe, CandDat, CandMsg: String;
+begin
+  Result := False;
+  NewExe := '';
+  NewDat := '';
+  NewMsg := '';
+  for I := 0 to 99 do
+  begin
+    NumStr := IntToStr(I);
+    while Length(NumStr) < 3 do NumStr := '0' + NumStr;
+    CandExe := AddBackslash(AppNorm) + 'unins' + NumStr + '.exe';
+    CandDat := AddBackslash(AppNorm) + 'unins' + NumStr + '.dat';
+    CandMsg := AddBackslash(AppNorm) + 'unins' + NumStr + '.msg';
+    if (not FileExists(CandExe)) and (not FileExists(CandDat)) and (not FileExists(CandMsg)) then
+    begin
+      NewExe := CandExe;
+      NewDat := CandDat;
+      NewMsg := CandMsg;
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function IsCurrentCleanUninstallerRecordedInRoot(const AppNorm: String; RegRoot: Integer): Boolean;
 var
   VClean, VDir, VVer: String;
 begin
-  Result := RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean', VClean)
+  Result := RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerClean', VClean)
     and (Trim(VClean) = '1')
-    and RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', VDir)
+    and RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerDir', VDir)
     and IsSameExePath(AddBackslash(VDir) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}')
-    and RegQueryStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', VVer)
+    and RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerVersion', VVer)
     and (Trim(VVer) <> '')
     and (Trim(VVer) <> '5.2.0');
 end;
 
-{ 消除旧版 Setup（v5.2.0）在 unins000.dat 遗留的 Run\Qisland uninsdeletevalue：迁移已登记应用文件至 qisland-files.json 后重置卸载器日志 }
+procedure ClearUninstallerRecordInRoot(RegRoot: Integer);
+begin
+  RegDeleteValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerVersion');
+  RegDeleteValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerDir');
+  RegDeleteValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerClean');
+end;
+
+function CleanupOrphanedOwnedUninstallers(const AppNorm, KeepDatPath: String): Boolean;
+var
+  I, NumRecs, CodeCnt: Integer;
+  NumStr, CandDat, CandExe, CandMsg: String;
+  RawOut, StreamOut: AnsiString;
+  HasLegacy: Boolean;
+  Cands: TArrayOfString;
+begin
+  Result := True;
+  for I := 0 to 99 do
+  begin
+    NumStr := IntToStr(I);
+    while Length(NumStr) < 3 do NumStr := '0' + NumStr;
+    CandDat := AddBackslash(AppNorm) + 'unins' + NumStr + '.dat';
+    if not FileExists(CandDat) then Continue;
+    if IsSameExePath(CandDat, KeepDatPath) then Continue;
+    if ParseAndVerifyDatLog(CandDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then
+    begin
+      CandExe := AddBackslash(AppNorm) + 'unins' + NumStr + '.exe';
+      CandMsg := AddBackslash(AppNorm) + 'unins' + NumStr + '.msg';
+      if not DeleteFile(CandDat) then Result := False;
+      if FileExists(CandExe) and (not DeleteFile(CandExe)) then Result := False;
+      if FileExists(CandMsg) and (not DeleteFile(CandMsg)) then Result := False;
+    end;
+  end;
+end;
+
+{ 确认归属后再迁移：仅在 Windows 卸载入口、Qisland AppId 与规范化目录共同证实归属本安装时，提取结构化文件记录，不提前删除旧卸载器 }
 procedure MigrateLegacyUninstallLog();
 var
-  AppNorm, DatPath, ExePath, MsgPath: String;
+  AppNorm, OldExe, OldDat, OldMsg: String;
+  OldRoot, NumRecs, CodeCnt: Integer;
+  RawOut, StreamOut: AnsiString;
+  HasLegacy: Boolean;
+  Cands: TArrayOfString;
 begin
   LegacyLogResetOk := True;
+  ManifestMigrationOk := True;
+  PreInstallOwnedUninstaller := False;
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   if AppNorm = '' then Exit;
-  DatPath := AddBackslash(AppNorm) + 'unins000.dat';
-  ExePath := AddBackslash(AppNorm) + 'unins000.exe';
-  MsgPath := AddBackslash(AppNorm) + 'unins000.msg';
-  if not FileExists(DatPath) then Exit;
-  if IsCurrentCleanUninstallerRecorded(AppNorm) then Exit;
 
-  MigrateLegacyFilesFromUninstallLog(DatPath, AppNorm);
-  DeleteFile(DatPath);
-  if FileExists(ExePath) then DeleteFile(ExePath);
-  if FileExists(MsgPath) then DeleteFile(MsgPath);
-  LegacyLogResetOk := (not FileExists(DatPath)) and (not FileExists(ExePath));
+  if not ResolveOwnedQislandUninstaller(AppNorm, OldRoot, OldExe, OldDat, OldMsg) then Exit;
+  PreInstallOwnedUninstaller := True;
+
+  if not ParseAndVerifyDatLog(OldDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then
+  begin
+    ManifestMigrationOk := False;
+    Exit;
+  end;
+
+  if HasLegacy or (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, OldRoot)) then
+    ManifestMigrationOk := EnsureManifestFromCandidates(AppNorm, Cands);
+end;
+
+procedure CleanupFailedStagedUninstaller(const TmpDatPath, NewExe, NewDat, NewMsg: String);
+begin
+  if FileExists(TmpDatPath) then DeleteFile(TmpDatPath);
+  if (NewDat <> '') and FileExists(NewDat) then DeleteFile(NewDat);
+  if (NewExe <> '') and FileExists(NewExe) then DeleteFile(NewExe);
+  if (NewMsg <> '') and FileExists(NewMsg) then DeleteFile(NewMsg);
 end;
 
 procedure WriteUninstallerRecord();
 var
-  AppNorm, UninsStr, ExeFromReg, ExpectedUnins, DatPath: String;
+  AppNorm, ActExe, ActDat, ActMsg, NewExe, NewDat, NewMsg, TmpDatPath: String;
+  OrigUninsStr, OrigQuietStr, VerifyUninsStr, VerifyDatPath: String;
+  ActRoot, NumRecs, CodeCnt, VerifyNumRecs, VerifyCodeCnt: Integer;
+  RawOut, StreamOut, VerifyRaw, VerifyStream: AnsiString;
+  HasLegacy, VerifyHasLegacy, HadUnins, HadQuiet, NeedsSwitch, OrphanCleanOk: Boolean;
+  Cands, VerifyCands: TArrayOfString;
 begin
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   if AppNorm = '' then Exit;
-  ExpectedUnins := AddBackslash(AppNorm) + 'unins000.exe';
-  DatPath := AddBackslash(AppNorm) + 'unins000.dat';
-  ExeFromReg := '';
-  if RegQueryStringValue(HKCU, UninstallRegSubkey, 'UninstallString', UninsStr) then
-    ExeFromReg := ExtractExeFromCommand(UninsStr);
 
-  if LegacyLogResetOk and FileExists(ExpectedUnins) and FileExists(DatPath) and IsSameExePath(ExeFromReg, ExpectedUnins) then
+  if not ResolveOwnedQislandUninstaller(AppNorm, ActRoot, ActExe, ActDat, ActMsg) then
   begin
-    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
-    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
-    RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean', '1');
+    ClearUninstallerRecordInRoot(HKCU);
+    ClearUninstallerRecordInRoot(HKLM);
+    Exit;
+  end;
+
+  if not ParseAndVerifyDatLog(ActDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then
+  begin
+    ClearUninstallerRecordInRoot(ActRoot);
+    Exit;
+  end;
+
+  if (not ManifestMigrationOk) or HasLegacy or (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, ActRoot)) then
+    ManifestMigrationOk := EnsureManifestFromCandidates(AppNorm, Cands);
+
+  if not ManifestMigrationOk then
+  begin
+    ClearUninstallerRecordInRoot(ActRoot);
+    Exit;
+  end;
+
+  NeedsSwitch := HasLegacy or ((CodeCnt > 1) and (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, ActRoot)));
+  if NeedsSwitch then
+  begin
+    LegacyLogResetOk := False;
+    if not FindNextFreeUninstallerSlot(AppNorm, NewExe, NewDat, NewMsg) then
+    begin
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    TmpDatPath := AddBackslash(AppNorm) + 'qisland-unins-staged.tmp';
+    if not BuildAndWriteSanitizedDat(RawOut, StreamOut, NumRecs, CodeCnt, TmpDatPath) then
+    begin
+      CleanupFailedStagedUninstaller(TmpDatPath, '', '', '');
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if not CopyFile(ActExe, NewExe, True) then
+    begin
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if FileExists(ActMsg) and (not CopyFile(ActMsg, NewMsg, True)) then
+    begin
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if not RenameFile(TmpDatPath, NewDat) then
+    begin
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if (not FileExists(NewExe))
+      or (not ParseAndVerifyDatLog(NewDat, VerifyRaw, VerifyStream, VerifyNumRecs, VerifyCodeCnt, VerifyHasLegacy, VerifyCands))
+      or VerifyHasLegacy then
+    begin
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    HadUnins := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
+    HadQuiet := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
+    if (not RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', '"' + NewExe + '"'))
+      or (HadQuiet and (not RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', '"' + NewExe + '" /SILENT'))) then
+    begin
+      if HadUnins then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
+      if HadQuiet then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if (not RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', VerifyUninsStr))
+      or (not IsSameExePath(ExtractExeFromCommand(VerifyUninsStr), NewExe)) then
+    begin
+      if HadUnins then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
+      if HadQuiet then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
+      CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+
+    if FileExists(ActDat) then DeleteFile(ActDat);
+    if FileExists(ActExe) then DeleteFile(ActExe);
+    if FileExists(ActMsg) then DeleteFile(ActMsg);
+    ActExe := NewExe;
+    ActDat := NewDat;
+    ActMsg := NewMsg;
+  end;
+
+  OrphanCleanOk := CleanupOrphanedOwnedUninstallers(AppNorm, ActDat);
+  LegacyLogResetOk := ResolveOwnedQislandUninstallerInRoot(AppNorm, ActRoot, NewExe, VerifyDatPath, NewMsg)
+    and IsSameExePath(NewExe, ActExe)
+    and ParseAndVerifyDatLog(VerifyDatPath, VerifyRaw, VerifyStream, VerifyNumRecs, VerifyCodeCnt, VerifyHasLegacy, VerifyCands)
+    and (not VerifyHasLegacy)
+    and OrphanCleanOk
+    and ManifestMigrationOk;
+
+  if LegacyLogResetOk then
+  begin
+    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
+    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
+    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerClean', '1');
   end
   else
-  begin
-    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion');
-    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir');
-    RegDeleteValue(HKCU, UninstallRegSubkey, 'QislandUninstallerClean');
-  end;
+    ClearUninstallerRecordInRoot(ActRoot);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
