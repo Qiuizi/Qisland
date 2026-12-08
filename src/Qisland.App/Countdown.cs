@@ -81,7 +81,8 @@ internal interface IAutostartEnv
 {
     string ExePath { get; }
     string UserName { get; }
-    string OffFlagPath { get; }
+    string StatePath { get; }
+    string LegacyOffFlagPath { get; }
     string TaskXmlTempPath { get; }
     bool FileExists(string path);
     string? ReadFile(string path);
@@ -104,7 +105,8 @@ internal sealed class WindowsAutostartEnv : IAutostartEnv
 
     public string ExePath => Environment.ProcessPath!;
     public string UserName => System.Security.Principal.WindowsIdentity.GetCurrent().Name;
-    public string OffFlagPath => Path.Combine(App.DataDir, "autostart.off");
+    public string StatePath => Path.Combine(App.DataDir, AutostartOffPolicy.StateFileName);
+    public string LegacyOffFlagPath => Path.Combine(App.DataDir, AutostartOffPolicy.LegacyOffFileName);
     public string TaskXmlTempPath => Path.Combine(App.DataDir, "autostart-task.xml");
     public bool FileExists(string path) => File.Exists(path);
     public string? ReadFile(string path) { try { return File.Exists(path) ? File.ReadAllText(path, System.Text.Encoding.UTF8) : null; } catch { return null; } }
@@ -233,35 +235,23 @@ internal sealed class AutostartService(IAutostartEnv env)
         catch (Exception ex) { env.Log("自启 Run 键: " + ex.Message); return false; }
     }
 
-    private void ClearOffForCurrent()
+    private void MarkStateForCurrent(bool enabled)
     {
-        try
-        {
-            var cur = env.ReadFile(env.OffFlagPath);
-            var (content, deleteFile) = AutostartOffPolicy.RemoveEntry(cur, env.ExePath);
-            if (deleteFile) env.DeleteFile(env.OffFlagPath);
-            else if (content != null) env.WriteFile(env.OffFlagPath, content);
-        }
-        catch { }
-    }
-
-    private void MarkOffForCurrent()
-    {
-        var cur = env.ReadFile(env.OffFlagPath);
-        env.WriteFile(env.OffFlagPath, AutostartOffPolicy.AddEntry(cur, env.ExePath));
+        var cur = env.ReadFile(env.StatePath);
+        env.WriteFile(env.StatePath, AutostartOffPolicy.SetEntry(cur, env.ExePath, enabled));
     }
 
     public void Set(bool on)
     {
         if (on)
         {
-            ClearOffForCurrent();
+            MarkStateForCurrent(enabled: true);
             if (CreateTask()) { SetRun(false); env.Log("自启：已改为登录计划任务"); }
             else SetRun(true);
         }
         else
         {
-            MarkOffForCurrent();
+            MarkStateForCurrent(enabled: false);
             SetRun(false);
             if (TaskOk()) env.RunElevatedSchtasks($"/delete /tn \\{TaskName} /f");
         }
@@ -274,18 +264,20 @@ internal sealed class AutostartService(IAutostartEnv env)
             var task = ClassifyCurrentTask();
             var run = env.ReadRunValue();
             var hasActive = task == TaskTarget.Current || AutostartPolicy.SamePath(AutostartPolicy.ExePathOf(run), env.ExePath);
-            var offContent = env.ReadFile(env.OffFlagPath);
-            if (AutostartOffPolicy.ShouldMigrateLegacy(offContent, env.ExePath, hasActive))
+            var stateContent = env.ReadFile(env.StatePath);
+            var legacyExists = env.FileExists(env.LegacyOffFlagPath);
+            var legacyContent = legacyExists ? env.ReadFile(env.LegacyOffFlagPath) : null;
+            var (offForCurrent, shouldPersist, newState) = AutostartOffPolicy.EvaluateForCurrent(
+                stateContent, legacyExists, legacyContent, env.ExePath, hasActive);
+            if (shouldPersist && newState != null)
             {
-                offContent = AutostartOffPolicy.AddEntry(null, env.ExePath);
                 try
                 {
-                    env.WriteFile(env.OffFlagPath, offContent);
-                    env.Log("自启：已迁移旧版全局关闭标记为当前安装归属");
+                    env.WriteFile(env.StatePath, newState);
+                    env.Log("自启：已把旧版全局标记按当前安装归属迁移到 autostart.state（保留旧版 autostart.off）");
                 }
                 catch { }
             }
-            var offForCurrent = AutostartOffPolicy.IsDisabledFor(offContent, env.ExePath, hasActive);
             switch (AutostartPolicy.DecideRun(offForCurrent, task, run, env.ExePath, env.FileExists))
             {
                 case RunAction.Delete:

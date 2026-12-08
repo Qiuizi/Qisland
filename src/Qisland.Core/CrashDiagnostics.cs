@@ -196,13 +196,18 @@ public static class AutostartPolicy
 }
 
 /// <summary>
-/// autostart.off 归属策略：每行一个规范化的 Qisland.exe 完整路径；
-/// 兼容并迁移旧版空文件（0 字节全局关闭标记）：
-/// · 若当前安装已启用自启（Run 或 Task 指向自己），说明它并不处于禁用态，绝不删除自己；
-/// · 否则视为旧版单安装遗留关闭标记，迁移为只包含当前 exe 路径的逐安装记录。
+/// 跨版本隔离的逐安装自启状态（autostart.state）：放在旧版（v5.2.0）看不到的独立文件名里，
+/// 每行记一条 on|路径 或 off|路径，绝不主动写入或删除旧版共享的 autostart.off。
+/// · 若当前安装已在 autostart.state 里有明确记录（on/off），直接按该记录判断（不再受旧版 autostart.off 影响）；
+/// · 若尚未记录而旧版 autostart.off 存在（归属不明）：已有有效 Run/Task 的安装记为 on；没有活动自启的迁移为 off，且原封保留 autostart.off 给仍在使用的旧版安装。
 /// </summary>
+public enum PerInstallAutostartFlag { Unset, Disabled, Enabled }
+
 public static class AutostartOffPolicy
 {
+    public const string StateFileName = SetupInfo.AutostartStateFileName;
+    public const string LegacyOffFileName = SetupInfo.LegacyAutostartOffFileName;
+
     public static string? NormalizeKey(string? exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath)) return null;
@@ -210,7 +215,40 @@ public static class AutostartOffPolicy
         catch { return null; }
     }
 
-    public static (bool IsLegacyEmpty, List<string> Entries) Parse(string? content)
+    public static List<(bool Enabled, string ExePath)> ParseStateFile(string? content)
+    {
+        var entries = new List<(bool Enabled, string ExePath)>();
+        if (content is null) return entries;
+        foreach (var raw in content.Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = raw.Trim();
+            if (t.Length == 0) continue;
+            bool on;
+            string path;
+            if (t.StartsWith("off|", StringComparison.OrdinalIgnoreCase))
+            {
+                on = false;
+                path = t[4..].Trim();
+            }
+            else if (t.StartsWith("on|", StringComparison.OrdinalIgnoreCase))
+            {
+                on = true;
+                path = t[3..].Trim();
+            }
+            else
+            {
+                on = false;
+                path = t;
+            }
+            if (path.Length == 0) continue;
+            var idx = entries.FindIndex(x => AutostartPolicy.SamePath(x.ExePath, path));
+            if (idx >= 0) entries[idx] = (on, NormalizeKey(path) ?? path);
+            else entries.Add((on, NormalizeKey(path) ?? path));
+        }
+        return entries;
+    }
+
+    public static (bool IsLegacyEmpty, List<string> Entries) ParseLegacyOffFile(string? content)
     {
         if (content is null) return (false, []);
         var entries = new List<string>();
@@ -224,31 +262,64 @@ public static class AutostartOffPolicy
         return entries.Count == 0 ? (true, entries) : (false, entries);
     }
 
-    public static bool IsDisabledFor(string? content, string currentExe, bool hasActiveCurrentAutostart)
+    public static PerInstallAutostartFlag StateFor(string? stateContent, string currentExe)
     {
-        var (isLegacy, entries) = Parse(content);
-        if (isLegacy) return !hasActiveCurrentAutostart;
-        return entries.Any(e => AutostartPolicy.SamePath(e, currentExe));
+        var entries = ParseStateFile(stateContent);
+        var idx = entries.FindIndex(x => AutostartPolicy.SamePath(x.ExePath, currentExe));
+        if (idx < 0) return PerInstallAutostartFlag.Unset;
+        return entries[idx].Enabled ? PerInstallAutostartFlag.Enabled : PerInstallAutostartFlag.Disabled;
     }
 
-    public static bool ShouldMigrateLegacy(string? content, string currentExe, bool hasActiveCurrentAutostart) =>
-        Parse(content).IsLegacyEmpty && !hasActiveCurrentAutostart && NormalizeKey(currentExe) is not null;
-
-    public static string AddEntry(string? existingContent, string currentExe)
+    public static (bool Disabled, bool ShouldPersistState, string? NewStateContent) EvaluateForCurrent(
+        string? stateContent,
+        bool legacyOffExists,
+        string? legacyOffContent,
+        string currentExe,
+        bool hasActiveCurrentAutostart)
     {
-        var (_, entries) = Parse(existingContent);
+        var explicitFlag = StateFor(stateContent, currentExe);
+        if (explicitFlag == PerInstallAutostartFlag.Disabled) return (true, false, null);
+        if (explicitFlag == PerInstallAutostartFlag.Enabled) return (false, false, null);
+
+        if (!legacyOffExists) return (false, false, null);
+
+        var (isLegacyEmpty, legacyEntries) = ParseLegacyOffFile(legacyOffContent);
+        if (!isLegacyEmpty)
+        {
+            // 若是 1009258 过渡期写入了明确路径列表的 autostart.off：只对命中的路径按禁用迁移，其他路径记为不禁用
+            var listedOff = legacyEntries.Any(p => AutostartPolicy.SamePath(p, currentExe));
+            return (listedOff, true, SetEntry(stateContent, currentExe, enabled: !listedOff));
+        }
+
+        // 旧版 v5.2.0 写入的空 autostart.off（归属不明）：已有活动自启的当前安装记为 on，无活动自启的迁移为 off；一律原封保留 autostart.off 给仍在使用的旧版安装
+        var keepEnabled = hasActiveCurrentAutostart;
+        return (!keepEnabled, true, SetEntry(stateContent, currentExe, enabled: keepEnabled));
+    }
+
+    public static string SetEntry(string? existingStateContent, string currentExe, bool enabled)
+    {
+        var entries = ParseStateFile(existingStateContent);
         var key = NormalizeKey(currentExe) ?? currentExe.Trim();
-        if (!entries.Any(e => AutostartPolicy.SamePath(e, key)))
-            entries.Add(key);
-        return string.Join("\n", entries) + "\n";
+        var idx = entries.FindIndex(x => AutostartPolicy.SamePath(x.ExePath, key));
+        if (idx >= 0) entries[idx] = (enabled, key);
+        else entries.Add((enabled, key));
+        return string.Join("\n", entries.Select(e => (e.Enabled ? "on|" : "off|") + e.ExePath)) + "\n";
     }
 
-    public static (string? Content, bool DeleteFile) RemoveEntry(string? existingContent, string currentExe)
+    public static (string? Content, bool DeleteFile) RemoveEntry(string? existingStateContent, string currentExe)
     {
-        var (isLegacy, entries) = Parse(existingContent);
-        if (existingContent is null) return (null, false);
-        if (isLegacy) return (null, true);
-        var remaining = entries.Where(e => !AutostartPolicy.SamePath(e, currentExe)).ToList();
-        return remaining.Count == 0 ? (null, true) : (string.Join("\n", remaining) + "\n", false);
+        if (existingStateContent is null) return (null, false);
+        var remaining = ParseStateFile(existingStateContent)
+            .Where(e => !AutostartPolicy.SamePath(e.ExePath, currentExe))
+            .ToList();
+        return remaining.Count == 0
+            ? (null, true)
+            : (string.Join("\n", remaining.Select(e => (e.Enabled ? "on|" : "off|") + e.ExePath)) + "\n", false);
     }
+
+    // 保留旧方法签名以便最小兼容：全部转接到 autostart.state / legacy 解析语义
+    public static (bool IsLegacyEmpty, List<string> Entries) Parse(string? content) => ParseLegacyOffFile(content);
+    public static bool IsDisabledFor(string? stateContent, string currentExe, bool hasActiveCurrentAutostart) =>
+        StateFor(stateContent, currentExe) == PerInstallAutostartFlag.Disabled;
+    public static string AddEntry(string? existingContent, string currentExe) => SetEntry(existingContent, currentExe, enabled: false);
 }

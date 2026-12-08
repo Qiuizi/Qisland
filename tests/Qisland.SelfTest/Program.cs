@@ -1041,12 +1041,14 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("#elif FileExists(AddBackslash(SourcePath) + \"Languages\\ChineseSimplified.isl\")") && File.Exists(zhIsl) && File.ReadAllText(zhIsl).Contains("LanguageID=$0804"), "仓库附带简体中文 .isl（官方 Inno Setup 安装包不带），编译器没有时自动改用它");
         Check(Has("chinesesimplified.TaskAutostart=") && Has("english.TaskAutostart=") && Has("chinesesimplified.AskDeleteData=") && Has("english.AskDeleteData="), "自定义文案中英文都有");
         Check(Has("Name: \"desktopicon\";") && Has("Flags: unchecked") && Has("Name: \"autostart\";"), "勾选：桌面快捷方式（默认不勾）、开机自启");
-        Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Check: CanClaimRunAutostart") && !Has("Flags: uninsdeletevalue") && Has("RemoveRunValueIfOurs") && Has("RemoveLogonTaskIfOurs"), "开机自启按可执行文件归属写入并清理 Run 与计划任务，绝不无条件删除");
-        Check(Has("autostart.off"), "不勾自启时写程序认的关闭标记，第一次启动不会把自己加回去");
+        Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Check: ShouldWriteRunAutostart") && !Has("Flags: uninsdeletevalue") && Has("RemoveRunValueIfOurs") && Has("RemoveLogonTaskIfOurs"), "开机自启按可执行文件归属及静默保留策略写入并清理 Run 与计划任务");
+        Check(Has("AutostartStateName = 'autostart.state'") && Has("AutostartStateSetOurExe") && Has("AutostartStateRemoveOurExe")
+            && Has("PreserveExistingAutostart") && Has("QISLAND_KEEP_AUTOSTART") && Has("HasExplicitTasksParam")
+            && Has("WriteUninstallerRecord") && Has(SetupInfo.UninstallerVersionValue) && Has(SetupInfo.UninstallerDirValue),
+            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启，并写入独立卸载器记录");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
-            && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate")
-            && Has("AutostartOffAddOurExe") && Has("AutostartOffRemoveOurExe"),
-            "装完可勾选启动、Setup 静默升级支持重启、autostart.off 按安装路径归属");
+            && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate"),
+            "装完可勾选启动，Setup 静默升级支持重启");
         Check(Has("{userappdata}\\Qisland") && Has("MB_YESNO or MB_DEFBUTTON2") && Has("not UninstallSilent()"), "卸载时询问是否删数据，默认「否」，静默卸载从不删");
         Check(!Has("{localappdata}\\Qisland'") && !Has("DelTree(ExpandConstant('{localappdata}"), "不会去删 %LOCALAPPDATA% 下的其他东西");
         Check(!Has("DelTree(ExpandConstant('{app}')") && Has("LoadUninstallManifest") && Has("CleanManifestedUpdateFiles") && Has("qisland-files/1") && Has("GetSHA256OfFile"), "卸载仅移除安装器登记文件与按 SHA-256 证实归属的更新文件，不递归删安装目录");
@@ -2127,18 +2129,23 @@ void Eq<T>(T actual, T expected, string name)
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
     Check(SetupInfo.IsSetupAsset("Qisland-5.2.1-Setup.exe") && !SetupInfo.IsSetupAsset("Qisland-5.2.1-full-x64.zip"), "Setup 资产名识别");
 
-    // 逐安装 autostart.off 归属与旧版全局空文件迁移
-    var legacyOff = "";
-    Check(!AutostartOffPolicy.IsDisabledFor(legacyOff, cur, hasActiveCurrentAutostart: true), "旧版空 autostart.off：已有 Run/Task 的安装不视为禁用");
-    Check(AutostartOffPolicy.IsDisabledFor(legacyOff, cur, hasActiveCurrentAutostart: false), "旧版空 autostart.off：无活动自启的单安装继续视为禁用");
-    Check(AutostartOffPolicy.ShouldMigrateLegacy(legacyOff, cur, hasActiveCurrentAutostart: false), "旧版空 autostart.off：允许迁移为当前安装路径");
-    var onlyAOff = AutostartOffPolicy.AddEntry(null, cur);
-    Check(AutostartOffPolicy.IsDisabledFor(onlyAOff, cur, false) && !AutostartOffPolicy.IsDisabledFor(onlyAOff, otherLive, true), "autostart.off 含 A 时只禁用 A，不误伤 B");
-    var bothOff = AutostartOffPolicy.AddEntry(onlyAOff, otherLive);
-    var (afterEnableA, delFile) = AutostartOffPolicy.RemoveEntry(bothOff, cur);
-    Check(!delFile && afterEnableA != null && !AutostartOffPolicy.IsDisabledFor(afterEnableA, cur, false) && AutostartOffPolicy.IsDisabledFor(afterEnableA, otherLive, false), "开启 A 只移除 A，保留 B 的禁用记录");
-    var (_, delAll) = AutostartOffPolicy.RemoveEntry(afterEnableA, otherLive);
-    Check(delAll, "最后一条禁用记录移除后清理 autostart.off");
+    // 跨版本自启状态 autostart.state 与旧版 autostart.off 迁移
+    Eq(AutostartOffPolicy.StateFileName, "autostart.state", "逐安装自启状态使用独立文件名 autostart.state");
+    var (d1, p1, s1) = AutostartOffPolicy.EvaluateForCurrent(null, legacyOffExists: true, "", cur, hasActiveCurrentAutostart: true);
+    Check(!d1 && p1 && s1 != null && AutostartOffPolicy.StateFor(s1, cur) == PerInstallAutostartFlag.Enabled,
+        "旧版空 autostart.off：已有 Run/Task 的安装记为 Enabled 且不禁用");
+    var (d2, p2, s2) = AutostartOffPolicy.EvaluateForCurrent(null, legacyOffExists: true, "", cur, hasActiveCurrentAutostart: false);
+    Check(d2 && p2 && s2 != null && AutostartOffPolicy.StateFor(s2, cur) == PerInstallAutostartFlag.Disabled,
+        "旧版空 autostart.off：无活动自启的单安装迁移为 Disabled 并记录路径");
+    var reOn = AutostartOffPolicy.SetEntry(s2, cur, enabled: true);
+    var (d3, p3, _) = AutostartOffPolicy.EvaluateForCurrent(reOn, legacyOffExists: true, "", cur, hasActiveCurrentAutostart: false);
+    Check(!d3 && !p3, "即使保留着旧版 autostart.off，显式开启过当前安装后不再受旧标记禁用");
+    var multiState = AutostartOffPolicy.SetEntry(reOn, otherLive, enabled: false);
+    Check(AutostartOffPolicy.StateFor(multiState, cur) == PerInstallAutostartFlag.Enabled
+        && AutostartOffPolicy.StateFor(multiState, otherLive) == PerInstallAutostartFlag.Disabled,
+        "autostart.state 同时独立记录 A=on 与 B=off，互不覆盖");
+    var (afterRem, delAll) = AutostartOffPolicy.RemoveEntry(AutostartOffPolicy.SetEntry(null, cur, false), cur);
+    Check(delAll && afterRem == null, "最后一条逐安装记录移除后删除 autostart.state");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务 + Run 指向已不存在的旧构建 → 改成当前");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur, onlyLive), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");

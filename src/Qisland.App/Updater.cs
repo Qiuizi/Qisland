@@ -27,7 +27,7 @@ public sealed class Updater
     internal const long MaxExtractEntryBytes = 128L * 1024 * 1024;
     internal const long MaxExtractTotalBytes = 512L * 1024 * 1024;
 
-    internal readonly record struct SetupInstallStatus(bool IsSetupInstall, string? InstalledVersion);
+    internal readonly record struct SetupInstallStatus(bool IsSetupInstall, string? UninstallerVersion);
 
     private readonly ActivityStore _store;
     private readonly HttpClient _http;
@@ -103,15 +103,36 @@ public sealed class Updater
 
     private static Process StartSetupInstaller(string setupExePath, string targetAppDir) =>
         Process.Start(new ProcessStartInfo(setupExePath,
-            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1")
+            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1 /QISLAND_KEEP_AUTOSTART=1")
         { UseShellExecute = true })!;
+
+    internal static SetupInstallStatus EvaluateSetupInstall(
+        bool uninsExeExists,
+        string? installLocation,
+        string? uninstallString,
+        string? uninstallerVersion,
+        string? uninstallerDir,
+        string appDir)
+    {
+        if (!uninsExeExists) return new(false, null);
+        var uninsDir = AutostartPolicy.ExePathOf(uninstallString) is { } u ? Path.GetDirectoryName(u) : null;
+        if (!SetupInfo.SameDir(installLocation, appDir) && !SetupInfo.SameDir(uninsDir, appDir))
+            return new(false, null);
+
+        // 严格依据安装器自身落盘且绑定目录的记录判断卸载器版本；绝不读取会被 SyncSetupVersion 改写的 DisplayVersion
+        var verifiedVer = !string.IsNullOrWhiteSpace(uninstallerVersion) && SetupInfo.SameDir(uninstallerDir, appDir)
+            ? uninstallerVersion.Trim()
+            : null;
+        return new(true, verifiedVer);
+    }
 
     internal static SetupInstallStatus DetectSetupInstall(string appDir)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(appDir) || !File.Exists(Path.Combine(appDir, "unins000.exe")))
-                return new(false, null);
+            if (string.IsNullOrWhiteSpace(appDir)) return new(false, null);
+            var uninsExists = File.Exists(Path.Combine(appDir, "unins000.exe"));
+            if (!uninsExists) return new(false, null);
 
             foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
             {
@@ -119,12 +140,10 @@ public sealed class Updater
                 if (k == null) continue;
                 var installLoc = k.GetValue("InstallLocation") as string ?? k.GetValue("Inno Setup: App Path") as string;
                 var uninsStr = k.GetValue("UninstallString") as string;
-                var uninsDir = AutostartPolicy.ExePathOf(uninsStr) is { } u ? Path.GetDirectoryName(u) : null;
-                if (SetupInfo.SameDir(installLoc, appDir) || SetupInfo.SameDir(uninsDir, appDir))
-                {
-                    var ver = k.GetValue("DisplayVersion") as string;
-                    return new(true, string.IsNullOrWhiteSpace(ver) ? null : ver.Trim());
-                }
+                var uninstallerVer = k.GetValue(SetupInfo.UninstallerVersionValue) as string;
+                var uninstallerDir = k.GetValue(SetupInfo.UninstallerDirValue) as string;
+                var st = EvaluateSetupInstall(uninsExists, installLoc, uninsStr, uninstallerVer, uninstallerDir, appDir);
+                if (st.IsSetupInstall) return st;
             }
         }
         catch { }
@@ -135,8 +154,8 @@ public sealed class Updater
     {
         var st = _detectSetupInstall(_appDir);
         if (!st.IsSetupInstall) return false;
-        if (string.IsNullOrWhiteSpace(st.InstalledVersion)) return true;
-        return SemVer.Compare(st.InstalledVersion, MinSafeSetupVersion) < 0;
+        if (string.IsNullOrWhiteSpace(st.UninstallerVersion)) return true;
+        return SemVer.Compare(st.UninstallerVersion, MinSafeSetupVersion) < 0;
     }
 
     private static void DefaultDispatch(Action a)

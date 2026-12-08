@@ -13,6 +13,10 @@ public static class SetupInfo
     public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppId + "_is1";
     public const string DefaultDirName = @"{localappdata}\Programs\Qisland";
     public const string SetupFileFormat = "Qisland-{0}-Setup.exe";
+    public const string UninstallerVersionValue = "QislandUninstallerVersion";
+    public const string UninstallerDirValue = "QislandUninstallerDir";
+    public const string AutostartStateFileName = "autostart.state";
+    public const string LegacyAutostartOffFileName = "autostart.off";
 
     public static string SetupFileName(string version) => string.Format(System.Globalization.CultureInfo.InvariantCulture, SetupFileFormat, version.TrimStart('v', 'V'));
 

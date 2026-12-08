@@ -112,8 +112,8 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-; 和程序自己的约定一致：HKCU\...\Run 里的 Qisland = "<程序>" --autostart；仅在未归属其他有效安装时写入，卸载时由脚本按路径核验后清理
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Qisland"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: CanClaimRunAutostart
+; 和程序自己的约定一致：HKCU\...\Run 里的 Qisland = "<程序>" --autostart；静默覆盖升级保留现行自启状态，主动勾选安装时才按归属写入
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Qisland"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: ShouldWriteRunAutostart
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
@@ -122,10 +122,12 @@ Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: S
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  UninstallRegSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#AppIdGuid}' + '}_is1';
   TH32CS_SNAPPROCESS = $00000002;
   PROCESS_QUERY_LIMITED_INFORMATION = $1000;
   INVALID_HANDLE_VALUE_U32 = $FFFFFFFF;
   InstallManifestName = 'qisland-files.json';
+  AutostartStateName = 'autostart.state';
 
 type
   TProcessEntry32W = record
@@ -555,39 +557,68 @@ begin
   end;
 end;
 
-procedure AutostartOffAddOurExe();
+procedure ParseAutostartStateLine(const Raw: String; var IsOn: Boolean; var LineExe: String; var Valid: Boolean);
 var
-  Off, Exe, Content: String;
+  T: String;
+begin
+  Valid := False;
+  IsOn := False;
+  LineExe := '';
+  T := Trim(Raw);
+  if T = '' then Exit;
+  if CompareText(Copy(T, 1, 4), 'off|') = 0 then
+  begin
+    IsOn := False;
+    LineExe := NormalizeFullPath(Copy(T, 5, Length(T) - 4));
+  end
+  else if CompareText(Copy(T, 1, 3), 'on|') = 0 then
+  begin
+    IsOn := True;
+    LineExe := NormalizeFullPath(Copy(T, 4, Length(T) - 3));
+  end
+  else
+  begin
+    IsOn := False;
+    LineExe := NormalizeFullPath(T);
+  end;
+  Valid := LineExe <> '';
+end;
+
+procedure AutostartStateSetOurExe(Enable: Boolean);
+var
+  StatePath, Exe, Content, Prefix, LineExe: String;
   Lines, OutLines: TArrayOfString;
   I, OutCount: Integer;
-  Already: Boolean;
+  Already, LineOn, LineValid: Boolean;
 begin
-  Off := DataDir() + '\autostart.off';
+  StatePath := DataDir() + '\' + AutostartStateName;
   Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
   if Exe = '' then Exit;
+  if Enable then Prefix := 'on|' else Prefix := 'off|';
   ForceDirectories(DataDir());
   SetArrayLength(OutLines, 0);
   OutCount := 0;
   Already := False;
-  if ReadUtf8FileText(Off, Content) then
+  if ReadUtf8FileText(StatePath, Content) then
   begin
     SplitNonEmptyLines(Content, Lines);
     for I := 0 to GetArrayLength(Lines) - 1 do
     begin
-      if IsSameExePath(Lines[I], Exe) then
+      ParseAutostartStateLine(Lines[I], LineOn, LineExe, LineValid);
+      if LineValid and IsSameExePath(LineExe, Exe) then
       begin
         if not Already then
         begin
           SetArrayLength(OutLines, OutCount + 1);
-          OutLines[OutCount] := Exe;
+          OutLines[OutCount] := Prefix + Exe;
           OutCount := OutCount + 1;
           Already := True;
         end;
       end
-      else
+      else if LineValid then
       begin
         SetArrayLength(OutLines, OutCount + 1);
-        OutLines[OutCount] := Lines[I];
+        if LineOn then OutLines[OutCount] := 'on|' + LineExe else OutLines[OutCount] := 'off|' + LineExe;
         OutCount := OutCount + 1;
       end;
     end;
@@ -595,54 +626,183 @@ begin
   if not Already then
   begin
     SetArrayLength(OutLines, OutCount + 1);
-    OutLines[OutCount] := Exe;
+    OutLines[OutCount] := Prefix + Exe;
   end;
-  SaveStringsToUTF8File(Off, OutLines, False);
+  SaveStringsToUTF8File(StatePath, OutLines, False);
 end;
 
-procedure AutostartOffRemoveOurExe();
+procedure AutostartStateRemoveOurExe();
 var
-  Off, Exe, Content: String;
+  StatePath, Exe, Content, LineExe: String;
   Lines, Remaining: TArrayOfString;
   I, RemCount: Integer;
+  LineOn, LineValid: Boolean;
 begin
-  Off := DataDir() + '\autostart.off';
+  StatePath := DataDir() + '\' + AutostartStateName;
   Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
-  if not FileExists(Off) then Exit;
-  if not ReadUtf8FileText(Off, Content) then Exit;
+  if not FileExists(StatePath) then Exit;
+  if not ReadUtf8FileText(StatePath, Content) then Exit;
   SplitNonEmptyLines(Content, Lines);
-  if GetArrayLength(Lines) = 0 then
-  begin
-    DeleteFile(Off);
-    Exit;
-  end;
   SetArrayLength(Remaining, 0);
   RemCount := 0;
   for I := 0 to GetArrayLength(Lines) - 1 do
   begin
-    if not IsSameExePath(Lines[I], Exe) then
+    ParseAutostartStateLine(Lines[I], LineOn, LineExe, LineValid);
+    if LineValid and (not IsSameExePath(LineExe, Exe)) then
     begin
       SetArrayLength(Remaining, RemCount + 1);
-      Remaining[RemCount] := Lines[I];
+      if LineOn then Remaining[RemCount] := 'on|' + LineExe else Remaining[RemCount] := 'off|' + LineExe;
       RemCount := RemCount + 1;
     end;
   end;
   if RemCount = 0 then
-    DeleteFile(Off)
+    DeleteFile(StatePath)
   else
-    SaveStringsToUTF8File(Off, Remaining, False);
+    SaveStringsToUTF8File(StatePath, Remaining, False);
 end;
 
-{ 不勾「自动启动」：仅写本安装路径到 autostart.off，同时只清理指向本安装的 Run 值和计划任务 }
+function IsOurRunActive(): Boolean;
+var
+  V, Exe: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, RunKey, 'Qisland', V) then Exit;
+  Exe := ExtractExeFromCommand(V);
+  Result := (Exe <> '') and IsSameExePath(Exe, ExpandConstant('{app}\{#AppExe}'));
+end;
+
+function IsOurTaskActive(): Boolean;
+var
+  Tmp, Xml: String;
+  RawBytes: AnsiString;
+  Lines: TArrayOfString;
+  Code, I, WideLen: Integer;
+begin
+  Result := False;
+  Tmp := AddBackslash(GetTempDir()) + 'qisland-taskchk-' + GetDateTimeString('yyyymmddhhnnss', '', '') + '.xml';
+  DeleteFile(Tmp);
+  try
+    if Exec(ExpandConstant('{cmd}'), '/C ""' + ExpandConstant('{sys}\schtasks.exe') + '" /query /tn \Qisland /xml > "' + Tmp + '""', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    begin
+      if Code = 0 then
+      begin
+        Xml := '';
+        if LoadStringFromFile(Tmp, RawBytes) and (Length(RawBytes) > 0) then
+        begin
+          WideLen := MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), '', 0);
+          if WideLen > 0 then
+          begin
+            SetLength(Xml, WideLen);
+            if MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), Xml, WideLen) <= 0 then Xml := '';
+          end;
+        end;
+        if (Xml = '') and LoadStringsFromFile(Tmp, Lines) then
+          for I := 0 to GetArrayLength(Lines) - 1 do Xml := Xml + Lines[I] + #10;
+        Result := (Xml <> '') and TaskXmlMatchesOurExe(Xml, ExpandConstant('{app}\{#AppExe}'));
+      end;
+    end;
+  finally
+    DeleteFile(Tmp);
+  end;
+end;
+
+function HasOurAutostartStateEntry(): Boolean;
+var
+  StatePath, Exe, Content, LineExe: String;
+  Lines: TArrayOfString;
+  I: Integer;
+  LineOn, LineValid: Boolean;
+begin
+  Result := False;
+  StatePath := DataDir() + '\' + AutostartStateName;
+  Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+  if (Exe = '') or (not ReadUtf8FileText(StatePath, Content)) then Exit;
+  SplitNonEmptyLines(Content, Lines);
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    ParseAutostartStateLine(Lines[I], LineOn, LineExe, LineValid);
+    if LineValid and IsSameExePath(LineExe, Exe) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function HasKnownAutostartStateForOurExe(): Boolean;
+begin
+  Result := IsOurRunActive() or IsOurTaskActive() or HasOurAutostartStateEntry() or FileExists(DataDir() + '\autostart.off');
+end;
+
+function HasExplicitTasksParam(): Boolean;
+var
+  Cmd: String;
+begin
+  Cmd := ' ' + Uppercase(GetCmdTail()) + ' ';
+  Result := (Pos(' /TASKS=', Cmd) > 0) or (Pos(' /MERGETASKS=', Cmd) > 0) or (Pos(' -TASKS=', Cmd) > 0);
+end;
+
+function IsExistingInstallation(): Boolean;
+var
+  Loc, UninsStr, UninsDir, OurExe: String;
+begin
+  Result := False;
+  OurExe := ExpandConstant('{app}\{#AppExe}');
+  if RegQueryStringValue(HKCU, UninstallRegSubkey, 'InstallLocation', Loc) then
+    if IsSameExePath(AddBackslash(Loc) + '{#AppExe}', OurExe) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  if RegQueryStringValue(HKCU, UninstallRegSubkey, 'UninstallString', UninsStr) then
+  begin
+    UninsDir := ExtractFileDir(ExtractExeFromCommand(UninsStr));
+    if (UninsDir <> '') and IsSameExePath(AddBackslash(UninsDir) + '{#AppExe}', OurExe) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+  Result := FileExists(OurExe) and FileExists(ExpandConstant('{app}\unins000.exe'));
+end;
+
+function PreserveExistingAutostart(): Boolean;
+begin
+  Result := (ExpandConstant('{param:QISLAND_KEEP_AUTOSTART|0}') = '1')
+    or (WizardSilent() and IsExistingInstallation() and (not HasExplicitTasksParam()) and HasKnownAutostartStateForOurExe());
+end;
+
+function ShouldWriteRunAutostart(): Boolean;
+begin
+  if PreserveExistingAutostart() then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Result := CanClaimRunAutostart();
+end;
+
+procedure WriteUninstallerRecord();
+var
+  AppNorm: String;
+begin
+  AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
+  if AppNorm = '' then Exit;
+  RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
+  RegWriteStringValue(HKCU, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
+end;
+
+{ 仅在主动勾选任务（或非静默覆盖）时写入自启选择；静默覆盖升级保留用户当前真实自启设置，并写入新版 autostart.state 绝不写旧版 autostart.off }
 procedure ApplyAutostartChoice();
 begin
+  if PreserveExistingAutostart() then Exit;
   if WizardIsTaskSelected('autostart') then
   begin
-    AutostartOffRemoveOurExe();
+    AutostartStateSetOurExe(True);
   end
   else
   begin
-    AutostartOffAddOurExe();
+    AutostartStateSetOurExe(False);
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
   end;
@@ -650,7 +810,11 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then ApplyAutostartChoice();
+  if CurStep = ssPostInstall then
+  begin
+    ApplyAutostartChoice();
+    WriteUninstallerRecord();
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -1049,7 +1213,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    AutostartOffRemoveOurExe();
+    AutostartStateRemoveOurExe();
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
     LoadUninstallManifest();

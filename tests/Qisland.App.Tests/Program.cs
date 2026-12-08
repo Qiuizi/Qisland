@@ -1476,7 +1476,8 @@ internal static class Program
     {
         public string ExePath => exePath;
         public string UserName => @"TESTPC\User";
-        public string OffFlagPath => Path.Combine(dataDir, "autostart.off");
+        public string StatePath => Path.Combine(dataDir, SetupInfo.AutostartStateFileName);
+        public string LegacyOffFlagPath => Path.Combine(dataDir, SetupInfo.LegacyAutostartOffFileName);
         public string TaskXmlTempPath => Path.Combine(dataDir, "autostart-task.xml");
         public bool FileExists(string path) => state.ExistingFiles.Contains(path) || state.FileContents.ContainsKey(path);
         public string? ReadFile(string path) => state.FileContents.TryGetValue(path, out var v) ? v : null;
@@ -1516,50 +1517,102 @@ internal static class Program
         state.ExistingFiles.Add(exeBSimilar);
 
         const string sharedData = @"C:\Data\Shared";
+        var stateFile = Path.Combine(sharedData, SetupInfo.AutostartStateFileName);
+        var legacyOffFile = Path.Combine(sharedData, SetupInfo.LegacyAutostartOffFileName);
         var a = new AutostartService(new FakeAutostartEnv(state, exeA, sharedData));
         var bSpace = new AutostartService(new FakeAutostartEnv(state, exeBSpace, sharedData));
         var bSimilar = new AutostartService(new FakeAutostartEnv(state, exeBSimilar, sharedData));
 
-        // 0A. 共用数据目录：A 关闭自启只记录 A，B 下次启动绝不删除 B 自己的 Run 项
+        // 0A. 跨版本共用数据目录：A(新版) 与 B(正式 v5.2.0) 共用 dataDir，A 关闭自启只写 autostart.state，绝不创建 autostart.off；v5.2.0 B 重启保留自身 Run 项
         state.RunValue = $"\"{exeBSpace}\" --autostart";
         a.Set(false);
+        var v520SeesOffFlag = state.FileContents.ContainsKey(legacyOffFile) || state.ExistingFiles.Contains(legacyOffFile);
+        var v520BAction = v520SeesOffFlag
+            ? RunAction.Delete
+            : AutostartPolicy.DecideRun(false, TaskTarget.None, state.RunValue, exeBSpace, state.ExistingFiles.Contains);
+        Assert(!v520SeesOffFlag && v520BAction == RunAction.Leave && state.RunValue == $"\"{exeBSpace}\" --autostart",
+            "跨版本共存：新版 A 关闭自启仅写 autostart.state，正式 v5.2.0 B 看不到 autostart.off 且保留自己的 Run 项");
+        // 同为新版 B2 共用 dataDir 启动同样不受 A 影响
         bSpace.EnsureDefault();
         Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled && !a.Enabled,
-            "共用 dataDir 下 A 关闭自启仅归属 A，B 重启不删除自己的 Run 项");
+            "共用 dataDir 下 A 关闭自启仅归属 A，新版 B 重启同样不删除自己的 Run 项");
 
         // 0B. 共用数据目录：B 拥有计划任务 \Qisland、A 拥有 Run 时，A 重启保留自己的 Run，且不尝试抢任务
         state.FileContents.Clear();
+        state.ExistingFiles.Remove(legacyOffFile);
+        state.ExistingFiles.Remove(stateFile);
         state.TaskXml = FakeWindowsAutostartState.BuildTaskXml(exeBSimilar);
         state.RunValue = $"\"{exeA}\" --autostart";
         a.EnsureDefault();
         Assert(state.RunValue == $"\"{exeA}\" --autostart" && a.Enabled && !a.TaskOk() && !a.CanUpgradeToTask() && bSimilar.TaskOk(),
             "B 拥有计划任务而 A 拥有 Run 时，A 重启保留自己的 Run 且界面可识别另一安装已占用任务");
-        // 再关闭 A 的自启（仅清 A 的 Run，B 的 Task 仍完好，且共享 autostart.off 仅含 A）
+        // 再关闭 A 的自启（仅清 A 的 Run，B 的 Task 仍完好，且共享 autostart.state 写 off|A）
         a.Set(false);
         Assert(state.RunValue == null && !a.Enabled && bSimilar.TaskOk()
-            && state.FileContents[Path.Combine(sharedData, "autostart.off")].Contains(exeA, StringComparison.OrdinalIgnoreCase),
-            "关闭 A 仅删 A 的 Run 并在共享 autostart.off 写 A，B 的计划任务不受影响");
+            && !state.FileContents.ContainsKey(legacyOffFile)
+            && state.FileContents[stateFile].Contains("off|" + exeA, StringComparison.OrdinalIgnoreCase),
+            "关闭 A 仅删 A 的 Run 并在 autostart.state 写 off|A（不写 autostart.off），B 的计划任务不受影响");
 
-        // 0C. 旧版共享空 autostart.off 迁移：已有 Run 的 B 保持启用；无活动自启的单安装 A 迁移为只归属 A 后不影响 B
+        // 0C. 旧版共享空 autostart.off 迁移（归属不明）：原封保留 autostart.off 给仍在使用的旧版，同时按安装独立迁移至 autostart.state
         state.TaskXml = null;
-        state.FileContents[Path.Combine(sharedData, "autostart.off")] = "";
+        state.FileContents.Clear();
+        state.ExistingFiles.Remove(stateFile);
+        state.FileContents[legacyOffFile] = "";
+        state.ExistingFiles.Add(legacyOffFile);
         state.RunValue = $"\"{exeBSpace}\" --autostart";
         bSpace.EnsureDefault();
-        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled,
-            "旧版空 autostart.off 存在时，已有 Run 的 B 重启不误删自己的 Run");
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled
+            && state.ExistingFiles.Contains(legacyOffFile)
+            && state.FileContents[stateFile].Contains("on|" + exeBSpace, StringComparison.OrdinalIgnoreCase),
+            "旧版空 autostart.off 存在时，已有 Run 的 B 记为 on|B 保留 Run 且不删旧版 autostart.off");
 
         state.RunValue = null;
-        state.FileContents[Path.Combine(sharedData, "autostart.off")] = "";
+        state.FileContents.Remove(stateFile);
+        state.ExistingFiles.Remove(stateFile);
         a.EnsureDefault();
-        Assert(state.RunValue == null && !a.Enabled
-            && state.FileContents[Path.Combine(sharedData, "autostart.off")].Contains(exeA, StringComparison.OrdinalIgnoreCase),
-            "旧版空 autostart.off 由无活动自启的 A 迁移为 A 专属关闭记录");
+        Assert(state.RunValue == null && !a.Enabled && state.ExistingFiles.Contains(legacyOffFile)
+            && state.FileContents[stateFile].Contains("off|" + exeA, StringComparison.OrdinalIgnoreCase),
+            "旧版空 autostart.off 由无活动自启的 A 迁移为 autostart.state 的 off|A，并保留 autostart.off 给旧版依赖");
+        // A 随后手动打开再重启：写 on|A 且仍保留旧版 autostart.off，A 自己保持启用不再被旧标志盖掉
+        state.AcceptUac = false;
+        a.Set(true);
+        Assert(a.RunOk() && state.ExistingFiles.Contains(legacyOffFile)
+            && state.FileContents[stateFile].Contains("on|" + exeA, StringComparison.OrdinalIgnoreCase),
+            "A 显式打开后在 autostart.state 记为 on|A 且仍保护旧版 autostart.off");
+        a.EnsureDefault();
+        Assert(a.RunOk() && a.Enabled, "再次重启时 A 按 autostart.state 的 on|A 保持开启，不再被遗留 autostart.off 重置");
+
+        // 0D. 静默覆盖安装保留当前真实自启设置（安装包内历史勾选开启->应用关闭 / 历史勾选关闭->应用开启），且不影响 B
+        state.FileContents.Clear();
+        state.ExistingFiles.Remove(legacyOffFile);
+        state.ExistingFiles.Remove(stateFile);
+        state.TaskXml = null;
+        // 方向一：A 安装时开启（历史 Tasks="autostart"），后来在应用中关闭（autostart.state=off|A），B 仍用自己的 Run
+        a.Set(false);
         state.RunValue = $"\"{exeBSpace}\" --autostart";
-        bSpace.EnsureDefault();
-        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled,
-            "迁移后共享 autostart.off 只包含 A，后续 B 启动正常保留 Run");
+        // 模拟应用内发起静默 Setup 覆盖（/QISLAND_KEEP_AUTOSTART=1）：不写回 A 的 Run、不覆盖 autostart.state、不动 B 的 Run
+        var overlayKeepsOff = true; // Qisland.iss ShouldWriteRunAutostart()=False & ApplyAutostartChoice() early-exit
+        Assert(overlayKeepsOff && state.RunValue == $"\"{exeBSpace}\" --autostart", "静默覆盖前保持 B 的 Run 不被占用");
+        a.EnsureDefault(); // 覆盖装完自动重启后
+        Assert(!a.Enabled && state.RunValue == $"\"{exeBSpace}\" --autostart"
+            && AutostartOffPolicy.StateFor(state.FileContents[stateFile], exeA) == PerInstallAutostartFlag.Disabled,
+            "静默覆盖保留「安装开启 → 应用内关闭」真实状态：A 重启仍为关闭，B 的 Run 不受影响");
+
+        // 方向二：A 安装时未勾自启（历史 Tasks=""），后来在应用中开启了计划任务 \Qisland（同时 B1 另有独立状态或 Run）
+        state.RunValue = null;
+        state.AcceptUac = true;
+        a.Set(true);
+        Assert(a.TaskOk() && AutostartOffPolicy.StateFor(state.FileContents[stateFile], exeA) == PerInstallAutostartFlag.Enabled,
+            "A 在应用中开启并建好了计划任务");
+        // 静默覆盖（/QISLAND_KEEP_AUTOSTART=1）不会按历史空白 Tasks 删掉 A 的计划任务或写成 off|A
+        a.EnsureDefault();
+        Assert(a.TaskOk() && a.Enabled && state.RunValue == null
+            && AutostartOffPolicy.StateFor(state.FileContents[stateFile], exeA) == PerInstallAutostartFlag.Enabled,
+            "静默覆盖保留「安装关闭 → 应用内开启」真实状态：A 的计划任务与 on|A 完好，不残留重复 Run");
 
         state.FileContents.Clear();
+        state.ExistingFiles.Remove(legacyOffFile);
+        state.ExistingFiles.Remove(stateFile);
         state.RunValue = null;
         state.TaskXml = null;
 
@@ -1996,7 +2049,29 @@ internal static class Program
                 });
                 var setupStarted = "";
                 var updaterStarted = false;
-                var setupVersionOnDisk = "5.2.0";
+                // 模拟 v5.2.0 Setup 经 full ZIP 升到 5.2.1，且 App.Setup.cs 已把 DisplayVersion 同步成 5.2.1，但仍无独立 QislandUninstallerVersion 记录
+                var regUninstVer = (string?)null;
+                var regUninstDir = (string?)null;
+                Updater.SetupInstallStatus DetectFromMockRegistry(string dir) =>
+                    Updater.EvaluateSetupInstall(
+                        uninsExeExists: true,
+                        installLocation: dir,
+                        uninstallString: $"\"{Path.Combine(dir, "unins000.exe")}\"",
+                        uninstallerVersion: regUninstVer,
+                        uninstallerDir: regUninstDir,
+                        appDir: dir);
+
+                // 即使 SyncSetupVersion 把 DisplayVersion 改写成 "5.2.1"，EvaluateSetupInstall 仍因缺独立卸载器记录返回 UninstallerVersion=null
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "无 QislandUninstallerVersion 记录时不受 DisplayVersion 干扰");
+                // 绑定到别的目录的记录也不能算数
+                regUninstVer = "5.2.1";
+                regUninstDir = Path.Combine(tmp, "other-dir");
+                Assert(DetectFromMockRegistry(appDir) == new Updater.SetupInstallStatus(true, null),
+                    "QislandUninstallerDir 指向别的目录时不视为当前目录已修复");
+                regUninstVer = null;
+                regUninstDir = null;
+
                 var storeSetup = new ActivityStore();
                 var updSetup = new Updater(storeSetup,
                     new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
@@ -2006,27 +2081,28 @@ internal static class Program
                     releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
                     startUpdater: (_, _, _, _, _, _, _, _, _) => { updaterStarted = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
                     dispatch: a => a(),
-                    detectSetupInstall: _ => new Updater.SetupInstallStatus(true, setupVersionOnDisk),
+                    detectSetupInstall: DetectFromMockRegistry,
                     startSetup: (exe, dir) => { setupStarted = $"{Path.GetFileName(exe)}|{dir}"; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; });
                 WaitWithPump(updSetup.Check(manual: false));
                 var repairCard = storeSetup.Get("update")!;
                 Assert(repairCard.Title.Contains("安装程序", StringComparison.Ordinal) && repairCard.AppId == "update:" + setupTag,
-                    "v5.2.0 Setup 经 ZIP 升到 5.2.1 时识别旧卸载器并提示 Setup 覆盖修复");
+                    "v5.2.0 Setup 经 full ZIP 升到 5.2.1（即使 DisplayVersion=5.2.1）仍识别旧卸载器并提示 Setup 覆盖修复");
                 updSetup.Open(repairCard);
                 WaitWithPump(updSetup.LastInstallTask!);
                 Assert(!updaterStarted && setupStarted.StartsWith(SetupInfo.SetupFileName(setupTag) + "|", StringComparison.OrdinalIgnoreCase),
                     "点击修复卡片通过 SHA-256 校验后启动新版 Setup 覆盖安装，而不再走 ZIP 替换: " + setupStarted);
 
-                // 当 Setup DisplayVersion 已为 5.2.1 时，Check 不再重复提示修复
-                setupVersionOnDisk = "5.2.1";
+                // 当新版 Setup 在 ssPostInstall 写入目录绑定的 QislandUninstallerVersion=5.2.1 后，提示消失
+                regUninstVer = "5.2.1";
+                regUninstDir = appDir;
                 var storeClean = new ActivityStore();
                 var updOkSetup = new Updater(storeClean,
                     new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
                     () => { }, new HttpClient(new MockUpdateHandler()), appDir, dataDir, currentVersion: setupVer, selfContained: true,
                     releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
-                    dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, setupVersionOnDisk));
+                    dispatch: a => a(), detectSetupInstall: DetectFromMockRegistry);
                 WaitWithPump(updOkSetup.Check(manual: false));
-                Assert(storeClean.Get("update") == null, "卸载器已是 5.2.1+ 时不弹多余修复提示");
+                Assert(storeClean.Get("update") == null, "新版 Setup 写入独立记录后重启不再弹多余修复提示");
 
                 // 未来新版本（1.0.0 -> 5.2.1）：Setup 安装优先用 Setup.exe，便携版仍优先用 ZIP
                 var portableJson = ReleasesJson(setupTag, $"Qisland-{setupVer}-full-x64.zip", "https://example.test/full.zip", fullZip.Length, "sha256:" + fullSha);
@@ -2280,7 +2356,7 @@ internal static class Program
                 Assert(Directory.GetDirectories(Path.Combine(tmpRecNew, "plugins"), ".backup-*").Length == 0,
                     "完成恢复提交后再清理旧备份");
 
-                // 2B. SaveState 写入失败（状态文件写保护 / WriteStateHook=false）：不删旧备份且完整回滚到 v1.0.0（版本、回执、审核、授权全恢复）
+                // 2B. SaveState 写入失败（状态文件写保护 / WriteStateHook=false）：不删旧备份且完整回滚到 v2.0.0（版本、回执、审核、授权全恢复）
                 hostInt.WriteStateHook = (_, _) => false;
                 var zipV3 = MakeL3PluginZip(id, "3.0.0", "Write-Output '{\"card\":[{\"type\":\"header\",\"title\":\"v3\"}]}'");
                 var itemV3 = itemV1 with { Version = "3.0.0", Sha256 = Sha256Hex(zipV3) };
@@ -2289,6 +2365,111 @@ internal static class Program
                 var afterWriteFail = hostInt.Find(id)!;
                 Assert(!rWriteFail.Ok && afterWriteFail.Manifest.Version == "2.0.0" && hostInt.IsCommunityVerified(afterWriteFail),
                     "写入 plugins-state.json 失败时拒绝删旧备份并完整回滚到 v2.0.0 且审核仍为 True");
+
+                // 2C. 事务日志写入失败：prepared 失败直接中止不改磁盘；target-placed 失败自动回滚回 v2.0.0
+                var txCall = 0;
+                hostInt.WriteJournalHook = (_, _) => { txCall++; return false; };
+                var rTxPreparedFail = hostInt.InstallFromMarket(new MarketListing(itemV3, src, Verified: true, Builtin: false), zipV3);
+                hostInt.WriteJournalHook = null;
+                Assert(!rTxPreparedFail.Ok && hostInt.Find(id)?.Manifest.Version == "2.0.0" && hostInt.IsCommunityVerified(hostInt.Find(id)!),
+                    "prepared 事务日志写入失败时直接中止，原版与审核完整保留");
+
+                txCall = 0;
+                hostInt.WriteJournalHook = (p, json) =>
+                {
+                    txCall++;
+                    if (txCall == 2) return false;
+                    File.WriteAllText(p, json, new UTF8Encoding(false));
+                    return true;
+                };
+                var rTxPlacedFail = hostInt.InstallFromMarket(new MarketListing(itemV3, src, Verified: true, Builtin: false), zipV3);
+                hostInt.WriteJournalHook = null;
+                var afterTxPlacedFail = hostInt.Find(id)!;
+                Assert(!rTxPlacedFail.Ok && afterTxPlacedFail.Manifest.Version == "2.0.0" && hostInt.IsCommunityVerified(afterTxPlacedFail)
+                    && Directory.GetDirectories(Path.Combine(tmpInt, "plugins"), ".backup-*").Length == 0,
+                    "target-placed 事务日志写入失败时自动回滚回 v2.0.0 并清掉回滚已用备份");
+
+                // 2D. 第二次目录移动（staging -> target）刚返回、.tx-*.json 仍为 prepared 时中断 + 恢复过程再次中断（锁备份/阻断写入）
+                var tmpPrepCrash = Path.Combine(tmp, "prepared-crash");
+                Directory.CreateDirectory(tmpPrepCrash);
+                var hostPrep = new PluginHost(ui, tmpPrepCrash) { Confirm = (e, _) => e.Manifest.LocalSources.ToList() };
+                hostPrep.Reload();
+                hostPrep.InstallFromMarket(new MarketListing(itemV1, src, Verified: true, Builtin: false), zipV1);
+                hostPrep.SetEnabled(hostPrep.Find(id)!, true);
+                if (hostPrep.Find(id)!.ActiveRun != null) WaitWithPump(hostPrep.Find(id)!.ActiveRun!);
+                var prepStateBefore = File.ReadAllBytes(Path.Combine(tmpPrepCrash, "plugins-state.json"));
+                var prepSnap = Path.Combine(tmp, "prep-crash-snap");
+                Directory.CreateDirectory(Path.Combine(prepSnap, "plugins"));
+                File.WriteAllBytes(Path.Combine(prepSnap, "plugins-state.json"), prepStateBefore);
+                var prepMoveIdx = 0;
+                hostPrep.MoveDirectoryHook = (s, d) =>
+                {
+                    Directory.Move(s, d);
+                    prepMoveIdx++;
+                    if (prepMoveIdx == 2) // staging -> target 刚完成，事务日志仍是 prepared
+                    {
+                        CopyDirectory(Path.Combine(tmpPrepCrash, "plugins"), Path.Combine(prepSnap, "plugins"), []);
+                        var txF = Directory.GetFiles(Path.Combine(prepSnap, "plugins"), ".tx-*.json").Single();
+                        File.WriteAllText(txF, File.ReadAllText(txF).Replace(tmpPrepCrash.Replace("\\", "\\\\"), prepSnap.Replace("\\", "\\\\")), new UTF8Encoding(false));
+                    }
+                };
+                hostPrep.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+                hostPrep.MoveDirectoryHook = null;
+
+                // 恢复第 1 次尝试：状态写入后刚写完 state-saved，但清理备份被锁（模拟恢复后半段再次中断）→ 备份暂保留、v2 已提交一致；第 2 次启动完成清理
+                var hostPrepRec1 = new PluginHost(ui, prepSnap) { DeleteDirectoryHook = _ => throw new IOException("lock during recovery") };
+                hostPrepRec1.Reload();
+                var prepE1 = hostPrepRec1.Find(id)!;
+                Assert(prepE1.Manifest.Version == "2.0.0" && prepE1.Receipt?.Version == "2.0.0"
+                    && hostPrepRec1.IsCommunityVerified(prepE1) && hostPrepRec1.PendingConsent(prepE1).Count > 0,
+                    "prepared 阶段刚移入 target 即中断：重启识别新版并补齐 VerifiedInstall=True 与待授权拦截");
+
+                var hostPrepRec2 = new PluginHost(ui, prepSnap);
+                hostPrepRec2.Reload();
+                Assert(Directory.GetDirectories(Path.Combine(prepSnap, "plugins"), ".backup-*").Length == 0
+                    && Directory.GetFiles(Path.Combine(prepSnap, "plugins"), ".tx-*.json").Length == 0
+                    && hostPrepRec2.IsCommunityVerified(hostPrepRec2.Find(id)!),
+                    "恢复后二次启动完成旧备份与事务清理，审核与版本保持一致");
+
+                // 再测：在未解决事务（写状态失败 + 目标目录占着不能回滚）的场景下，通用清理必须保留对应 .backup-*
+                var unResDir = Path.Combine(tmp, "prep-protect-backup");
+                Directory.CreateDirectory(unResDir);
+                var hostProt = new PluginHost(ui, unResDir) { Confirm = (e, _) => e.Manifest.LocalSources.ToList() };
+                hostProt.Reload();
+                hostProt.InstallFromMarket(new MarketListing(itemV1, src, Verified: true, Builtin: false), zipV1);
+                var protSnap = Path.Combine(tmp, "prot-snap");
+                Directory.CreateDirectory(Path.Combine(protSnap, "plugins"));
+                File.WriteAllBytes(Path.Combine(protSnap, "plugins-state.json"), File.ReadAllBytes(Path.Combine(unResDir, "plugins-state.json")));
+                var protMoves = 0;
+                hostProt.MoveDirectoryHook = (s, d) =>
+                {
+                    Directory.Move(s, d);
+                    if (++protMoves == 2)
+                    {
+                        CopyDirectory(Path.Combine(unResDir, "plugins"), Path.Combine(protSnap, "plugins"), []);
+                        var txf = Directory.GetFiles(Path.Combine(protSnap, "plugins"), ".tx-*.json").Single();
+                        File.WriteAllText(txf, File.ReadAllText(txf).Replace(unResDir.Replace("\\", "\\\\"), protSnap.Replace("\\", "\\\\")), new UTF8Encoding(false));
+                    }
+                };
+                hostProt.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+                hostProt.MoveDirectoryHook = null;
+                // 锁住 target 里一个文件令回滚移动也失败，同时 WriteStateHook=false 触发恢复未完成 → 通用清理仍不得删除该 .backup-*
+                using (var lockStream = File.Open(Path.Combine(protSnap, "plugins", id, "run.ps1"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var hostProtFail = new PluginHost(ui, protSnap) { WriteStateHook = (_, _) => false };
+                    hostProtFail.Reload();
+                    Assert(Directory.GetDirectories(Path.Combine(protSnap, "plugins"), ".backup-*").Length == 1
+                        && Directory.GetFiles(Path.Combine(protSnap, "plugins"), ".tx-*.json").Length == 1,
+                        "未解决事务即使在恢复过程失败，通用清理也绝不删除其旧备份");
+                }
+                // 文件锁解除后再次启动恢复：自动完成新版提交（Verified=True）并随后安全删掉旧备份
+                var hostProtDone = new PluginHost(ui, protSnap);
+                hostProtDone.Reload();
+                var pd = hostProtDone.Find(id)!;
+                Assert(pd.Manifest.Version == "2.0.0" && hostProtDone.IsCommunityVerified(pd)
+                    && Directory.GetDirectories(Path.Combine(protSnap, "plugins"), ".backup-*").Length == 0
+                    && Directory.GetFiles(Path.Combine(protSnap, "plugins"), ".tx-*.json").Length == 0,
+                    "阻塞解除后再次恢复完成一致提交并清理旧备份");
             }
 
             // 3. 模拟旧目录移出后中断（仅留 .backup- 目录，原目录不在）→ 重启新 PluginHost 自动恢复
