@@ -1046,8 +1046,9 @@ void Eq<T>(T actual, T expected, string name)
             && Has("PreserveExistingAutostart") && Has("QISLAND_KEEP_AUTOSTART") && Has("HasExplicitTasksParam")
             && Has("WriteUninstallerRecord") && Has(SetupInfo.UninstallerVersionValue) && Has(SetupInfo.UninstallerDirValue)
             && Has(SetupInfo.UninstallerLogCleanValue) && Has("MigrateLegacyUninstallLog")
-            && Has("ResolveOwnedQislandUninstaller") && Has("ParseAndVerifyDatLog") && Has("BuildAndWriteSanitizedDat"),
-            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、确认归属后按结构化记录与可恢复切换迁移旧卸载日志并写入独立卸载器记录");
+            && Has("ResolveOwnedQislandUninstaller") && Has("ParseAndVerifyDatLog") && Has("BuildAndWriteSanitizedDat")
+            && Has("SnapshotPreInstallState") && Has("DeinitializeSetup") && Has("QuietUninstallString"),
+            "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、确认归属并备份注册表与卸载器后再迁移切换并支持回滚恢复");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
             && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate"),
             "装完可勾选启动，Setup 静默升级支持重启");

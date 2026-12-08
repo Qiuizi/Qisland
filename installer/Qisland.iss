@@ -148,6 +148,13 @@ type
     Sha256: String;
   end;
 
+  TRegBackupItem = record
+    Name: String;
+    IsDWord: Boolean;
+    StrVal: String;
+    DWordVal: DWORD;
+  end;
+
 var
   UninstallManifestValid: Boolean;
   UninstallManifestEntries: array of TManifestEntry;
@@ -157,6 +164,20 @@ var
   LegacyLogResetOk: Boolean;
   ManifestMigrationOk: Boolean;
   PreInstallOwnedUninstaller: Boolean;
+  PreRollbackValid: Boolean;
+  PreRollbackRoot: Integer;
+  PreRollbackAppDir: String;
+  PreRollbackExe: String;
+  PreRollbackDat: String;
+  PreRollbackMsg: String;
+  PreRollbackBakExe: String;
+  PreRollbackBakDat: String;
+  PreRollbackBakMsg: String;
+  PreRollbackDatSha256: String;
+  PreRollbackHadManifest: Boolean;
+  PreRollbackBakManifest: String;
+  PreRollbackRegItems: array of TRegBackupItem;
+  SetupSucceededAll: Boolean;
 
 function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
   external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
@@ -1881,7 +1902,92 @@ begin
   end;
 end;
 
-{ 确认归属后再迁移：仅在 Windows 卸载入口、Qisland AppId 与规范化目录共同证实归属本安装时，提取结构化文件记录，不提前删除旧卸载器 }
+procedure SnapshotPreInstallState(const AppNorm: String; OldRoot: Integer; const OldExe, OldDat, OldMsg: String);
+var
+  Names: TArrayOfString;
+  I, Count: Integer;
+  S: String;
+  D: Cardinal;
+  BakDir, ManifestPath: String;
+begin
+  PreRollbackValid := False;
+  SetArrayLength(PreRollbackRegItems, 0);
+  if (AppNorm = '') or (OldExe = '') or (OldDat = '') then Exit;
+  if not RegGetValueNames(OldRoot, UninstallRegSubkey, Names) then Exit;
+
+  Count := 0;
+  for I := 0 to GetArrayLength(Names) - 1 do
+  begin
+    if RegQueryStringValue(OldRoot, UninstallRegSubkey, Names[I], S) then
+    begin
+      SetArrayLength(PreRollbackRegItems, Count + 1);
+      PreRollbackRegItems[Count].Name := Names[I];
+      PreRollbackRegItems[Count].IsDWord := False;
+      PreRollbackRegItems[Count].StrVal := S;
+      Count := Count + 1;
+    end
+    else if RegQueryDWordValue(OldRoot, UninstallRegSubkey, Names[I], D) then
+    begin
+      SetArrayLength(PreRollbackRegItems, Count + 1);
+      PreRollbackRegItems[Count].Name := Names[I];
+      PreRollbackRegItems[Count].IsDWord := True;
+      PreRollbackRegItems[Count].DWordVal := D;
+      Count := Count + 1;
+    end;
+  end;
+  if Count = 0 then Exit;
+
+  BakDir := AddBackslash(ExpandConstant('{tmp}')) + 'qisland-unins-bak';
+  if not ForceDirectories(BakDir) then Exit;
+
+  PreRollbackBakExe := AddBackslash(BakDir) + ExtractFileName(OldExe);
+  PreRollbackBakDat := AddBackslash(BakDir) + ExtractFileName(OldDat);
+  if not CopyFile(OldExe, PreRollbackBakExe, False) then Exit;
+  if not CopyFile(OldDat, PreRollbackBakDat, False) then Exit;
+  PreRollbackDatSha256 := Lowercase(GetSHA256OfFile(PreRollbackBakDat));
+
+  PreRollbackBakMsg := '';
+  if (OldMsg <> '') and FileExists(OldMsg) then
+  begin
+    PreRollbackBakMsg := AddBackslash(BakDir) + ExtractFileName(OldMsg);
+    CopyFile(OldMsg, PreRollbackBakMsg, False);
+  end;
+
+  ManifestPath := AddBackslash(AppNorm) + InstallManifestName;
+  PreRollbackHadManifest := FileExists(ManifestPath);
+  PreRollbackBakManifest := '';
+  if PreRollbackHadManifest then
+  begin
+    PreRollbackBakManifest := AddBackslash(BakDir) + InstallManifestName;
+    CopyFile(ManifestPath, PreRollbackBakManifest, False);
+  end;
+
+  PreRollbackRoot := OldRoot;
+  PreRollbackAppDir := AppNorm;
+  PreRollbackExe := OldExe;
+  PreRollbackDat := OldDat;
+  PreRollbackMsg := OldMsg;
+  PreRollbackValid := FileExists(PreRollbackBakExe) and FileExists(PreRollbackBakDat) and IsValidSha256Hex(PreRollbackDatSha256);
+end;
+
+function RegHasCleanOneInBackup(const Items: array of TRegBackupItem): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to GetArrayLength(Items) - 1 do
+  begin
+    if (not Items[I].IsDWord)
+      and (CompareText(Items[I].Name, 'QislandUninstallerClean') = 0)
+      and (Trim(Items[I].StrVal) = '1') then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+{ 确认归属后再迁移：仅在 Windows 卸载入口、Qisland AppId 与规范化目录共同证实归属本安装时，先保存完整回滚快照并提取结构化文件记录 }
 procedure MigrateLegacyUninstallLog();
 var
   AppNorm, OldExe, OldDat, OldMsg: String;
@@ -1893,6 +1999,7 @@ begin
   LegacyLogResetOk := True;
   ManifestMigrationOk := True;
   PreInstallOwnedUninstaller := False;
+  PreRollbackValid := False;
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   if AppNorm = '' then Exit;
 
@@ -1904,6 +2011,8 @@ begin
     ManifestMigrationOk := False;
     Exit;
   end;
+
+  SnapshotPreInstallState(AppNorm, OldRoot, OldExe, OldDat, OldMsg);
 
   if HasLegacy or (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, OldRoot)) then
     ManifestMigrationOk := EnsureManifestFromCandidates(AppNorm, Cands);
@@ -1920,10 +2029,10 @@ end;
 procedure WriteUninstallerRecord();
 var
   AppNorm, ActExe, ActDat, ActMsg, NewExe, NewDat, NewMsg, TmpDatPath: String;
-  OrigUninsStr, OrigQuietStr, VerifyUninsStr, VerifyDatPath: String;
+  OrigUninsStr, OrigQuietStr, VerifyUninsStr, VerifyQuietStr, VerifyDatPath: String;
   ActRoot, NumRecs, CodeCnt, VerifyNumRecs, VerifyCodeCnt: Integer;
   RawOut, StreamOut, VerifyRaw, VerifyStream: AnsiString;
-  HasLegacy, VerifyHasLegacy, HadUnins, HadQuiet, NeedsSwitch, OrphanCleanOk: Boolean;
+  HasLegacy, VerifyHasLegacy, HadUnins, HadQuiet, QuietOk, NeedsSwitch, OrphanCleanOk: Boolean;
   Cands, VerifyCands: TArrayOfString;
 begin
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
@@ -2011,8 +2120,12 @@ begin
       Exit;
     end;
 
+    QuietOk := (not HadQuiet)
+      or (RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr)
+          and IsSameExePath(ExtractExeFromCommand(VerifyQuietStr), NewExe));
     if (not RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', VerifyUninsStr))
-      or (not IsSameExePath(ExtractExeFromCommand(VerifyUninsStr), NewExe)) then
+      or (not IsSameExePath(ExtractExeFromCommand(VerifyUninsStr), NewExe))
+      or (not QuietOk) then
     begin
       if HadUnins then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
       if HadQuiet then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
@@ -2030,8 +2143,11 @@ begin
   end;
 
   OrphanCleanOk := CleanupOrphanedOwnedUninstallers(AppNorm, ActDat);
+  HadQuiet := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr);
+  QuietOk := (not HadQuiet) or IsSameExePath(ExtractExeFromCommand(VerifyQuietStr), ActExe);
   LegacyLogResetOk := ResolveOwnedQislandUninstallerInRoot(AppNorm, ActRoot, NewExe, VerifyDatPath, NewMsg)
     and IsSameExePath(NewExe, ActExe)
+    and QuietOk
     and ParseAndVerifyDatLog(VerifyDatPath, VerifyRaw, VerifyStream, VerifyNumRecs, VerifyCodeCnt, VerifyHasLegacy, VerifyCands)
     and (not VerifyHasLegacy)
     and OrphanCleanOk
@@ -2047,10 +2163,61 @@ begin
     ClearUninstallerRecordInRoot(ActRoot);
 end;
 
+procedure DeinitializeSetup();
+var
+  I: Integer;
+  Item: TRegBackupItem;
+  ManifestPath, CurDatSha: String;
+begin
+  if SetupSucceededAll or (not PreRollbackValid) then Exit;
+
+  if FileExists(PreRollbackBakExe) and (PreRollbackExe <> '') then
+    CopyFile(PreRollbackBakExe, PreRollbackExe, False);
+
+  if FileExists(PreRollbackBakDat) and (PreRollbackDat <> '') then
+  begin
+    if not FileExists(PreRollbackDat) then
+      CopyFile(PreRollbackBakDat, PreRollbackDat, False)
+    else
+    begin
+      CurDatSha := Lowercase(GetSHA256OfFile(PreRollbackDat));
+      if (PreRollbackDatSha256 <> '') and (CurDatSha <> PreRollbackDatSha256) then
+        CopyFile(PreRollbackBakDat, PreRollbackDat, False);
+    end;
+  end;
+
+  if (PreRollbackBakMsg <> '') and FileExists(PreRollbackBakMsg) and (PreRollbackMsg <> '') then
+    CopyFile(PreRollbackBakMsg, PreRollbackMsg, False);
+
+  ManifestPath := AddBackslash(PreRollbackAppDir) + InstallManifestName;
+  if PreRollbackHadManifest then
+  begin
+    if (PreRollbackBakManifest <> '') and FileExists(PreRollbackBakManifest) then
+      CopyFile(PreRollbackBakManifest, ManifestPath, False);
+  end
+  else if FileExists(ManifestPath) then
+    DeleteFile(ManifestPath);
+
+  if FileExists(PreRollbackExe) and FileExists(PreRollbackDat) then
+  begin
+    for I := 0 to GetArrayLength(PreRollbackRegItems) - 1 do
+    begin
+      Item := PreRollbackRegItems[I];
+      if Item.IsDWord then
+        RegWriteDWordValue(PreRollbackRoot, UninstallRegSubkey, Item.Name, Item.DWordVal)
+      else
+        RegWriteStringValue(PreRollbackRoot, UninstallRegSubkey, Item.Name, Item.StrVal);
+    end;
+    if not RegHasCleanOneInBackup(PreRollbackRegItems) then
+      ClearUninstallerRecordInRoot(PreRollbackRoot);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
   begin
+    SetupSucceededAll := False;
     PreInstallWasExisting := IsExistingInstallation();
     PreInstallEvaluated := True;
     MigrateLegacyUninstallLog();
@@ -2059,6 +2226,7 @@ begin
   begin
     ApplyAutostartChoice();
     WriteUninstallerRecord();
+    SetupSucceededAll := True;
   end;
 end;
 
