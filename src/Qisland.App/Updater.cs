@@ -21,10 +21,13 @@ public sealed class Updater
 {
     public const string Repo = "Qiuizi/Qisland";
     private const string Id = "update";
+    internal const string MinSafeSetupVersion = "5.2.1";
     internal const long MaxDownloadBytes = 256L * 1024 * 1024;
     internal const int MaxExtractEntries = 1024;
     internal const long MaxExtractEntryBytes = 128L * 1024 * 1024;
     internal const long MaxExtractTotalBytes = 512L * 1024 * 1024;
+
+    internal readonly record struct SetupInstallStatus(bool IsSetupInstall, string? InstalledVersion);
 
     private readonly ActivityStore _store;
     private readonly HttpClient _http;
@@ -39,12 +42,15 @@ public sealed class Updater
     private readonly Func<string, bool> _isAppDirWritable;
     private readonly Action<string> _openUrl;
     private readonly Func<int, string, string, string, string, string, string, string, string, Process> _startUpdater;
+    private readonly Func<string, string, Process> _startSetup;
+    private readonly Func<string, SetupInstallStatus> _detectSetupInstall;
     private readonly Action<Action> _dispatch;
     private readonly object _checkLock = new();
     private CancellationTokenSource? _autoCheckCts;
     private long _checkEpoch;
     private int _manualChecking;
     private Release? _found;
+    private Release? _retryCandidate;
     private bool _busy;
 
     public static string Current { get; } = ReadVersion();
@@ -53,7 +59,7 @@ public sealed class Updater
     public static bool SelfContained { get; } = File.Exists(Path.Combine(AppContext.BaseDirectory, "hostfxr.dll"));
 
     public Updater(ActivityStore store, HttpClient http, Action quit)
-        : this(store, http, quit, null, null, null, null, null, null, null, null, null, null, null) { }
+        : this(store, http, quit, null, null, null, null, null, null, null, null, null, null, null, null, null) { }
 
     internal Updater(
         ActivityStore store,
@@ -69,7 +75,9 @@ public sealed class Updater
         Func<string, bool>? isAppDirWritable = null,
         Action<string>? openUrl = null,
         Func<int, string, string, string, string, string, string, string, string, Process>? startUpdater = null,
-        Action<Action>? dispatch = null)
+        Action<Action>? dispatch = null,
+        Func<string, SetupInstallStatus>? detectSetupInstall = null,
+        Func<string, string, Process>? startSetup = null)
     {
         _store = store;
         _http = http;
@@ -86,10 +94,50 @@ public sealed class Updater
         _startUpdater = startUpdater ?? ((pid, from, targetAppDir, backupDir, resultFile, targetVer, manifestFile, readyFile, updateId) =>
             UpdateScript.Start(pid, from, targetAppDir, backupDir, resultFile, targetVer,
                 manifestFile: manifestFile, readyFile: readyFile, updateId: updateId));
+        _startSetup = startSetup ?? StartSetupInstaller;
+        _detectSetupInstall = detectSetupInstall ?? DetectSetupInstall;
         _dispatch = dispatch ?? DefaultDispatch;
     }
 
     internal event Action? StateChanged;
+
+    private static Process StartSetupInstaller(string setupExePath, string targetAppDir) =>
+        Process.Start(new ProcessStartInfo(setupExePath,
+            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1")
+        { UseShellExecute = true })!;
+
+    internal static SetupInstallStatus DetectSetupInstall(string appDir)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(appDir) || !File.Exists(Path.Combine(appDir, "unins000.exe")))
+                return new(false, null);
+
+            foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+            {
+                using var k = root.OpenSubKey(SetupInfo.UninstallKey);
+                if (k == null) continue;
+                var installLoc = k.GetValue("InstallLocation") as string ?? k.GetValue("Inno Setup: App Path") as string;
+                var uninsStr = k.GetValue("UninstallString") as string;
+                var uninsDir = AutostartPolicy.ExePathOf(uninsStr) is { } u ? Path.GetDirectoryName(u) : null;
+                if (SetupInfo.SameDir(installLoc, appDir) || SetupInfo.SameDir(uninsDir, appDir))
+                {
+                    var ver = k.GetValue("DisplayVersion") as string;
+                    return new(true, string.IsNullOrWhiteSpace(ver) ? null : ver.Trim());
+                }
+            }
+        }
+        catch { }
+        return new(false, null);
+    }
+
+    private bool NeedsSetupUninstallerUpgrade()
+    {
+        var st = _detectSetupInstall(_appDir);
+        if (!st.IsSetupInstall) return false;
+        if (string.IsNullOrWhiteSpace(st.InstalledVersion)) return true;
+        return SemVer.Compare(st.InstalledVersion, MinSafeSetupVersion) < 0;
+    }
 
     private static void DefaultDispatch(Action a)
     {
@@ -98,7 +146,10 @@ public sealed class Updater
         else a();
     }
 
-    private sealed record Release(string Tag, string Name, string Notes, string Url, string? ZipUrl, long ZipSize, bool Pre, string? Sha256);
+    private sealed record Release(
+        string Tag, string Name, string Notes, string Url,
+        string? PackageUrl, long PackageSize, bool Pre, string? Sha256,
+        bool UseSetupInstaller, bool IsRepairSetup = false);
 
     /// <summary>下载专用：不设总超时（大文件），由每次尝试自己的握手/卡顿超时控制。</summary>
     private static readonly HttpClient Dl = new() { Timeout = Timeout.InfiniteTimeSpan };
@@ -116,10 +167,11 @@ public sealed class Updater
 
     private string SkipFile => Path.Combine(_dataDir, "update-skip.txt");
     private static string UpdateActivityTag(string tag) => "update:" + tag;
+    private static string RetryActivityTag(string tag) => "update-retry:" + tag;
 
     public async Task Loop()
     {
-        await Task.Delay(TimeSpan.FromSeconds(40));
+        await Task.Delay(NeedsSetupUninstallerUpgrade() ? TimeSpan.FromSeconds(6) : TimeSpan.FromSeconds(40));
         while (true)
         {
             var ok = await Check(manual: false);
@@ -168,7 +220,9 @@ public sealed class Updater
             var json = await resp.Content.ReadAsStringAsync(cts.Token);
             if (myEpoch != Volatile.Read(ref _checkEpoch)) return true;
 
-            var best = Pick(json, _currentVersion, includePre: _currentVersion.Contains('-'), _selfContained);
+            var needsRepair = NeedsSetupUninstallerUpgrade();
+            var isSetupInstall = _detectSetupInstall(_appDir).IsSetupInstall;
+            var best = Pick(json, _currentVersion, includePre: _currentVersion.Contains('-'), _selfContained, isSetupInstall, needsRepair);
             if (best == null)
             {
                 App.Log($"检查更新: 已是最新 {_currentVersion}");
@@ -176,18 +230,20 @@ public sealed class Updater
                 {
                     if (myEpoch != Volatile.Read(ref _checkEpoch)) return;
                     _found = null;
+                    _retryCandidate = null;
                     if (manual) Say("已是最新版本", "v" + _currentVersion, ActivityKind.Done);
                     else ClearAvailableNotification();
                     StateChanged?.Invoke();
                 });
                 return true;
             }
-            if (!manual && IsSkipped(best.Tag))
+            if (!manual && !best.IsRepairSetup && IsSkipped(best.Tag))
             {
                 _dispatch(() =>
                 {
                     if (myEpoch != Volatile.Read(ref _checkEpoch)) return;
                     _found = null;
+                    _retryCandidate = null;
                     ClearAvailableNotification();
                     StateChanged?.Invoke();
                 });
@@ -198,11 +254,15 @@ public sealed class Updater
             {
                 if (myEpoch != Volatile.Read(ref _checkEpoch)) return;
                 _found = best;
-                App.Log($"发现新版本 {best.Tag}");
+                _retryCandidate = null;
+                App.Log(best.IsRepairSetup ? $"检测到旧版卸载器，需要覆盖安装 {best.Tag} Setup" : $"发现新版本 {best.Tag}");
                 var body = FirstLine(best.Notes);
-                _store.Upsert(new IslandActivity(Id, "update", $"Qisland {best.Tag} 可以更新了",
-                    body.Length > 0 ? $"点一下更新 · {body}" : "点一下下载并重启", ActivityKind.Info, 58,
-                    DurationSeconds: 0, AppId: UpdateActivityTag(best.Tag), Replace: true), sticky: true, quiet: true);
+                var title = best.IsRepairSetup ? $"升级 {best.Tag} 安装程序" : $"Qisland {best.Tag} 可以更新了";
+                var subtitle = best.IsRepairSetup
+                    ? "当前仍是旧版卸载器，点一下覆盖安装以修复卸载安全"
+                    : body.Length > 0 ? $"点一下更新 · {body}" : "点一下下载并重启";
+                _store.Upsert(new IslandActivity(Id, "update", title, subtitle,
+                    ActivityKind.Info, 58, DurationSeconds: 0, AppId: UpdateActivityTag(best.Tag), Replace: true), sticky: true, quiet: true);
                 StateChanged?.Invoke();
             });
             return true;
@@ -241,7 +301,8 @@ public sealed class Updater
 
     private void ClearAvailableNotification()
     {
-        if (_store.Get(Id) is { AppId: { } appId } && appId.StartsWith("update:", StringComparison.Ordinal))
+        if (_store.Get(Id) is { AppId: { } appId }
+            && (appId.StartsWith("update:", StringComparison.Ordinal) || appId.StartsWith("update-retry:", StringComparison.Ordinal)))
             _store.Remove(Id);
     }
 
@@ -268,53 +329,92 @@ public sealed class Updater
         return hex.ToLowerInvariant();
     }
 
-    private static Release? Pick(string json, string current, bool includePre, bool selfContained)
+    private static Release? Pick(string json, string current, bool includePre, bool selfContained, bool isSetupInstall, bool needsSetupRepair)
     {
         using var doc = JsonDocument.Parse(json);
-        Release? best = null;
+        Release? bestNewer = null;
+        Release? repairSetup = null;
         foreach (var r in doc.RootElement.EnumerateArray())
         {
             if (r.GetProperty("draft").GetBoolean()) continue;
             var pre = r.GetProperty("prerelease").GetBoolean();
             if (pre && !includePre) continue;
             var tag = r.GetProperty("tag_name").GetString() ?? "";
-            if (SemVer.Compare(tag, current) <= 0) continue;
-            if (best != null && SemVer.Compare(tag, best.Tag) <= 0) continue;
-            string? zip = null, sha = null; long size = 0; var rank = -1;
+            var cmp = SemVer.Compare(tag, current);
+            if (cmp < 0) continue;
+            if (cmp == 0 && !needsSetupRepair) continue;
+
+            string? zip = null, zipSha = null; long zipSize = 0; var rank = -1;
+            string? setupUrl = null, setupSha = null; long setupSize = 0;
             foreach (var a in r.GetProperty("assets").EnumerateArray())
             {
                 var n = a.GetProperty("name").GetString() ?? "";
+                var shaVal = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
+                    ? ParseSha256Digest(d.GetString())
+                    : null;
+                if (SetupInfo.IsSetupAsset(n))
+                {
+                    setupUrl = a.GetProperty("browser_download_url").GetString();
+                    setupSize = a.GetProperty("size").GetInt64();
+                    setupSha = shaVal;
+                }
                 var k = ReleaseAsset.Rank(n, selfContained);
                 if (k >= 0 && k >= rank)
                 {
                     rank = k;
                     zip = a.GetProperty("browser_download_url").GetString();
-                    size = a.GetProperty("size").GetInt64();
-                    sha = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
-                        ? ParseSha256Digest(d.GetString())
-                        : null;
+                    zipSize = a.GetProperty("size").GetInt64();
+                    zipSha = shaVal;
                 }
             }
-            best = new Release(tag, r.GetProperty("name").GetString() ?? tag, r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "",
-                r.GetProperty("html_url").GetString() ?? "", zip, size, pre, sha);
+
+            var name = r.GetProperty("name").GetString() ?? tag;
+            var notes = r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+            var htmlUrl = r.GetProperty("html_url").GetString() ?? "";
+            var useSetup = isSetupInstall && setupUrl != null;
+
+            if (cmp == 0)
+            {
+                if (repairSetup == null || SemVer.Compare(tag, repairSetup.Tag) > 0)
+                    repairSetup = new Release(tag, name, notes, htmlUrl, setupUrl, setupSize, pre, setupSha, UseSetupInstaller: setupUrl != null, IsRepairSetup: true);
+                continue;
+            }
+            if (bestNewer != null && SemVer.Compare(tag, bestNewer.Tag) <= 0) continue;
+            bestNewer = new Release(tag, name, notes, htmlUrl,
+                useSetup ? setupUrl : zip,
+                useSetup ? setupSize : zipSize,
+                pre,
+                useSetup ? setupSha : zipSha,
+                UseSetupInstaller: useSetup,
+                IsRepairSetup: false);
         }
-        return best;
+        return bestNewer ?? repairSetup;
     }
 
-    /// <summary>岛上那条「可以更新」被点了。</summary>
+    private static bool HasValidPackageAndDigest(Release r) =>
+        !string.IsNullOrWhiteSpace(r.PackageUrl) && ParseSha256Digest("sha256:" + r.Sha256) != null;
+
+    /// <summary>岛上那条「可以更新」或「点一下再试」被点了。</summary>
     public bool Open(LiveActivity a)
     {
         if (a.Id != Id) return false;
         if (_busy) return true;
         if (_found is not { } target) return true;
-        if (a.Kind != ActivityKind.Info || !string.Equals(a.AppId, UpdateActivityTag(target.Tag), StringComparison.Ordinal))
+
+        var isInfoOffer = a.Kind == ActivityKind.Info && string.Equals(a.AppId, UpdateActivityTag(target.Tag), StringComparison.Ordinal);
+        var isRetryOffer = a.Kind == ActivityKind.Error
+            && _retryCandidate is { } retryTarget
+            && string.Equals(retryTarget.Tag, target.Tag, StringComparison.Ordinal)
+            && string.Equals(a.AppId, RetryActivityTag(target.Tag), StringComparison.Ordinal);
+        if (!isInfoOffer && !isRetryOffer)
             return true;
 
-        if (target.ZipUrl == null || ParseSha256Digest("sha256:" + target.Sha256) == null)
+        var active = isRetryOffer ? _retryCandidate! : target;
+        if (!HasValidPackageAndDigest(active))
         {
-            App.Log("更新: 缺少官方更新包或 SHA-256 摘要，改为打开官方发布页 " + target.Url);
+            App.Log("更新: 缺少官方更新包或 SHA-256 摘要，改为打开官方发布页 " + active.Url);
             Say("无法自动校验更新包", "已打开官方发布页，请核对后手动下载", ActivityKind.Info);
-            OpenSafeReleaseUrl(target.Url);
+            OpenSafeReleaseUrl(active.Url);
             return true;
         }
         // 程序目录写不进去（比如被手动放进了 Program Files）：不硬覆盖，打开发布页让用户下载新的 Setup.exe
@@ -322,10 +422,10 @@ public sealed class Updater
         {
             App.Log("更新: 程序目录不可写，改为打开发布页 " + _appDir);
             Say("程序目录需要管理员权限", "已打开发布页，下载新版 Setup.exe 覆盖安装即可", ActivityKind.Info);
-            OpenSafeReleaseUrl(target.Url);
+            OpenSafeReleaseUrl(active.Url);
             return true;
         }
-        _ = Install(target);
+        _ = Install(active);
         return true;
     }
 
@@ -349,14 +449,24 @@ public sealed class Updater
     }
 
     /// <summary>发现了一个还没装的新版本时，它的标签（托盘 / 设置里据此显示「跳过」）；没有则为 null。</summary>
-    public string? FoundTag => _found?.Tag;
+    public string? FoundTag => _found?.IsRepairSetup == true ? null : _found?.Tag;
 
-    public void Skip()
+    public bool Skip(string? expectedTag = null)
     {
-        Interlocked.Increment(ref _checkEpoch);
         var cur = _found;
+        if (expectedTag != null)
+        {
+            if (cur == null || cur.IsRepairSetup || !string.Equals(cur.Tag, expectedTag, StringComparison.Ordinal))
+            {
+                App.Log($"更新: 跳过目标 {expectedTag} 已过期（当前候选：{cur?.Tag ?? "无"}），忽略操作");
+                StateChanged?.Invoke();
+                return false;
+            }
+        }
+        Interlocked.Increment(ref _checkEpoch);
         _found = null;
-        if (cur != null)
+        _retryCandidate = null;
+        if (cur != null && !cur.IsRepairSetup)
         {
             try
             {
@@ -367,13 +477,14 @@ public sealed class Updater
         }
         ClearAvailableNotification();
         StateChanged?.Invoke();
+        return true;
     }
 
     /// <summary>一次下载尝试：15 秒内拿不到响应头、或连续 20 秒没收到数据，就判失败换下一条线路；按资产大小与产品上限严格限流。</summary>
     private static async Task Download(HttpClient dl, string url, string path, Release r, string label, Action<double, string> progress)
     {
-        if (r.ZipSize < 0 || r.ZipSize > MaxDownloadBytes)
-            throw new InvalidDataException($"发布资产声明大小异常（{r.ZipSize} 字节）");
+        if (r.PackageSize < 0 || r.PackageSize > MaxDownloadBytes)
+            throw new InvalidDataException($"发布资产声明大小异常（{r.PackageSize} 字节）");
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var resp = await dl.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
@@ -382,15 +493,15 @@ public sealed class Updater
         var contentLength = resp.Content.Headers.ContentLength;
         if (contentLength is < 0)
             throw new InvalidDataException("响应 Content-Length 无效");
-        if (r.ZipSize > 0 && contentLength is long declaredCl && declaredCl != r.ZipSize)
-            throw new InvalidDataException($"响应大小 {declaredCl} 与发布声明 {r.ZipSize} 不一致");
+        if (r.PackageSize > 0 && contentLength is long declaredCl && declaredCl != r.PackageSize)
+            throw new InvalidDataException($"响应大小 {declaredCl} 与发布声明 {r.PackageSize} 不一致");
         if (contentLength is long cl && cl > MaxDownloadBytes)
             throw new InvalidDataException($"更新包超过大小上限（{cl} > {MaxDownloadBytes}）");
 
-        var maxAllowed = r.ZipSize > 0
-            ? Math.Min(r.ZipSize, MaxDownloadBytes)
+        var maxAllowed = r.PackageSize > 0
+            ? Math.Min(r.PackageSize, MaxDownloadBytes)
             : (contentLength is > 0 ? Math.Min(contentLength.Value, MaxDownloadBytes) : MaxDownloadBytes);
-        var displayTotal = r.ZipSize > 0 ? r.ZipSize : (contentLength ?? 0);
+        var displayTotal = r.PackageSize > 0 ? r.PackageSize : (contentLength ?? 0);
 
         await using var src = await resp.Content.ReadAsStreamAsync(cts.Token);
         await using var dst = File.Create(path);
@@ -411,8 +522,8 @@ public sealed class Updater
                 progress(0.9 * got / displayTotal, $"{got / 1048576.0:0.0} / {displayTotal / 1048576.0:0.0} MB · {label}");
             }
         }
-        if (r.ZipSize > 0 && got != r.ZipSize)
-            throw new IOException($"只下到 {got}/{r.ZipSize} 字节");
+        if (r.PackageSize > 0 && got != r.PackageSize)
+            throw new IOException($"只下到 {got}/{r.PackageSize} 字节");
         if (contentLength is long expectedCl && got != expectedCl)
             throw new IOException($"只下到 {got}/{expectedCl} 字节");
     }
@@ -614,18 +725,18 @@ public sealed class Updater
         {
             var expectedSha = ParseSha256Digest("sha256:" + r.Sha256)
                 ?? throw new InvalidDataException("更新包缺少合法的官方 SHA-256 摘要，已取消自动安装");
-            if (string.IsNullOrWhiteSpace(r.ZipUrl))
+            if (string.IsNullOrWhiteSpace(r.PackageUrl))
                 throw new InvalidDataException("更新包缺少下载地址");
 
             // 上次覆盖中断 / 上次回滚失败留下的清单和备份是恢复的唯一依据，恢复完成前不能清掉
             EnsureNoPendingRecovery(InstanceResultFile, tmp);
             Directory.CreateDirectory(tmp);
-            var zip = Path.Combine(tmp, "pkg.zip");
+            var pkgFile = Path.Combine(tmp, r.UseSetupInstaller ? SetupInfo.SetupFileName(r.Tag) : "pkg.zip");
             void Progress(double p, string body) =>
-                _dispatch(() => _store.Upsert(new IslandActivity(Id, "update", $"正在更新到 {r.Tag}", body, ActivityKind.Running, 70, DurationSeconds: 0, Replace: true), sticky: true, progress: p));
+                _dispatch(() => _store.Upsert(new IslandActivity(Id, "update", r.IsRepairSetup ? $"正在修复 {r.Tag} 安装程序" : $"正在更新到 {r.Tag}", body, ActivityKind.Running, 70, DurationSeconds: 0, Replace: true), sticky: true, progress: p));
 
-            var routes = new List<(string url, string label)> { (r.ZipUrl, "GitHub"), (r.ZipUrl, "GitHub") };
-            foreach (var m in _mirrors) routes.Add((m + r.ZipUrl, "加速镜像"));
+            var routes = new List<(string url, string label)> { (r.PackageUrl, "GitHub"), (r.PackageUrl, "GitHub") };
+            foreach (var m in _mirrors) routes.Add((m + r.PackageUrl, "加速镜像"));
             Exception? lastErr = null; var ok = false;
             for (var i = 0; i < routes.Count && !ok; i++)
             {
@@ -633,9 +744,9 @@ public sealed class Updater
                 try
                 {
                     Progress(0, i == 0 ? "下载中…" : $"换线路重试（{label}）…");
-                    await Download(_dl, url, zip, r, label, Progress);
+                    await Download(_dl, url, pkgFile, r, label, Progress);
                     string h;
-                    await using (var fs = File.OpenRead(zip)) h = Convert.ToHexString(await SHA256.HashDataAsync(fs)).ToLowerInvariant();
+                    await using (var fs = File.OpenRead(pkgFile)) h = Convert.ToHexString(await SHA256.HashDataAsync(fs)).ToLowerInvariant();
                     if (!string.Equals(h, expectedSha, StringComparison.Ordinal))
                         throw new InvalidDataException($"校验不一致 {h[..12]}");
                     ok = true;
@@ -644,15 +755,27 @@ public sealed class Updater
                 catch (Exception ex)
                 {
                     lastErr = ex;
-                    try { if (File.Exists(zip)) File.Delete(zip); } catch { }
+                    try { if (File.Exists(pkgFile)) File.Delete(pkgFile); } catch { }
                     App.Log($"更新下载失败（{label}）: {ex.GetType().Name} {ex.Message}");
                     await Task.Delay(i + 1 < routes.Count ? 400 : 0);
                 }
             }
             if (!ok) throw lastErr ?? new IOException("下载失败");
+
+            if (r.UseSetupInstaller)
+            {
+                App.Log($"安装器升级 {_currentVersion} → {r.Tag}，目标 {_appDir}");
+                using var setup = _startSetup(pkgFile, _appDir);
+                App.Log($"Setup 安装程序已启动（PID {setup.Id}）");
+                Progress(1, "马上重启完成安装…");
+                await Task.Delay(500);
+                _dispatch(_quit);
+                return;
+            }
+
             Progress(0.93, "解压中…");
             var dir = Path.Combine(tmp, "pkg");
-            await Task.Run(() => ExtractZipSafely(zip, dir));
+            await Task.Run(() => ExtractZipSafely(pkgFile, dir));
             // 压缩包里可能多包了一层目录：找到 Qisland.exe 所在的那一层
             var exe = Directory.GetFiles(dir, "Qisland.exe", SearchOption.AllDirectories).OrderBy(p => p.Length).FirstOrDefault()
                       ?? throw new InvalidOperationException("压缩包里没有 Qisland.exe");
@@ -677,7 +800,20 @@ public sealed class Updater
                 ? ex.Message
                 : "网络不通，点一下再试";
             _dispatch(() =>
-                _store.Upsert(new IslandActivity(Id, "update", "更新没成功", reason, ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true, quiet: true));
+            {
+                if (_found is { } cur && string.Equals(cur.Tag, r.Tag, StringComparison.Ordinal))
+                {
+                    _retryCandidate = r;
+                    _store.Upsert(new IslandActivity(Id, "update", "更新没成功", reason,
+                        ActivityKind.Error, 60, DurationSeconds: 0, AppId: RetryActivityTag(r.Tag), Replace: true), sticky: true, quiet: true);
+                }
+                else
+                {
+                    _retryCandidate = null;
+                    _store.Upsert(new IslandActivity(Id, "update", "更新没成功", reason,
+                        ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true, quiet: true);
+                }
+            });
         }
     }
 }

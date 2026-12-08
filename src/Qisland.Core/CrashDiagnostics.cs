@@ -171,9 +171,9 @@ public static class AutostartPolicy
 
     /// <summary>
     /// 启动时对 Run 项该做什么。只处理名字叫 Qisland、程序名也是 Qisland.exe 的那一项（别的软件或无法确认归属的不碰）。
-    /// 另一个仍在磁盘上的 Qisland 安装正在使用 Run 时绝不删除或改写。
+    /// 另一个仍在磁盘上的安装 B 正在使用 Run 或占用计划任务 \Qisland 时，绝不删除或改写当前安装 A 的独立 Run 项。
     /// </summary>
-    public static RunAction DecideRun(bool autostartOff, TaskTarget task, string? runValue, string currentExe, Func<string, bool>? exists = null)
+    public static RunAction DecideRun(bool autostartOffForCurrent, TaskTarget task, string? runValue, string currentExe, Func<string, bool>? exists = null)
     {
         exists ??= File.Exists;
         var has = !string.IsNullOrWhiteSpace(runValue);
@@ -187,10 +187,68 @@ public static class AutostartPolicy
             if (!isOurs && exists(exe))
                 return RunAction.Leave;
         }
-        if (autostartOff) return has ? RunAction.Delete : RunAction.Leave;
-        if (task is TaskTarget.Current or TaskTarget.OtherExisting) return has ? RunAction.Delete : RunAction.Leave;
-        if (task == TaskTarget.Unknown) return RunAction.Leave;
+        if (autostartOffForCurrent) return has ? RunAction.Delete : RunAction.Leave;
+        if (task == TaskTarget.Current) return has ? RunAction.Delete : RunAction.Leave;
+        if (task is TaskTarget.OtherExisting or TaskTarget.Unknown) return RunAction.Leave;
         if (!has) return RunAction.SetCurrent;
         return isOurs ? RunAction.Leave : RunAction.SetCurrent;
+    }
+}
+
+/// <summary>
+/// autostart.off 归属策略：每行一个规范化的 Qisland.exe 完整路径；
+/// 兼容并迁移旧版空文件（0 字节全局关闭标记）：
+/// · 若当前安装已启用自启（Run 或 Task 指向自己），说明它并不处于禁用态，绝不删除自己；
+/// · 否则视为旧版单安装遗留关闭标记，迁移为只包含当前 exe 路径的逐安装记录。
+/// </summary>
+public static class AutostartOffPolicy
+{
+    public static string? NormalizeKey(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return null;
+        try { return Path.GetFullPath(exePath.Trim()).TrimEnd('\\', '/'); }
+        catch { return null; }
+    }
+
+    public static (bool IsLegacyEmpty, List<string> Entries) Parse(string? content)
+    {
+        if (content is null) return (false, []);
+        var entries = new List<string>();
+        foreach (var raw in content.Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = raw.Trim();
+            if (t.Length == 0) continue;
+            if (!entries.Any(e => AutostartPolicy.SamePath(e, t)))
+                entries.Add(t);
+        }
+        return entries.Count == 0 ? (true, entries) : (false, entries);
+    }
+
+    public static bool IsDisabledFor(string? content, string currentExe, bool hasActiveCurrentAutostart)
+    {
+        var (isLegacy, entries) = Parse(content);
+        if (isLegacy) return !hasActiveCurrentAutostart;
+        return entries.Any(e => AutostartPolicy.SamePath(e, currentExe));
+    }
+
+    public static bool ShouldMigrateLegacy(string? content, string currentExe, bool hasActiveCurrentAutostart) =>
+        Parse(content).IsLegacyEmpty && !hasActiveCurrentAutostart && NormalizeKey(currentExe) is not null;
+
+    public static string AddEntry(string? existingContent, string currentExe)
+    {
+        var (_, entries) = Parse(existingContent);
+        var key = NormalizeKey(currentExe) ?? currentExe.Trim();
+        if (!entries.Any(e => AutostartPolicy.SamePath(e, key)))
+            entries.Add(key);
+        return string.Join("\n", entries) + "\n";
+    }
+
+    public static (string? Content, bool DeleteFile) RemoveEntry(string? existingContent, string currentExe)
+    {
+        var (isLegacy, entries) = Parse(existingContent);
+        if (existingContent is null) return (null, false);
+        if (isLegacy) return (null, true);
+        var remaining = entries.Where(e => !AutostartPolicy.SamePath(e, currentExe)).ToList();
+        return remaining.Count == 0 ? (null, true) : (string.Join("\n", remaining) + "\n", false);
     }
 }

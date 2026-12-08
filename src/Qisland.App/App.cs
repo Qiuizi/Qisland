@@ -364,8 +364,7 @@ public sealed partial class App : Application
     private void StartProviders()
     {
         _sys = new SystemWatch(_store);
-        _upd = new Updater(_store, Http, () => Quit("更新器：覆盖前退出"));
-        _upd.StateChanged += () => Dispatcher.BeginInvoke(() => _refreshTray?.Invoke());
+        AttachUpdater(new Updater(_store, Http, () => Quit("更新器：覆盖前退出")));
         if (_args.Contains("--update-failed")) _upd.ReportFailedUpdate();
         _ = _upd.Loop();
         StartHealth();
@@ -1024,8 +1023,8 @@ public sealed partial class App : Application
         keys.CheckedChanged += (_, _) => _volume?.HookKeys(keys.Checked);
         menu.Items.Add(keys);
         var auto = new System.Windows.Forms.ToolStripMenuItem("开机自启");
-        // 只走 Run 键时（排队启动，会晚几分钟）点一下是升级成登录计划任务，而不是关掉
-        auto.Click += (_, _) => { if (Autostart.TaskOk()) Autostart.Set(false); else Autostart.Set(true); };
+        // 只走 Run 键时（无别的安装占任务）点一下尝试升级成计划任务；若另一个安装占用计划任务且当前靠 Run 自启，则点击关闭当前自启
+        auto.Click += (_, _) => { if (Autostart.TaskOk() || (Autostart.Enabled && !Autostart.CanUpgradeToTask())) Autostart.Set(false); else Autostart.Set(true); };
         menu.Items.Add(auto);
         menu.Items.Add("编辑待办", null, (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + TodoFile.PathName + "\"") { UseShellExecute = true }));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
@@ -1039,7 +1038,11 @@ public sealed partial class App : Application
         check.Click += (_, _) => Dispatcher.BeginInvoke(CheckForUpdate);
         menu.Items.Add(check);
         var skip = new System.Windows.Forms.ToolStripMenuItem("跳过这个新版本") { Enabled = false, ToolTipText = "岛上提示了新版本、这一版暂时不想更新时点这里：这个版本不再自动提醒，更新的版本出来后照常提醒。有新版本时才能点" };
-        skip.Click += (_, _) => Dispatcher.BeginInvoke(SkipUpdate);
+        skip.Click += (_, _) =>
+        {
+            var tag = skip.Tag as string;
+            Dispatcher.BeginInvoke(() => SkipUpdate(tag));
+        };
         menu.Items.Add(skip);
         menu.Items.Add("打开数据目录", null, (_, _) => OpenDataDirectory());
 
@@ -1048,10 +1051,15 @@ public sealed partial class App : Application
         {
             var task = Autostart.TaskOk();
             auto.Checked = task || Autostart.Enabled;
-            auto.Text = task ? "开机自启" : auto.Checked ? "开机自启（排队中，点击改为登录即启动）" : "开机自启";
+            auto.Text = task
+                ? "开机自启"
+                : auto.Checked
+                    ? (Autostart.CanUpgradeToTask() ? "开机自启（排队中，点击改为登录即启动）" : "开机自启（Run · 另一安装占用计划任务）")
+                    : "开机自启";
             var tag = _upd?.FoundTag;
             check.Text = tag == null ? $"检查更新（当前 v{Updater.Current}）" : $"检查更新（当前 v{Updater.Current} · 新版 {tag} 可用）";
             skip.Enabled = tag != null;
+            skip.Tag = tag;
             skip.Text = tag == null ? "跳过这个新版本" : $"跳过这个新版本（{tag}）";
         }
         _refreshTray = Refresh;
@@ -1084,9 +1092,25 @@ public sealed partial class App : Application
         panel.ShowAt(anchor);
     }
 
+    internal event Action? UpdateStateChanged;
+
+    internal void AttachUpdater(Updater updater)
+    {
+        if (_upd != null) _upd.StateChanged -= OnUpdaterStateChanged;
+        _upd = updater;
+        _upd.StateChanged += OnUpdaterStateChanged;
+    }
+
+    private void OnUpdaterStateChanged() =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            _refreshTray?.Invoke();
+            UpdateStateChanged?.Invoke();
+        });
+
     internal string? FoundUpdateTag => _upd?.FoundTag;
-    internal void CheckForUpdate() => _ = _upd.Check(manual: true);
-    internal void SkipUpdate() => _upd.Skip();
+    internal void CheckForUpdate() => _ = _upd?.Check(manual: true);
+    internal bool SkipUpdate(string? expectedTag = null) => _upd?.Skip(expectedTag) ?? false;
     internal static void OpenDataDirectory() => Process.Start(new ProcessStartInfo("explorer.exe", DataDir) { UseShellExecute = true });
     internal void QuitFromTray() => Quit("托盘菜单");
 

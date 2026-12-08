@@ -84,6 +84,7 @@ internal interface IAutostartEnv
     string OffFlagPath { get; }
     string TaskXmlTempPath { get; }
     bool FileExists(string path);
+    string? ReadFile(string path);
     void WriteFile(string path, string content);
     void WriteUnicodeBomFile(string path, string content);
     void DeleteFile(string path);
@@ -106,7 +107,8 @@ internal sealed class WindowsAutostartEnv : IAutostartEnv
     public string OffFlagPath => Path.Combine(App.DataDir, "autostart.off");
     public string TaskXmlTempPath => Path.Combine(App.DataDir, "autostart-task.xml");
     public bool FileExists(string path) => File.Exists(path);
-    public void WriteFile(string path, string content) => File.WriteAllText(path, content);
+    public string? ReadFile(string path) { try { return File.Exists(path) ? File.ReadAllText(path, System.Text.Encoding.UTF8) : null; } catch { return null; } }
+    public void WriteFile(string path, string content) => File.WriteAllText(path, content, new System.Text.UTF8Encoding(false));
     public void WriteUnicodeBomFile(string path, string content) => File.WriteAllText(path, content, new System.Text.UnicodeEncoding(false, true));
     public void DeleteFile(string path) => File.Delete(path);
 
@@ -186,6 +188,8 @@ internal sealed class AutostartService(IAutostartEnv env)
 
     public bool TaskOk() => ClassifyCurrentTask() == TaskTarget.Current;
 
+    public bool CanUpgradeToTask() => ClassifyCurrentTask() is TaskTarget.None or TaskTarget.OtherMissing;
+
     public bool RunOk()
     {
         var val = env.ReadRunValue();
@@ -229,17 +233,35 @@ internal sealed class AutostartService(IAutostartEnv env)
         catch (Exception ex) { env.Log("自启 Run 键: " + ex.Message); return false; }
     }
 
+    private void ClearOffForCurrent()
+    {
+        try
+        {
+            var cur = env.ReadFile(env.OffFlagPath);
+            var (content, deleteFile) = AutostartOffPolicy.RemoveEntry(cur, env.ExePath);
+            if (deleteFile) env.DeleteFile(env.OffFlagPath);
+            else if (content != null) env.WriteFile(env.OffFlagPath, content);
+        }
+        catch { }
+    }
+
+    private void MarkOffForCurrent()
+    {
+        var cur = env.ReadFile(env.OffFlagPath);
+        env.WriteFile(env.OffFlagPath, AutostartOffPolicy.AddEntry(cur, env.ExePath));
+    }
+
     public void Set(bool on)
     {
         if (on)
         {
-            try { env.DeleteFile(env.OffFlagPath); } catch { }
+            ClearOffForCurrent();
             if (CreateTask()) { SetRun(false); env.Log("自启：已改为登录计划任务"); }
             else SetRun(true);
         }
         else
         {
-            env.WriteFile(env.OffFlagPath, "");
+            MarkOffForCurrent();
             SetRun(false);
             if (TaskOk()) env.RunElevatedSchtasks($"/delete /tn \\{TaskName} /f");
         }
@@ -251,11 +273,24 @@ internal sealed class AutostartService(IAutostartEnv env)
         {
             var task = ClassifyCurrentTask();
             var run = env.ReadRunValue();
-            switch (AutostartPolicy.DecideRun(env.FileExists(env.OffFlagPath), task, run, env.ExePath, env.FileExists))
+            var hasActive = task == TaskTarget.Current || AutostartPolicy.SamePath(AutostartPolicy.ExePathOf(run), env.ExePath);
+            var offContent = env.ReadFile(env.OffFlagPath);
+            if (AutostartOffPolicy.ShouldMigrateLegacy(offContent, env.ExePath, hasActive))
+            {
+                offContent = AutostartOffPolicy.AddEntry(null, env.ExePath);
+                try
+                {
+                    env.WriteFile(env.OffFlagPath, offContent);
+                    env.Log("自启：已迁移旧版全局关闭标记为当前安装归属");
+                }
+                catch { }
+            }
+            var offForCurrent = AutostartOffPolicy.IsDisabledFor(offContent, env.ExePath, hasActive);
+            switch (AutostartPolicy.DecideRun(offForCurrent, task, run, env.ExePath, env.FileExists))
             {
                 case RunAction.Delete:
                     env.DeleteRunValue();
-                    env.Log($"自启：清掉了重复 / 过期的 Run 项（原来指向 {AutostartPolicy.ExePathOf(run)}；计划任务：{task}，自启{(env.FileExists(env.OffFlagPath) ? "已关" : "开着")}）");
+                    env.Log($"自启：清掉了重复 / 过期的 Run 项（原来指向 {AutostartPolicy.ExePathOf(run)}；计划任务：{task}，当前自启{(offForCurrent ? "已关" : "开着")}）");
                     break;
                 case RunAction.SetCurrent:
                     env.WriteRunValue($"\"{env.ExePath}\" --autostart");
@@ -327,6 +362,8 @@ public static class Autostart
     public static bool Enabled => Default.Enabled;
 
     public static bool TaskOk() => Default.TaskOk();
+
+    public static bool CanUpgradeToTask() => Default.CanUpgradeToTask();
 
     public static void Set(bool on) => Default.Set(on);
 

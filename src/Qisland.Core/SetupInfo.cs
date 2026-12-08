@@ -16,6 +16,9 @@ public static class SetupInfo
 
     public static string SetupFileName(string version) => string.Format(System.Globalization.CultureInfo.InvariantCulture, SetupFileFormat, version.TrimStart('v', 'V'));
 
+    public static bool IsSetupAsset(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>两个目录是不是同一个（忽略大小写、结尾斜杠、/ 和 \）。</summary>
     public static bool SameDir(string? a, string? b)
     {

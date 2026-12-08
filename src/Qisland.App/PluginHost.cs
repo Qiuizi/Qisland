@@ -134,8 +134,22 @@ internal sealed class PluginHost
     private DateTime _lastManual = DateTime.MinValue;
     private int _importDepth;
 
+    private sealed record PluginSwapJournal(
+        string Id,
+        string BackupDir,
+        string StagingDir,
+        string TargetDir,
+        string NewVersion,
+        string ContentDigest,
+        MarketReceipt? Receipt,
+        string? ItemOrigin,
+        bool ClearVerifiedInstall,
+        string Phase);
+
     internal Action<string, string>? MoveDirectoryHook { get; set; }
     internal Action<string>? DeleteDirectoryHook { get; set; }
+    internal Func<string, string, bool>? WriteStateHook { get; set; }
+    internal Action? BeforeSaveStateInImportHook { get; set; }
 
     /// <summary>岛现在看得见吗（不可见时不发请求）。</summary>
     public Func<bool> Active { get; set; } = () => true;
@@ -262,6 +276,9 @@ internal sealed class PluginHost
     private void RecoverPendingBackups()
     {
         var rootFull = Path.GetFullPath(InstanceUserDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        if (_importDepth == 0)
+            RecoverSwapJournals(rootFull);
+
         var backups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).ToList())
         {
@@ -307,6 +324,145 @@ internal sealed class PluginHost
             foreach (var leftover in ordered)
                 TryDeleteDir(leftover, "清理旧备份");
         }
+    }
+
+    private void RecoverSwapJournals(string rootFull)
+    {
+        List<string> txFiles;
+        try { txFiles = Directory.EnumerateFiles(InstanceUserDir, ".tx-*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList(); }
+        catch { return; }
+
+        foreach (var txPath in txFiles)
+        {
+            PluginSwapJournal? tx = null;
+            try { tx = JsonSerializer.Deserialize<PluginSwapJournal>(File.ReadAllText(txPath, Encoding.UTF8), StateJson); }
+            catch { TryDeleteFile(txPath); continue; }
+            if (tx == null || string.IsNullOrWhiteSpace(tx.TargetDir)) { TryDeleteFile(txPath); continue; }
+
+            var targetFull = Path.GetFullPath(tx.TargetDir);
+            if (!targetFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) { TryDeleteFile(txPath); continue; }
+            var backupValid = !string.IsNullOrWhiteSpace(tx.BackupDir)
+                && Path.GetFullPath(tx.BackupDir).StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(tx.BackupDir);
+
+            if (tx.Phase == "prepared")
+            {
+                if (!Directory.Exists(targetFull) && backupValid)
+                {
+                    try
+                    {
+                        Directory.Move(tx.BackupDir, targetFull);
+                        App.Log($"插件: 已从中断事务恢复旧版 {tx.Id}");
+                    }
+                    catch (Exception ex)
+                    {
+                        App.Log($"插件: 恢复事务旧版失败 {tx.Id}: {ex.Message}");
+                        continue;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(tx.StagingDir) && Directory.Exists(tx.StagingDir))
+                    TryDeleteDir(tx.StagingDir, "清理中断暂存");
+                TryDeleteFile(txPath);
+                continue;
+            }
+
+            if (tx.Phase == "target-placed")
+            {
+                var placed = Directory.Exists(targetFull) ? LoadDir(targetFull) : null;
+                var placedIntact = placed != null
+                    && placed.Manifest.IsValid
+                    && placed.LoadError == null
+                    && string.Equals(placed.Id, tx.Id, StringComparison.OrdinalIgnoreCase)
+                    && SemVer.Compare(placed.Manifest.Version, tx.NewVersion) == 0
+                    && !string.IsNullOrEmpty(tx.ContentDigest)
+                    && string.Equals(placed.DirContentDigest, tx.ContentDigest, StringComparison.OrdinalIgnoreCase)
+                    && (tx.Receipt is not { Verified: true }
+                        || (placed.Receipt?.Verified == true && string.Equals(placed.Receipt.Sha256, tx.Receipt.Sha256, StringComparison.OrdinalIgnoreCase)));
+
+                if (placedIntact)
+                {
+                    var snapshot = JsonSerializer.Serialize(_state, StateJson);
+                    ApplySwapState(tx.Id, tx.NewVersion, tx.ContentDigest, tx.Receipt, tx.ItemOrigin, tx.ClearVerifiedInstall);
+                    if (TrySaveState(out var err))
+                    {
+                        if (backupValid) TryDeleteDir(tx.BackupDir, "删已提交旧备份");
+                        TryDeleteFile(txPath);
+                        App.Log($"插件: 已完成中断事务的状态提交 {tx.Id} {tx.NewVersion}");
+                        continue;
+                    }
+                    App.Log($"插件: 中断恢复提交状态失败 {tx.Id}: {err}");
+                    RestoreStateSnapshot(snapshot);
+                }
+
+                // 新版无法确认提交或状态写入失败：尽可能退回完整旧版
+                if (backupValid && RollbackTargetToBackup(targetFull, tx.BackupDir))
+                {
+                    TryDeleteFile(txPath);
+                    App.Log($"插件: 中断事务回滚到完整旧版 {tx.Id}");
+                }
+                continue;
+            }
+
+            // "state-saved" 或已结束状态
+            if (backupValid && Directory.Exists(targetFull))
+                TryDeleteDir(tx.BackupDir, "清理已提交旧备份");
+            TryDeleteFile(txPath);
+        }
+    }
+
+    private static bool RollbackTargetToBackup(string targetFull, string backupDir)
+    {
+        try
+        {
+            if (Directory.Exists(targetFull))
+            {
+                var trash = Path.Combine(Path.GetDirectoryName(targetFull)!, ".rollback-trash-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.Move(targetFull, trash);
+                try
+                {
+                    Directory.Move(backupDir, targetFull);
+                    try { Directory.Delete(trash, true); } catch { }
+                    return true;
+                }
+                catch
+                {
+                    try { if (!Directory.Exists(targetFull) && Directory.Exists(trash)) Directory.Move(trash, targetFull); } catch { }
+                    return false;
+                }
+            }
+            if (Directory.Exists(backupDir))
+            {
+                Directory.Move(backupDir, targetFull);
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"插件: 回滚备份目录失败: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool TryDeleteTargetDirOnRollback(string targetFull)
+    {
+        try
+        {
+            if (Directory.Exists(targetFull)) Directory.Delete(targetFull, true);
+            return !Directory.Exists(targetFull);
+        }
+        catch { return false; }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    private static bool TryWriteJournal(string txPath, PluginSwapJournal tx)
+    {
+        var json = JsonSerializer.Serialize(tx, StateJson);
+        return AtomicFile.TryWrite(txPath, Encoding.UTF8.GetBytes(json), out _);
     }
 
     private static PluginEntry? LoadDir(string dir)
@@ -392,6 +548,51 @@ internal sealed class PluginHost
     {
         if (_demo) return;
         DiyFiles.Write(InstanceStateFile, JsonSerializer.Serialize(_state, StateJson));
+    }
+
+    private bool TrySaveState(out string? error)
+    {
+        error = null;
+        if (_demo) return true;
+        var json = JsonSerializer.Serialize(_state, StateJson);
+        try
+        {
+            if (WriteStateHook != null)
+                return WriteStateHook(InstanceStateFile, json);
+            Directory.CreateDirectory(Path.GetDirectoryName(InstanceStateFile)!);
+            if (!AtomicFile.TryWrite(InstanceStateFile, Encoding.UTF8.GetBytes(json), out error))
+                return false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private void RestoreStateSnapshot(string snapshotJson)
+    {
+        try
+        {
+            if (JsonSerializer.Deserialize<Dictionary<string, PluginUserState>>(snapshotJson) is { } restored)
+                _state = new Dictionary<string, PluginUserState>(restored, StringComparer.OrdinalIgnoreCase);
+        }
+        catch { _state = LoadState(); }
+    }
+
+    private void ApplySwapState(string id, string version, string contentDigest, MarketReceipt? receipt, string? itemOrigin, bool clearVerified)
+    {
+        if (!clearVerified && receipt is { Verified: true })
+        {
+            var vst = StateOf(id);
+            vst.VerifiedInstall = new VerifiedInstallRecord(id, version, receipt.Sha256, contentDigest, receipt.SourceUrl, receipt.OfficialSource, itemOrigin ?? "community");
+            vst.Hidden = false;
+        }
+        else if (_state.TryGetValue(id, out var clearSt) && clearSt.VerifiedInstall != null)
+        {
+            clearSt.VerifiedInstall = null;
+        }
     }
 
     private PluginUserState StateOf(string id) => _state.TryGetValue(id, out var s) ? s : _state[id] = new PluginUserState();
@@ -621,15 +822,23 @@ internal sealed class PluginHost
             receipt?.Write(staging);
             var target = Path.Combine(InstanceUserDir, fresh.Id);
             var old = Find(fresh.Id);
+            var isMarketVerified = item != null && receipt is { Verified: true };
+            var hasExistingTarget = Directory.Exists(target);
+            if (hasExistingTarget && !officialOverride && old == null)
+                return (false, "插件目录已存在：" + fresh.Id);
+
+            var backup = hasExistingTarget
+                ? Path.Combine(InstanceUserDir, $".backup-{fresh.Id}-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}")
+                : "";
+            var txPath = Path.Combine(InstanceUserDir, $".tx-{Guid.NewGuid():N}.json");
+            var tx = new PluginSwapJournal(
+                fresh.Id, backup, staging, target, fresh.Manifest.Version, stagedContentDigest,
+                isMarketVerified ? receipt : null, item?.Origin, !isMarketVerified, "prepared");
+            TryWriteJournal(txPath, tx);
+
             string note;
-            if (officialOverride && !Directory.Exists(target))
+            if (hasExistingTarget)
             {
-                MoveDir(staging, target);
-                note = $"已更新 {fresh.Manifest.Name} → {fresh.Manifest.Version}";
-            }
-            else if (old != null && Directory.Exists(target))
-            {
-                var backup = Path.Combine(InstanceUserDir, $".backup-{fresh.Id}-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}");
                 MoveDir(target, backup);
                 try
                 {
@@ -650,30 +859,44 @@ internal sealed class PluginHost
                             App.Log($"插件: 回滚还原 {fresh.Id} 失败: {restoreEx.Message}");
                         }
                     }
+                    if (restored) TryDeleteFile(txPath);
                     Reload();
                     return (false, restored ? $"更新失败，已还原旧版本：{swapEx.Message}" : $"更新失败：{swapEx.Message}");
                 }
-                TryDeleteDir(backup, "删旧版本");
                 note = $"已更新 {fresh.Manifest.Name} → {fresh.Manifest.Version}";
             }
             else
             {
-                if (Directory.Exists(target)) return (false, "插件目录已存在：" + fresh.Id);
                 MoveDir(staging, target);
-                note = item != null ? $"已安装 {fresh.Manifest.Name} {fresh.Manifest.Version}" : $"已导入 {fresh.Manifest.Name}（默认关闭，打开时会让你确认权限）";
+                note = officialOverride
+                    ? $"已更新 {fresh.Manifest.Name} → {fresh.Manifest.Version}"
+                    : item != null ? $"已安装 {fresh.Manifest.Name} {fresh.Manifest.Version}" : $"已导入 {fresh.Manifest.Name}（默认关闭，打开时会让你确认权限）";
             }
-            if (item != null && receipt is { Verified: true })
+
+            tx = tx with { Phase = "target-placed" };
+            TryWriteJournal(txPath, tx);
+            BeforeSaveStateInImportHook?.Invoke();
+
+            var prevSnapshot = JsonSerializer.Serialize(_state, StateJson);
+            ApplySwapState(fresh.Id, fresh.Manifest.Version, stagedContentDigest, isMarketVerified ? receipt : null, item?.Origin, !isMarketVerified);
+            if (!TrySaveState(out var stateErr))
             {
-                var vst = StateOf(fresh.Id);
-                vst.VerifiedInstall = new VerifiedInstallRecord(fresh.Id, fresh.Manifest.Version, receipt.Sha256, stagedContentDigest, receipt.SourceUrl, receipt.OfficialSource, item.Origin);
-                vst.Hidden = false;
-                SaveState();
+                RestoreStateSnapshot(prevSnapshot);
+                var rolledBack = backup.Length > 0
+                    ? RollbackTargetToBackup(target, backup)
+                    : TryDeleteTargetDirOnRollback(target);
+                if (rolledBack) TryDeleteFile(txPath);
+                Reload();
+                return (false, rolledBack
+                    ? $"保存插件状态失败，已还原旧版本：{stateErr ?? "写入被拒绝"}"
+                    : $"保存插件状态失败：{stateErr ?? "写入被拒绝"}");
             }
-            else if (_state.TryGetValue(fresh.Id, out var clearSt) && clearSt.VerifiedInstall != null)
-            {
-                clearSt.VerifiedInstall = null;
-                SaveState();
-            }
+
+            tx = tx with { Phase = "state-saved" };
+            TryWriteJournal(txPath, tx);
+            if (backup.Length > 0) TryDeleteDir(backup, "删旧版本");
+            TryDeleteFile(txPath);
+
             Reload();
             if (Find(fresh.Id) is { } now && IsEnabled(now) && PendingConsent(now) is { Count: > 0 } why)
                 note += "\n新版本申请了更多能力，已暂停，确认后才会生效：\n· " + string.Join("\n· ", why);
@@ -908,8 +1131,11 @@ internal sealed class PluginHost
             }
             var receipt = new MarketReceipt(l.Source.Name, l.Source.Url, l.Verified, MarketTrust.PackageSha256(bytes), item.Version, DateTimeOffset.Now, l.Source.Official, item.Origin);
             var (ok, msg) = Import(tmp, item, receipt);
-            if (ok && Find(item.Id) is { } now) StateOf(now.Id).Hidden = false;
-            if (ok) SaveState();
+            if (ok && Find(item.Id) is { } now && IsHidden(now))
+            {
+                StateOf(now.Id).Hidden = false;
+                SaveState();
+            }
             return (ok, msg);
         }
         catch (Exception ex) { App.Log("插件: 市场安装 " + ex); return (false, "安装失败：" + ex.Message); }

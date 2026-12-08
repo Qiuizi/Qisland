@@ -1464,6 +1464,7 @@ internal static class Program
         public string? RunValue { get; set; }
         public string? TaskXml { get; set; }
         public HashSet<string> ExistingFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> FileContents { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool AcceptUac { get; set; } = true;
         public int UacPromptCount { get; set; }
 
@@ -1477,10 +1478,11 @@ internal static class Program
         public string UserName => @"TESTPC\User";
         public string OffFlagPath => Path.Combine(dataDir, "autostart.off");
         public string TaskXmlTempPath => Path.Combine(dataDir, "autostart-task.xml");
-        public bool FileExists(string path) => state.ExistingFiles.Contains(path);
-        public void WriteFile(string path, string content) => state.ExistingFiles.Add(path);
-        public void WriteUnicodeBomFile(string path, string content) => state.ExistingFiles.Add(path);
-        public void DeleteFile(string path) => state.ExistingFiles.Remove(path);
+        public bool FileExists(string path) => state.ExistingFiles.Contains(path) || state.FileContents.ContainsKey(path);
+        public string? ReadFile(string path) => state.FileContents.TryGetValue(path, out var v) ? v : null;
+        public void WriteFile(string path, string content) { state.ExistingFiles.Add(path); state.FileContents[path] = content; }
+        public void WriteUnicodeBomFile(string path, string content) { state.ExistingFiles.Add(path); state.FileContents[path] = content; }
+        public void DeleteFile(string path) { state.ExistingFiles.Remove(path); state.FileContents.Remove(path); }
         public string? ReadRunValue() => state.RunValue;
         public void WriteRunValue(string value) => state.RunValue = value;
         public void DeleteRunValue() => state.RunValue = null;
@@ -1513,9 +1515,53 @@ internal static class Program
         state.ExistingFiles.Add(exeBSpace);
         state.ExistingFiles.Add(exeBSimilar);
 
-        var a = new AutostartService(new FakeAutostartEnv(state, exeA, @"C:\Data\A"));
-        var bSpace = new AutostartService(new FakeAutostartEnv(state, exeBSpace, @"C:\Data\B1"));
-        var bSimilar = new AutostartService(new FakeAutostartEnv(state, exeBSimilar, @"C:\Data\B2"));
+        const string sharedData = @"C:\Data\Shared";
+        var a = new AutostartService(new FakeAutostartEnv(state, exeA, sharedData));
+        var bSpace = new AutostartService(new FakeAutostartEnv(state, exeBSpace, sharedData));
+        var bSimilar = new AutostartService(new FakeAutostartEnv(state, exeBSimilar, sharedData));
+
+        // 0A. 共用数据目录：A 关闭自启只记录 A，B 下次启动绝不删除 B 自己的 Run 项
+        state.RunValue = $"\"{exeBSpace}\" --autostart";
+        a.Set(false);
+        bSpace.EnsureDefault();
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled && !a.Enabled,
+            "共用 dataDir 下 A 关闭自启仅归属 A，B 重启不删除自己的 Run 项");
+
+        // 0B. 共用数据目录：B 拥有计划任务 \Qisland、A 拥有 Run 时，A 重启保留自己的 Run，且不尝试抢任务
+        state.FileContents.Clear();
+        state.TaskXml = FakeWindowsAutostartState.BuildTaskXml(exeBSimilar);
+        state.RunValue = $"\"{exeA}\" --autostart";
+        a.EnsureDefault();
+        Assert(state.RunValue == $"\"{exeA}\" --autostart" && a.Enabled && !a.TaskOk() && !a.CanUpgradeToTask() && bSimilar.TaskOk(),
+            "B 拥有计划任务而 A 拥有 Run 时，A 重启保留自己的 Run 且界面可识别另一安装已占用任务");
+        // 再关闭 A 的自启（仅清 A 的 Run，B 的 Task 仍完好，且共享 autostart.off 仅含 A）
+        a.Set(false);
+        Assert(state.RunValue == null && !a.Enabled && bSimilar.TaskOk()
+            && state.FileContents[Path.Combine(sharedData, "autostart.off")].Contains(exeA, StringComparison.OrdinalIgnoreCase),
+            "关闭 A 仅删 A 的 Run 并在共享 autostart.off 写 A，B 的计划任务不受影响");
+
+        // 0C. 旧版共享空 autostart.off 迁移：已有 Run 的 B 保持启用；无活动自启的单安装 A 迁移为只归属 A 后不影响 B
+        state.TaskXml = null;
+        state.FileContents[Path.Combine(sharedData, "autostart.off")] = "";
+        state.RunValue = $"\"{exeBSpace}\" --autostart";
+        bSpace.EnsureDefault();
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled,
+            "旧版空 autostart.off 存在时，已有 Run 的 B 重启不误删自己的 Run");
+
+        state.RunValue = null;
+        state.FileContents[Path.Combine(sharedData, "autostart.off")] = "";
+        a.EnsureDefault();
+        Assert(state.RunValue == null && !a.Enabled
+            && state.FileContents[Path.Combine(sharedData, "autostart.off")].Contains(exeA, StringComparison.OrdinalIgnoreCase),
+            "旧版空 autostart.off 由无活动自启的 A 迁移为 A 专属关闭记录");
+        state.RunValue = $"\"{exeBSpace}\" --autostart";
+        bSpace.EnsureDefault();
+        Assert(state.RunValue == $"\"{exeBSpace}\" --autostart" && bSpace.Enabled,
+            "迁移后共享 autostart.off 只包含 A，后续 B 启动正常保留 Run");
+
+        state.FileContents.Clear();
+        state.RunValue = null;
+        state.TaskXml = null;
 
         // 1. B1(带空格路径) 拥有 Run 项：A 普通启动、开关、取消 UAC 都绝不破坏 B1 的 Run
         state.RunValue = $"\"{exeBSpace}\" --autostart";
@@ -1920,6 +1966,175 @@ internal static class Program
                 Assert(upd.FoundTag == null && store.Get("update")?.Title == "已是最新版本",
                     "慢自动检查晚返回时绝不覆盖较新手动检查结果");
             }
+
+            // 7. P1 Setup 卸载器修复与升级策略：v5.2.0 Setup 经 ZIP 升到 5.2.1 后检测旧卸载器并下载 Setup 修复；便携版仍走 ZIP
+            {
+                var appDir = Path.Combine(tmp, "app-setup-upg");
+                var dataDir = Path.Combine(tmp, "data-setup-upg");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                var setupVer = "5.2.1";
+                var setupTag = "v5.2.1";
+                var fakeSetupBytes = Encoding.UTF8.GetBytes("MZ-fake-setup-5.2.1");
+                var setupSha = Sha256Hex(fakeSetupBytes);
+                var currentReleaseJson = JsonSerializer.Serialize(new[]
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["tag_name"] = setupTag,
+                        ["name"] = setupTag,
+                        ["draft"] = false,
+                        ["prerelease"] = false,
+                        ["body"] = "修复卸载器",
+                        ["html_url"] = "https://github.com/Qiuizi/Qisland/releases/tag/" + setupTag,
+                        ["assets"] = new object[]
+                        {
+                            new Dictionary<string, object?> { ["name"] = $"Qisland-{setupVer}-full-x64.zip", ["browser_download_url"] = "https://example.test/full.zip", ["size"] = fullZip.Length, ["digest"] = "sha256:" + fullSha },
+                            new Dictionary<string, object?> { ["name"] = $"Qisland-{setupVer}-Setup.exe", ["browser_download_url"] = "https://example.test/setup.exe", ["size"] = fakeSetupBytes.Length, ["digest"] = "sha256:" + setupSha },
+                        }
+                    }
+                });
+                var setupStarted = "";
+                var updaterStarted = false;
+                var setupVersionOnDisk = "5.2.0";
+                var storeSetup = new ActivityStore();
+                var updSetup = new Updater(storeSetup,
+                    new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                    () => { },
+                    new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeSetupBytes) }; r.Content.Headers.ContentLength = fakeSetupBytes.Length; return Task.FromResult(r); } }),
+                    appDir, dataDir, currentVersion: setupVer, selfContained: true,
+                    releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                    startUpdater: (_, _, _, _, _, _, _, _, _) => { updaterStarted = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                    dispatch: a => a(),
+                    detectSetupInstall: _ => new Updater.SetupInstallStatus(true, setupVersionOnDisk),
+                    startSetup: (exe, dir) => { setupStarted = $"{Path.GetFileName(exe)}|{dir}"; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; });
+                WaitWithPump(updSetup.Check(manual: false));
+                var repairCard = storeSetup.Get("update")!;
+                Assert(repairCard.Title.Contains("安装程序", StringComparison.Ordinal) && repairCard.AppId == "update:" + setupTag,
+                    "v5.2.0 Setup 经 ZIP 升到 5.2.1 时识别旧卸载器并提示 Setup 覆盖修复");
+                updSetup.Open(repairCard);
+                WaitWithPump(updSetup.LastInstallTask!);
+                Assert(!updaterStarted && setupStarted.StartsWith(SetupInfo.SetupFileName(setupTag) + "|", StringComparison.OrdinalIgnoreCase),
+                    "点击修复卡片通过 SHA-256 校验后启动新版 Setup 覆盖安装，而不再走 ZIP 替换: " + setupStarted);
+
+                // 当 Setup DisplayVersion 已为 5.2.1 时，Check 不再重复提示修复
+                setupVersionOnDisk = "5.2.1";
+                var storeClean = new ActivityStore();
+                var updOkSetup = new Updater(storeClean,
+                    new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                    () => { }, new HttpClient(new MockUpdateHandler()), appDir, dataDir, currentVersion: setupVer, selfContained: true,
+                    releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                    dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, setupVersionOnDisk));
+                WaitWithPump(updOkSetup.Check(manual: false));
+                Assert(storeClean.Get("update") == null, "卸载器已是 5.2.1+ 时不弹多余修复提示");
+
+                // 未来新版本（1.0.0 -> 5.2.1）：Setup 安装优先用 Setup.exe，便携版仍优先用 ZIP
+                var portableJson = ReleasesJson(setupTag, $"Qisland-{setupVer}-full-x64.zip", "https://example.test/full.zip", fullZip.Length, "sha256:" + fullSha);
+                var futureJson = JsonSerializer.Serialize(new[]
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["tag_name"] = tagVer,
+                        ["name"] = tagVer,
+                        ["draft"] = false,
+                        ["prerelease"] = false,
+                        ["body"] = "新版本",
+                        ["html_url"] = "https://github.com/Qiuizi/Qisland/releases/tag/" + tagVer,
+                        ["assets"] = new object[]
+                        {
+                            new Dictionary<string, object?> { ["name"] = $"Qisland-{realVer}-full-x64.zip", ["browser_download_url"] = "https://example.test/full.zip", ["size"] = fullZip.Length, ["digest"] = "sha256:" + fullSha },
+                            new Dictionary<string, object?> { ["name"] = $"Qisland-{realVer}-Setup.exe", ["browser_download_url"] = "https://example.test/setup.exe", ["size"] = fakeSetupBytes.Length, ["digest"] = "sha256:" + setupSha },
+                        }
+                    }
+                });
+                foreach (var isSetupMode in new[] { false, true })
+                {
+                    var stFuture = new ActivityStore();
+                    var gotSetup = false; var gotZip = false;
+                    var updFuture = new Updater(stFuture,
+                        new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(futureJson) }) }),
+                        () => { },
+                        new HttpClient(new MockUpdateHandler
+                        {
+                            Handler = (req, _) =>
+                            {
+                                var bytes = req.RequestUri!.AbsoluteUri.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? fakeSetupBytes : fullZip;
+                                var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+                                r.Content.Headers.ContentLength = bytes.Length;
+                                return Task.FromResult(r);
+                            }
+                        }),
+                        appDir, dataDir, currentVersion: "1.0.0", selfContained: true,
+                        releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                        startUpdater: (_, _, _, _, _, _, _, _, _) => { gotZip = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                        dispatch: a => a(),
+                        detectSetupInstall: _ => new Updater.SetupInstallStatus(isSetupMode, isSetupMode ? "5.2.1" : null),
+                        startSetup: (_, _) => { gotSetup = true; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; });
+                    WaitWithPump(updFuture.Check(manual: false));
+                    updFuture.Open(stFuture.Get("update")!);
+                    WaitWithPump(updFuture.LastInstallTask!);
+                    Assert(isSetupMode ? (gotSetup && !gotZip) : (!gotSetup && gotZip),
+                        $"isSetup={isSetupMode} 更新路由分流正确 (Setup={gotSetup}, Zip={gotZip})");
+                }
+            }
+
+            // 8. P2 下载失败点击重试 + 上游撤回后旧错误卡阻止重试
+            {
+                var appDir = Path.Combine(tmp, "app-retry");
+                var dataDir = Path.Combine(tmp, "data-retry");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(dataDir);
+                var store = new ActivityStore();
+                var payload = ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/win.zip", winZip.Length, "sha256:" + winSha);
+                var serveFailure = true;
+                var dlCalls = 0; var startCalls = 0;
+                var upd = new Updater(store,
+                    new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload) }) }),
+                    () => { },
+                    new HttpClient(new MockUpdateHandler
+                    {
+                        Handler = (_, _) =>
+                        {
+                            dlCalls++;
+                            if (serveFailure) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+                            var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) };
+                            r.Content.Headers.ContentLength = winZip.Length;
+                            return Task.FromResult(r);
+                        }
+                    }),
+                    appDir, dataDir, currentVersion: "1.0.0", selfContained: false,
+                    releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                    startUpdater: (_, _, _, _, _, _, _, _, _) => { startCalls++; return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!; },
+                    dispatch: a => a());
+
+                WaitWithPump(upd.Check(manual: false));
+                upd.Open(store.Get("update")!);
+                WaitWithPump(upd.LastInstallTask!);
+                var errCard = store.Get("update")!;
+                Assert(errCard.Kind == Qisland.Core.ActivityKind.Error && errCard.Body == "网络不通，点一下再试",
+                    "下载失败展示「点一下再试」错误卡");
+
+                // 若上游此时撤回候选，旧错误卡被清除且再次点击无效
+                payload = "[]";
+                WaitWithPump(upd.Check(manual: false));
+                Assert(store.Get("update") == null && upd.FoundTag == null, "上游撤回后错误重试卡同步清除");
+                serveFailure = false;
+                var beforeWithdrawnClick = dlCalls;
+                upd.Open(errCard);
+                Assert(dlCalls == beforeWithdrawnClick && startCalls == 0, "候选已撤回时点旧错误卡不再触发重试");
+
+                // 恢复发布后先失败再点原错误卡 → 确实发起重试并完成替换准备
+                payload = ReleasesJson(tagVer, $"Qisland-{realVer}-win-x64.zip", "https://example.test/win.zip", winZip.Length, "sha256:" + winSha);
+                serveFailure = true;
+                WaitWithPump(upd.Check(manual: false));
+                upd.Open(store.Get("update")!);
+                WaitWithPump(upd.LastInstallTask!);
+                errCard = store.Get("update")!;
+                serveFailure = false;
+                upd.Open(errCard);
+                WaitWithPump(upd.LastInstallTask!);
+                Assert(dlCalls > beforeWithdrawnClick + 2 && startCalls == 1, "下载失败后点击原「点一下再试」卡片确实触发重试并安装");
+            }
         }
         finally
         {
@@ -1996,7 +2211,87 @@ internal static class Program
             Assert(host.IsCommunityVerified(afterFail) && host.IsEnabled(afterFail) && host.PendingConsent(afterFail).Count == 0,
                 "回滚后市场回执、已审核记录与授权状态保持一致");
 
-            // 2. 模拟异常退出（仅留 .backup- 目录，原目录不在）→ 重启新 PluginHost 自动恢复
+            // 2. 模拟在 staging -> target 之后、plugins-state.json 写入之前中断（.tx-*.json 处于 target-placed 且保留完整 .backup-*）
+            var tmpInt = Path.Combine(tmp, "interrupt-after-place");
+            Directory.CreateDirectory(tmpInt);
+            {
+                var hostInt = new PluginHost(ui, tmpInt) { Confirm = (e, _) => e.Manifest.LocalSources.ToList() };
+                hostInt.Reload();
+                hostInt.InstallFromMarket(new MarketListing(itemV1, src, Verified: true, Builtin: false), zipV1);
+                var eInt1 = hostInt.Find(id)!;
+                hostInt.SetEnabled(eInt1, true);
+                if (eInt1.ActiveRun != null) WaitWithPump(eInt1.ActiveRun);
+
+                string? snapBackupDir = null;
+                string? snapOrigBackupPath = null;
+                string? snapTargetDir = null;
+                byte[]? snapTxBytes = null;
+                string? snapTxName = null;
+                byte[]? snapOldState = null;
+                var statePathInt = Path.Combine(tmpInt, "plugins-state.json");
+                hostInt.BeforeSaveStateInImportHook = () =>
+                {
+                    snapOldState = File.ReadAllBytes(statePathInt);
+                    snapTargetDir = Path.Combine(tmp, "snap-target");
+                    snapBackupDir = Path.Combine(tmp, "snap-backup");
+                    CopyDirectory(Path.Combine(tmpInt, "plugins", id), snapTargetDir, []);
+                    snapOrigBackupPath = Directory.GetDirectories(Path.Combine(tmpInt, "plugins"), ".backup-*").Single();
+                    CopyDirectory(snapOrigBackupPath, snapBackupDir, []);
+                    var txFile = Directory.GetFiles(tmpInt + "\\plugins", ".tx-*.json").Single();
+                    snapTxName = Path.GetFileName(txFile);
+                    snapTxBytes = File.ReadAllBytes(txFile);
+                };
+                var rHook = hostInt.InstallFromMarket(new MarketListing(itemV2, src, Verified: true, Builtin: false), zipV2);
+                hostInt.BeforeSaveStateInImportHook = null;
+                Assert(rHook.Ok && snapTxBytes != null, "已捕获 target 落盘后、SaveState 前的中断快照");
+
+                // 2A. 恢复可写：重启加载自动补全已确认新版提交（磁盘、回执、VerifiedInstall 一致，且新增权限/新入口哈希照旧拦截待确认）
+                var tmpRecNew = Path.Combine(tmp, "rec-new");
+                Directory.CreateDirectory(Path.Combine(tmpRecNew, "plugins"));
+                File.WriteAllBytes(Path.Combine(tmpRecNew, "plugins-state.json"), snapOldState!);
+                CopyDirectory(snapTargetDir!, Path.Combine(tmpRecNew, "plugins", id), []);
+                var recBName = ".backup-swap-test-l3-20261208190000000-11112222";
+                CopyDirectory(snapBackupDir!, Path.Combine(tmpRecNew, "plugins", recBName), []);
+                var txText = Encoding.UTF8.GetString(snapTxBytes!)
+                    .Replace(Path.Combine(tmpInt, "plugins", id).Replace("\\", "\\\\"), Path.Combine(tmpRecNew, "plugins", id).Replace("\\", "\\\\"))
+                    .Replace(snapOrigBackupPath!.Replace("\\", "\\\\"),
+                             Path.Combine(tmpRecNew, "plugins", recBName).Replace("\\", "\\\\"));
+                File.WriteAllText(Path.Combine(tmpRecNew, "plugins", snapTxName!), txText, new UTF8Encoding(false));
+
+                // 若恢复时写状态失败：必须退回完整旧版 v1.0.0（不能半途而废）
+                var tmpRecRb = Path.Combine(tmp, "rec-rb");
+                CopyDirectory(tmpRecNew, tmpRecRb, []);
+                var txTextRb = File.ReadAllText(Path.Combine(tmpRecRb, "plugins", snapTxName!))
+                    .Replace(tmpRecNew.Replace("\\", "\\\\"), tmpRecRb.Replace("\\", "\\\\"));
+                File.WriteAllText(Path.Combine(tmpRecRb, "plugins", snapTxName!), txTextRb, new UTF8Encoding(false));
+                var hostRecRb = new PluginHost(ui, tmpRecRb) { WriteStateHook = (_, _) => false };
+                hostRecRb.Reload();
+                var reRb = hostRecRb.Find(id)!;
+                Assert(reRb.Manifest.Version == "1.0.0" && hostRecRb.IsCommunityVerified(reRb) && hostRecRb.PendingConsent(reRb).Count == 0,
+                    "中断恢复提交若写状态仍失败，完整退回旧版 v1.0.0 且回执/审核/授权一致");
+
+                var hostRecNew = new PluginHost(ui, tmpRecNew);
+                hostRecNew.Reload();
+                var re = hostRecNew.Find(id)!;
+                Assert(re.Manifest.Version == "2.0.0" && re.Receipt?.Version == "2.0.0" && hostRecNew.IsCommunityVerified(re),
+                    "target 落盘后 SaveState 前中断，重启恢复后完成新版状态提交，审核与回执一致为 True");
+                Assert(hostRecNew.IsEnabled(re) && hostRecNew.PendingConsent(re).Count > 0 && !hostRecNew.Runnable(re),
+                    "新版恢复提交后仍按规则拦截变更入口等待重新确认权限");
+                Assert(Directory.GetDirectories(Path.Combine(tmpRecNew, "plugins"), ".backup-*").Length == 0,
+                    "完成恢复提交后再清理旧备份");
+
+                // 2B. SaveState 写入失败（状态文件写保护 / WriteStateHook=false）：不删旧备份且完整回滚到 v1.0.0（版本、回执、审核、授权全恢复）
+                hostInt.WriteStateHook = (_, _) => false;
+                var zipV3 = MakeL3PluginZip(id, "3.0.0", "Write-Output '{\"card\":[{\"type\":\"header\",\"title\":\"v3\"}]}'");
+                var itemV3 = itemV1 with { Version = "3.0.0", Sha256 = Sha256Hex(zipV3) };
+                var rWriteFail = hostInt.InstallFromMarket(new MarketListing(itemV3, src, Verified: true, Builtin: false), zipV3);
+                hostInt.WriteStateHook = null;
+                var afterWriteFail = hostInt.Find(id)!;
+                Assert(!rWriteFail.Ok && afterWriteFail.Manifest.Version == "2.0.0" && hostInt.IsCommunityVerified(afterWriteFail),
+                    "写入 plugins-state.json 失败时拒绝删旧备份并完整回滚到 v2.0.0 且审核仍为 True");
+            }
+
+            // 3. 模拟旧目录移出后中断（仅留 .backup- 目录，原目录不在）→ 重启新 PluginHost 自动恢复
             var targetDir = Path.Combine(tmp, "plugins", id);
             var crashBackup = Path.Combine(tmp, "plugins", $".backup-{id}-20261208170000000-abcd1234");
             Directory.Move(targetDir, crashBackup);
@@ -2096,5 +2391,51 @@ internal static class Program
             }
         }
         Theme.Apply(Theme.Look.Dark);
+
+        // 2. P2 托盘「更多操作」跳过按钮版本绑定回归：打开更多页显示 A -> 后台候选变成 B -> 点击跳过 -> B 不被误跳过，且手动检查可重新发现
+        var tmpSkip = Path.Combine(Path.GetTempPath(), "qisland-tc-skip-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpSkip);
+        try
+        {
+            var payload = ReleasesJson("v9.0.0", "Qisland-9.0.0-win-x64.zip", "https://example.test/9.0.zip", 123, "sha256:" + new string('a', 64));
+            var store = new ActivityStore();
+            var api = new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload) }) };
+            var upd = new Updater(store, new HttpClient(api), () => { }, new HttpClient(new MockUpdateHandler()), tmpSkip, tmpSkip,
+                currentVersion: "1.0.0", selfContained: false, releasesApiUrl: "https://api.test/releases", mirrors: [],
+                isAppDirWritable: _ => true, openUrl: _ => { });
+            app.AttachUpdater(upd);
+            WaitWithPump(upd.Check(manual: false));
+            Assert(app.FoundUpdateTag == "v9.0.0", "初始候选为 A (v9.0.0)");
+
+            var tcSkip = new TrayControls(app) { ShowInTaskbar = false, Left = -32000, Top = -32000 };
+            tcSkip.Show();
+            var moreBtn = (System.Windows.Controls.Button)tcSkip.FindName("More");
+            var skipBtn = (System.Windows.Controls.Button)tcSkip.FindName("Skip");
+            var verTb = (TextBlock)tcSkip.FindName("Version");
+            moreBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Assert(verTb.Text == "新版 v9.0.0" && (skipBtn.Content as string)?.Contains("v9.0.0") == true, "更多页显示候选 A (v9.0.0)");
+
+            // 后台检查把候选替换为 B (v9.1.0)：在 Dispatcher 刷新 MorePage 前直接用旧显示标签跳过 → 不得误跳过 B
+            payload = ReleasesJson("v9.1.0", "Qisland-9.1.0-win-x64.zip", "https://example.test/9.1.zip", 123, "sha256:" + new string('b', 64));
+            WaitWithPump(upd.Check(manual: false));
+            Assert(upd.FoundTag == "v9.1.0", "后台检查已切换为候选 B (v9.1.0)");
+            Assert(!app.SkipUpdate("v9.0.0") && upd.FoundTag == "v9.1.0", "点击过时的 v9.0.0 跳过动作绝不误跳过当前候选 B");
+
+            // 等 Dispatcher 刷新后，MorePage 同步变成 B (v9.1.0)；此时在 UI 上点「跳过」真正跳过 B，随后手动检查仍能重新发现 B
+            WaitWithPump(Task.Delay(50));
+            Assert(verTb.Text == "新版 v9.1.0" && (skipBtn.Content as string)?.Contains("v9.1.0") == true, "候选变更后已打开的更多页同步刷新为 B");
+            skipBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Assert(upd.FoundTag == null && File.ReadAllText(Path.Combine(tmpSkip, "update-skip.txt")).Trim() == "v9.1.0",
+                "同步刷新后再点击跳过正确跳过 B");
+            WaitWithPump(upd.Check(manual: false));
+            Assert(upd.FoundTag == null, "跳过 B 后自动检查保持静默");
+            WaitWithPump(upd.Check(manual: true));
+            Assert(upd.FoundTag == "v9.1.0", "手动检查可重新发现已跳过版本 B");
+            tcSkip.Close();
+        }
+        finally
+        {
+            try { Directory.Delete(tmpSkip, true); } catch { }
+        }
     }
 }

@@ -13,6 +13,7 @@ namespace Qisland.App;
 internal partial class TrayControls : Window
 {
     private readonly App _app;
+    private string? _moreTag;
 
     public TrayControls(App app)
     {
@@ -26,6 +27,7 @@ internal partial class TrayControls : Window
             Logo.Source = frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();
         }
         RefreshSwitches();
+        _app.UpdateStateChanged += OnUpdateStateChanged;
         Deactivated += Dismiss;
         Closing += (_, _) => Deactivated -= Dismiss;
         Loaded += (_, _) =>
@@ -36,7 +38,14 @@ internal partial class TrayControls : Window
         Closed += (_, _) =>
         {
             if (app.Island is { } island) island.ClickLockChanged -= RefreshSwitches;
+            _app.UpdateStateChanged -= OnUpdateStateChanged;
         };
+    }
+
+    private void OnUpdateStateChanged()
+    {
+        if (MorePage.IsVisible)
+            ShowMore(_app.FoundUpdateTag);
     }
 
     private void Dismiss(object? sender, EventArgs e) => Close();
@@ -92,6 +101,7 @@ internal partial class TrayControls : Window
 
     internal void ShowMore(string? tag)
     {
+        _moreTag = tag;
         Home.Visibility = Visibility.Collapsed;
         MorePage.Visibility = Visibility.Visible;
         Version.Text = tag == null ? $"v{Updater.Current}" : $"新版 {tag}";
@@ -112,7 +122,12 @@ internal partial class TrayControls : Window
 
     private void OpenSettings(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(); }
     private void CheckUpdate(object sender, RoutedEventArgs e) { Close(); _app.CheckForUpdate(); }
-    private void SkipUpdate(object sender, RoutedEventArgs e) { Close(); _app.SkipUpdate(); }
+    private void SkipUpdate(object sender, RoutedEventArgs e)
+    {
+        var shownTag = _moreTag;
+        Close();
+        _app.SkipUpdate(shownTag);
+    }
     private void OpenData(object sender, RoutedEventArgs e) { Close(); App.OpenDataDirectory(); }
     private void Quit(object sender, RoutedEventArgs e) { Close(); _app.QuitFromTray(); }
 

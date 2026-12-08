@@ -1043,7 +1043,10 @@ void Eq<T>(T actual, T expected, string name)
         Check(Has("Name: \"desktopicon\";") && Has("Flags: unchecked") && Has("Name: \"autostart\";"), "勾选：桌面快捷方式（默认不勾）、开机自启");
         Check(Has("ValueName: \"Qisland\"; ValueData: \"\"\"{app}\\{#AppExe}\"\" --autostart\"; Tasks: autostart; Check: CanClaimRunAutostart") && !Has("Flags: uninsdeletevalue") && Has("RemoveRunValueIfOurs") && Has("RemoveLogonTaskIfOurs"), "开机自启按可执行文件归属写入并清理 Run 与计划任务，绝不无条件删除");
         Check(Has("autostart.off"), "不勾自启时写程序认的关闭标记，第一次启动不会把自己加回去");
-        Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent"), "装完可勾选「立即启动」");
+        Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
+            && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate")
+            && Has("AutostartOffAddOurExe") && Has("AutostartOffRemoveOurExe"),
+            "装完可勾选启动、Setup 静默升级支持重启、autostart.off 按安装路径归属");
         Check(Has("{userappdata}\\Qisland") && Has("MB_YESNO or MB_DEFBUTTON2") && Has("not UninstallSilent()"), "卸载时询问是否删数据，默认「否」，静默卸载从不删");
         Check(!Has("{localappdata}\\Qisland'") && !Has("DelTree(ExpandConstant('{localappdata}"), "不会去删 %LOCALAPPDATA% 下的其他东西");
         Check(!Has("DelTree(ExpandConstant('{app}')") && Has("LoadUninstallManifest") && Has("CleanManifestedUpdateFiles") && Has("qisland-files/1") && Has("GetSHA256OfFile"), "卸载仅移除安装器登记文件与按 SHA-256 证实归属的更新文件，不递归删安装目录");
@@ -2120,8 +2123,22 @@ void Eq<T>(T actual, T expected, string name)
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, staleRun, cur, onlyLive), RunAction.Delete, "决策：任务正常 + Run 指向旧构建 → 清掉");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, curRun, cur, onlyLive), RunAction.Delete, "决策：任务正常 + Run 指向当前（重复）→ 清掉");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.Current, null, cur, onlyLive), RunAction.Leave, "决策：任务正常 + 没有 Run → 不动");
-    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur, onlyLive), RunAction.Delete, "决策：任务属于另一个安装 + 本程序的 Run 重复 → 清掉");
+    Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, curRun, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个有效安装 B + 本安装已有 Run → 保留本安装的 Run");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.OtherExisting, null, cur, onlyLive), RunAction.Leave, "决策：任务属于另一个安装 + 没有 Run → 不抢（测试构建不改自启）");
+    Check(SetupInfo.IsSetupAsset("Qisland-5.2.1-Setup.exe") && !SetupInfo.IsSetupAsset("Qisland-5.2.1-full-x64.zip"), "Setup 资产名识别");
+
+    // 逐安装 autostart.off 归属与旧版全局空文件迁移
+    var legacyOff = "";
+    Check(!AutostartOffPolicy.IsDisabledFor(legacyOff, cur, hasActiveCurrentAutostart: true), "旧版空 autostart.off：已有 Run/Task 的安装不视为禁用");
+    Check(AutostartOffPolicy.IsDisabledFor(legacyOff, cur, hasActiveCurrentAutostart: false), "旧版空 autostart.off：无活动自启的单安装继续视为禁用");
+    Check(AutostartOffPolicy.ShouldMigrateLegacy(legacyOff, cur, hasActiveCurrentAutostart: false), "旧版空 autostart.off：允许迁移为当前安装路径");
+    var onlyAOff = AutostartOffPolicy.AddEntry(null, cur);
+    Check(AutostartOffPolicy.IsDisabledFor(onlyAOff, cur, false) && !AutostartOffPolicy.IsDisabledFor(onlyAOff, otherLive, true), "autostart.off 含 A 时只禁用 A，不误伤 B");
+    var bothOff = AutostartOffPolicy.AddEntry(onlyAOff, otherLive);
+    var (afterEnableA, delFile) = AutostartOffPolicy.RemoveEntry(bothOff, cur);
+    Check(!delFile && afterEnableA != null && !AutostartOffPolicy.IsDisabledFor(afterEnableA, cur, false) && AutostartOffPolicy.IsDisabledFor(afterEnableA, otherLive, false), "开启 A 只移除 A，保留 B 的禁用记录");
+    var (_, delAll) = AutostartOffPolicy.RemoveEntry(afterEnableA, otherLive);
+    Check(delAll, "最后一条禁用记录移除后清理 autostart.off");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, staleRun, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务 + Run 指向已不存在的旧构建 → 改成当前");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, null, cur, onlyLive), RunAction.SetCurrent, "决策：没有任务也没有 Run → 补上当前");
     Eq(AutostartPolicy.DecideRun(false, TaskTarget.None, curRun, cur, onlyLive), RunAction.Leave, "决策：没有任务 + Run 已是当前 → 不动");

@@ -117,6 +117,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
 const
@@ -497,20 +498,151 @@ begin
   end;
 end;
 
-{ 不勾「自动启动」：写下关闭标记，同时清理指向本安装的 Run 值和计划任务 }
-procedure ApplyAutostartChoice();
+function ShouldRelaunchAfterSilentUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1';
+end;
+
+function ReadUtf8FileText(const Path: String; var Text: String): Boolean;
 var
-  Off: String;
+  RawBytes: AnsiString;
+  WideLen: Integer;
+begin
+  Result := False;
+  Text := '';
+  if not FileExists(Path) then Exit;
+  if not LoadStringFromFile(Path, RawBytes) then Exit;
+  Result := True;
+  if Length(RawBytes) = 0 then Exit;
+  WideLen := MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), '', 0);
+  if WideLen > 0 then
+  begin
+    SetLength(Text, WideLen);
+    if MultiByteToWideChar(65001, 8, RawBytes, Length(RawBytes), Text, WideLen) <= 0 then Text := '';
+  end;
+  if (Text <> '') and (Ord(Text[1]) = $FEFF) then
+    Text := Copy(Text, 2, Length(Text) - 1);
+end;
+
+procedure SplitNonEmptyLines(const S: String; var Lines: TArrayOfString);
+var
+  Norm, Line: String;
+  I, N, Count: Integer;
+  Ch: Char;
+begin
+  SetArrayLength(Lines, 0);
+  Count := 0;
+  Norm := S;
+  StringChangeEx(Norm, #13#10, #10, True);
+  N := Length(Norm);
+  Line := '';
+  for I := 1 to N + 1 do
+  begin
+    if I <= N then Ch := Norm[I] else Ch := #10;
+    if (Ch = #10) or (Ch = #13) then
+    begin
+      Line := Trim(Line);
+      if Line <> '' then
+      begin
+        SetArrayLength(Lines, Count + 1);
+        Lines[Count] := Line;
+        Count := Count + 1;
+      end;
+      Line := '';
+    end
+    else
+      Line := Line + Ch;
+  end;
+end;
+
+procedure AutostartOffAddOurExe();
+var
+  Off, Exe, Content: String;
+  Lines, OutLines: TArrayOfString;
+  I, OutCount: Integer;
+  Already: Boolean;
 begin
   Off := DataDir() + '\autostart.off';
+  Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+  if Exe = '' then Exit;
+  ForceDirectories(DataDir());
+  SetArrayLength(OutLines, 0);
+  OutCount := 0;
+  Already := False;
+  if ReadUtf8FileText(Off, Content) then
+  begin
+    SplitNonEmptyLines(Content, Lines);
+    for I := 0 to GetArrayLength(Lines) - 1 do
+    begin
+      if IsSameExePath(Lines[I], Exe) then
+      begin
+        if not Already then
+        begin
+          SetArrayLength(OutLines, OutCount + 1);
+          OutLines[OutCount] := Exe;
+          OutCount := OutCount + 1;
+          Already := True;
+        end;
+      end
+      else
+      begin
+        SetArrayLength(OutLines, OutCount + 1);
+        OutLines[OutCount] := Lines[I];
+        OutCount := OutCount + 1;
+      end;
+    end;
+  end;
+  if not Already then
+  begin
+    SetArrayLength(OutLines, OutCount + 1);
+    OutLines[OutCount] := Exe;
+  end;
+  SaveStringsToUTF8File(Off, OutLines, False);
+end;
+
+procedure AutostartOffRemoveOurExe();
+var
+  Off, Exe, Content: String;
+  Lines, Remaining: TArrayOfString;
+  I, RemCount: Integer;
+begin
+  Off := DataDir() + '\autostart.off';
+  Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+  if not FileExists(Off) then Exit;
+  if not ReadUtf8FileText(Off, Content) then Exit;
+  SplitNonEmptyLines(Content, Lines);
+  if GetArrayLength(Lines) = 0 then
+  begin
+    DeleteFile(Off);
+    Exit;
+  end;
+  SetArrayLength(Remaining, 0);
+  RemCount := 0;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    if not IsSameExePath(Lines[I], Exe) then
+    begin
+      SetArrayLength(Remaining, RemCount + 1);
+      Remaining[RemCount] := Lines[I];
+      RemCount := RemCount + 1;
+    end;
+  end;
+  if RemCount = 0 then
+    DeleteFile(Off)
+  else
+    SaveStringsToUTF8File(Off, Remaining, False);
+end;
+
+{ 不勾「自动启动」：仅写本安装路径到 autostart.off，同时只清理指向本安装的 Run 值和计划任务 }
+procedure ApplyAutostartChoice();
+begin
   if WizardIsTaskSelected('autostart') then
   begin
-    if FileExists(Off) then DeleteFile(Off);
+    AutostartOffRemoveOurExe();
   end
   else
   begin
-    ForceDirectories(DataDir());
-    SaveStringToFile(Off, '', False);
+    AutostartOffAddOurExe();
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
   end;
@@ -917,6 +1049,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    AutostartOffRemoveOurExe();
     RemoveRunValueIfOurs();
     RemoveLogonTaskIfOurs();
     LoadUninstallManifest();
