@@ -15,7 +15,7 @@ public sealed partial class SettingsWindow
     private void RefreshOn(string cat, Action<Action> add, Action<Action> remove)
     {
         if (!_watched.Add(cat)) return;
-        Action h = () => Dispatcher.BeginInvoke(() => { if (IsLoaded && _cats[_cat].Name == cat) RenderSoon(); });
+        Action h = () => Dispatcher.BeginInvoke(() => { if (IsLoaded && PageHasGroup(_cat, cat)) RenderSoon(); });
         add(h);
         Closed += (_, _) => remove(h);
     }

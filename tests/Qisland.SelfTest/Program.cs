@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Qisland.Core;
 
 // Qisland 4.3 / 5.0 新增的核心解析逻辑自检：AI 额度解析与阈值防抖、IMAP 验证码（MIME 解码 + 假服务器走一遍只读流程）、外设电量；
@@ -2218,6 +2219,56 @@ void Eq<T>(T actual, T expected, string name)
             "卡片阴影是独立兄弟层，不包住设置内容");
         Check(dialogKit.Contains("card.RenderTransform = null;", StringComparison.Ordinal) &&
               dialogKit.Contains("card.Opacity = 1;", StringComparison.Ordinal), "开场动画结束后清掉临时变换并固定不透明");
+    }
+}
+// ───────────── 设置窗信息架构 15 → 7 + 空卡片修复（源码契约） ─────────────
+{
+    static string? FindRepoRootSettings()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    // 注释里会提到方法名：去掉整行 // / /// 注释和行尾 //，只对代码本身断言
+    static string StripComments(string s) => string.Join("\n", s.Replace("\r\n", "\n").Split('\n').Select(line =>
+    {
+        if (line.TrimStart().StartsWith("//", StringComparison.Ordinal)) return "";
+        var at = line.IndexOf("//", StringComparison.Ordinal);
+        return at >= 0 ? line[..at] : line;
+    }));
+
+    var rootDir = FindRepoRootSettings();
+    Check(rootDir != null, "设置信息架构自检找到仓库根");
+    if (rootDir != null)
+    {
+        var appDir = Path.Combine(rootDir, "src", "Qisland.App");
+        var appCode = string.Join("\n", Directory.GetFiles(appDir, "*.cs", SearchOption.TopDirectoryOnly)
+            .Select(f => StripComments(File.ReadAllText(f))));
+        Check(!appCode.Contains("OnDropDownOpening", StringComparison.Ordinal),
+            "App 源码（去注释后）不再出现 OnDropDownOpening 反射");
+
+        var settings = StripComments(File.ReadAllText(Path.Combine(appDir, "SettingsWindow.cs")));
+        var catsAt = settings.IndexOf("_cats =", StringComparison.Ordinal);
+        var catsEnd = catsAt >= 0 ? settings.IndexOf("];", catsAt, StringComparison.Ordinal) : -1;
+        var catItems = catsAt >= 0 && catsEnd > catsAt
+            ? Regex.Matches(settings[catsAt..catsEnd], "\\(\\s*\"[^\"]*\"\\s*,\\s*\"[^\"]*\"\\s*,").Count
+            : 0;
+        Check(catItems is >= 6 and <= 8, $"设置导航项 6–8 个（实际 {catItems}）");
+
+        var mirrorAt = settings.IndexOf("private void Mirror(", StringComparison.Ordinal);
+        var mirrorEnd = mirrorAt >= 0 ? settings.IndexOf("private int MirrorItems(", mirrorAt, StringComparison.Ordinal) : -1;
+        Check(mirrorAt >= 0 && mirrorEnd > mirrorAt && settings[mirrorAt..mirrorEnd].Contains("HasVisibleRows", StringComparison.Ordinal),
+            "Mirror 渲染后调用 HasVisibleRows，空组不渲染标题和卡片");
+
+        var mapAt = settings.IndexOf("OldCategoryMap =", StringComparison.Ordinal);
+        var mapEnd = mapAt >= 0 ? settings.IndexOf("];", mapAt, StringComparison.Ordinal) : -1;
+        var olds = mapAt >= 0 && mapEnd > mapAt
+            ? Regex.Matches(settings[mapAt..mapEnd], "\\(\\s*(\\d+)\\s*,\\s*\\d+\\s*,\\s*\"")
+                .Select(m => int.Parse(m.Groups[1].Value)).Distinct().OrderBy(x => x).ToList()
+            : new List<int>();
+        Check(olds.Count == 15 && olds[0] == 0 && olds[^1] == 14,
+            "旧 index 映射表覆盖 0–14 共 15 项");
     }
 }
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");

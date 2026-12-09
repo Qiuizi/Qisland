@@ -44,48 +44,54 @@ public sealed partial class App
         m.DropDownItems.Add(doubao);
         m.DropDownItems.Add(bal);
         m.DropDownItems.Add(refresh);
-        m.DropDownOpening += (_, _) =>
-        {
-            on.Text = $"划词翻译 / 问 AI（{_ai.TranslateHotkey} / {_ai.AskHotkey}）";
-            doubao.Text = _doubao switch
-            {
-                { Connected: true, LoginExpired: true } => "豆包额度：登录失效，重新连接…",
-                { Connected: true, Fresh: true } d => $"豆包额度：已连接 · {string.Join(" · ", d.Last!.Windows.Select(w => $"{w.Label} {w.UsedPercent:0}%"))}（点此断开）",
-                { Connected: true } d => $"豆包额度：已连接{(d.Error != null ? "（" + d.Error + "）" : "")}（点此断开）",
-                _ => "豆包额度：连接…（非官方接口）",
-            };
-        };
+        SetFiller(m, () => RefreshAiMenu(on, doubao));
+        m.DropDownOpening += (_, _) => RefreshAiMenu(on, doubao);
         return m;
+    }
+
+    private void RefreshAiMenu(Forms.ToolStripMenuItem on, Forms.ToolStripMenuItem doubao)
+    {
+        on.Text = $"划词翻译 / 问 AI（{_ai.TranslateHotkey} / {_ai.AskHotkey}）";
+        doubao.Text = _doubao switch
+        {
+            { Connected: true, LoginExpired: true } => "豆包额度：登录失效，重新连接…",
+            { Connected: true, Fresh: true } d => $"豆包额度：已连接 · {string.Join(" · ", d.Last!.Windows.Select(w => $"{w.Label} {w.UsedPercent:0}%"))}（点此断开）",
+            { Connected: true } d => $"豆包额度：已连接{(d.Error != null ? "（" + d.Error + "）" : "")}（点此断开）",
+            _ => "豆包额度：连接…（非官方接口）",
+        };
     }
 
     private Forms.ToolStripMenuItem IntegrationsMenu()
     {
         var m = new Forms.ToolStripMenuItem("接入其他 AI 工具") { ToolTipText = "每一项都会先弹窗告诉你改哪个文件、改什么，你同意了才改；改前备份、记进改动账本、可还原" };
         m.DropDownItems.Add("…");
-        m.DropDownOpening += (_, _) =>
-        {
-            m.DropDownItems.Clear();
-            foreach (var t in HookPlans.All)
-            {
-                var installed = Integrations.Installed(t);
-                var present = Integrations.AppPresent(t);
-                var it = new Forms.ToolStripMenuItem(installed ? $"{t.App}：已接入（点此移除）" : present ? $"{t.App}：接入…" + (t.Experimental ? "（实验）" : "") : $"{t.App}：没检测到")
-                {
-                    Checked = installed, Enabled = installed || present, ToolTipText = t.Note,
-                };
-                it.Click += (_, _) => Dispatcher.BeginInvoke(() =>
-                {
-                    if (installed) { var r = Integrations.Remove(t, ask: true); if (r != null) MessageBox.Show(r, "Qisland"); }
-                    else Integrations.Install(t);
-                });
-                m.DropDownItems.Add(it);
-            }
-            var kimi = new Forms.ToolStripMenuItem("Kimi CLI：手动接入说明…");
-            kimi.Click += (_, _) => Dispatcher.BeginInvoke(() => MessageBox.Show(HookPlans.ManualHowTo(Environment.ProcessPath ?? "Qisland.exe"), "Qisland · Kimi CLI"));
-            m.DropDownItems.Add(new Forms.ToolStripSeparator());
-            m.DropDownItems.Add(kimi);
-            m.DropDownItems.Add(new Forms.ToolStripMenuItem("Claude Code：只显示状态，岛上不审批（不改它的设置）") { Enabled = false });
-        };
+        SetFiller(m, () => FillIntegrationsMenu(m));
+        m.DropDownOpening += (_, _) => FillIntegrationsMenu(m);
         return m;
+    }
+
+    private void FillIntegrationsMenu(Forms.ToolStripMenuItem m)
+    {
+        m.DropDownItems.Clear();
+        foreach (var t in HookPlans.All)
+        {
+            var installed = Integrations.Installed(t);
+            var present = Integrations.AppPresent(t);
+            var it = new Forms.ToolStripMenuItem(installed ? $"{t.App}：已接入（点此移除）" : present ? $"{t.App}：接入…" + (t.Experimental ? "（实验）" : "") : $"{t.App}：没检测到")
+            {
+                Checked = installed, Enabled = installed || present, ToolTipText = t.Note,
+            };
+            it.Click += (_, _) => Dispatcher.BeginInvoke(() =>
+            {
+                if (installed) { var r = Integrations.Remove(t, ask: true); if (r != null) MessageBox.Show(r, "Qisland"); }
+                else Integrations.Install(t);
+            });
+            m.DropDownItems.Add(it);
+        }
+        var kimi = new Forms.ToolStripMenuItem("Kimi CLI：手动接入说明…");
+        kimi.Click += (_, _) => Dispatcher.BeginInvoke(() => MessageBox.Show(HookPlans.ManualHowTo(Environment.ProcessPath ?? "Qisland.exe"), "Qisland · Kimi CLI"));
+        m.DropDownItems.Add(new Forms.ToolStripSeparator());
+        m.DropDownItems.Add(kimi);
+        m.DropDownItems.Add(new Forms.ToolStripMenuItem("Claude Code：只显示状态，岛上不审批（不改它的设置）") { Enabled = false });
     }
 }

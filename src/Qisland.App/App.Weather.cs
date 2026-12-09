@@ -133,26 +133,29 @@ public sealed partial class App
     {
         var m = new Forms.ToolStripMenuItem("天气");
         m.DropDownItems.Add("…");
-        m.DropDownOpening += (_, _) =>
-        {
-            m.DropDownItems.Clear();
-            var list = WeatherCityList;
-            var auto = new Forms.ToolStripMenuItem("自动定位") { Checked = list.Current == null, ToolTipText = "按 weather.txt 或网络出口位置" };
-            auto.Click += (_, _) => Dispatcher.BeginInvoke(() => SwitchWeatherCity(-1));
-            m.DropDownItems.Add(auto);
-            for (var i = 0; i < list.Saved.Count; i++)
-            {
-                var idx = i;
-                var c = list.Saved[i];
-                var item = new Forms.ToolStripMenuItem(c.Label) { Checked = list.Active == i, ToolTipText = c.Region };
-                item.Click += (_, _) => Dispatcher.BeginInvoke(() => SwitchWeatherCity(idx));
-                m.DropDownItems.Add(item);
-            }
-            m.DropDownItems.Add(new Forms.ToolStripSeparator());
-            m.DropDownItems.Add("管理城市…", null, (_, _) => Dispatcher.BeginInvoke(OpenWeatherCities));
-            m.DropDownItems.Add("立即刷新天气", null, (_, _) => Dispatcher.BeginInvoke(RefreshWeatherNow));
-        };
+        SetFiller(m, () => FillWeatherMenu(m));
+        m.DropDownOpening += (_, _) => FillWeatherMenu(m);
         return m;
+    }
+
+    private void FillWeatherMenu(Forms.ToolStripMenuItem m)
+    {
+        m.DropDownItems.Clear();
+        var list = WeatherCityList;
+        var auto = new Forms.ToolStripMenuItem("自动定位") { Checked = list.Current == null, ToolTipText = "按 weather.txt 或网络出口位置" };
+        auto.Click += (_, _) => Dispatcher.BeginInvoke(() => SwitchWeatherCity(-1));
+        m.DropDownItems.Add(auto);
+        for (var i = 0; i < list.Saved.Count; i++)
+        {
+            var idx = i;
+            var c = list.Saved[i];
+            var item = new Forms.ToolStripMenuItem(c.Label) { Checked = list.Active == i, ToolTipText = c.Region };
+            item.Click += (_, _) => Dispatcher.BeginInvoke(() => SwitchWeatherCity(idx));
+            m.DropDownItems.Add(item);
+        }
+        m.DropDownItems.Add(new Forms.ToolStripSeparator());
+        m.DropDownItems.Add("管理城市…", null, (_, _) => Dispatcher.BeginInvoke(OpenWeatherCities));
+        m.DropDownItems.Add("立即刷新天气", null, (_, _) => Dispatcher.BeginInvoke(RefreshWeatherNow));
     }
 
     public void OpenWeatherCities()

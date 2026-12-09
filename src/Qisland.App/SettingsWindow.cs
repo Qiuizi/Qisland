@@ -1,8 +1,8 @@
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Qisland.Core;
 using Forms = System.Windows.Forms;
 
@@ -22,33 +22,80 @@ public sealed partial class SettingsWindow : Window
     private readonly StackPanel _body = new();
     private readonly ScrollViewer _scroll;
     private readonly List<(string Name, string Glyph, Action<StackPanel> Build)> _cats;
+    private readonly List<(Border Box, TextBlock Glyph, TextBlock Text)> _navItems = [];
+    private readonly Dictionary<string, FrameworkElement> _groupAnchors = new(StringComparer.Ordinal);
+    private bool _navBuilt;
     private int _cat;
+    private string? _pendingGroup;
     private Border? _minimalSwitch, _captureSwitch;
     internal const int WorkBuddyCategoryIndex = 13;
-    private static readonly MethodInfo? Opening = typeof(Forms.ToolStripDropDownItem).GetMethod("OnDropDownOpening", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly object SeparatorTag = new();
+
+    /// <summary>每个新页包含哪些旧分组（和分组标题同名），用来判断「当前页是否包含某个分组」。</summary>
+    private static readonly string[][] PageGroups =
+    [
+        ["外观与停靠", "布局与 DIY"],
+        ["岛上提示", "隐藏与穿透", "设备与状态"],
+        ["日历与待办", "课程与作业", "天气", "健康"],
+        ["翻译、AI 与快捷键", "AI 额度", "邮箱验证码"],
+        ["插件"],
+        ["接入其他软件"],
+        ["常用", "更新与数据"],
+    ];
+
+    /// <summary>旧导航 0–14 → 新页 index + 分组锚点；对外接口继续接受旧 index。</summary>
+    private static readonly (int Old, int Page, string Group)[] OldCategoryMap =
+    [
+        (0, 0, "外观与停靠"),
+        (1, 0, "布局与 DIY"),
+        (2, 4, "插件"),
+        (3, 1, "隐藏与穿透"),
+        (4, 1, "岛上提示"),
+        (5, 2, "天气"),
+        (6, 2, "健康"),
+        (7, 2, "日历与待办"),
+        (8, 2, "课程与作业"),
+        (9, 3, "翻译、AI 与快捷键"),
+        (10, 3, "AI 额度"),
+        (11, 3, "邮箱验证码"),
+        (12, 1, "设备与状态"),
+        (13, 5, "接入其他软件"),
+        (14, 6, "常用"),
+    ];
+
+    internal static int PageCount => PageGroups.Length;
+
+    internal static int OldIndexForPage(int page)
+    {
+        for (var i = 0; i < OldCategoryMap.Length; i++)
+            if (OldCategoryMap[i].Page == page) return OldCategoryMap[i].Old;
+        return 0;
+    }
+
+    private static bool PageHasGroup(int page, string group) =>
+        page >= 0 && page < PageGroups.Length && PageGroups[page].Contains(group, StringComparer.Ordinal);
+
+    private static (int Page, string Group) OldCategory(int oldIndex)
+    {
+        var i = Math.Clamp(oldIndex, 0, OldCategoryMap.Length - 1);
+        return (OldCategoryMap[i].Page, OldCategoryMap[i].Group);
+    }
 
     public SettingsWindow(App app, Forms.ContextMenuStrip tray, int category = 0)
     {
         _app = app; _tray = tray;
         _cats =
         [
-            ("外观与停靠", "\uE771", Look),
-            ("布局与 DIY", "\uE8A9", Diy),
-            ("插件", "\uEA86", PluginsPage),
-            ("隐藏与穿透", "\uE890", HideAndThrough),
-            ("岛上提示", "\uEA8F", p => Mirror(p, "岛上提示")),
-            ("天气", "\uE706", Weather),
-            ("健康", "\uEB51", Health),
-            ("日历与待办", "\uE787", CalendarTodo),
-            ("课程与作业", "\uE7BE", p => { Mirror(p, "导入课表"); Mirror(p, "作业 DDL"); }),
-            ("翻译、AI 与快捷键", "\uE8C1", Ai),
-            ("AI 额度", "\uE9D2", AiQuota),
-            ("邮箱验证码", "\uE715", MailOtpPage),
-            ("设备与状态", "\uE772", DevicesStatus),
-            ("接入其他软件", "\uE71B", p => { Mirror(p, "Codex"); WorkBuddyCheckinSection(p); Mirror(p, "接入其他 AI 工具"); Mirror(p, "对其他软件的改动"); }),
-            ("其他", "\uE712", Other),
+            ("外观", "\uE771", p => { Group(p, "外观与停靠", Look); Group(p, "布局与 DIY", Diy); }),
+            ("提示与显示", "\uEA8F", p => { Group(p, "岛上提示", q => Mirror(q, "岛上提示", header: false)); Group(p, "隐藏与穿透", HideAndThrough); Group(p, "设备与状态", DevicesStatus); }),
+            ("日程与生活", "\uE787", p => { Group(p, "日历与待办", CalendarTodo); Group(p, "课程与作业", q => { Mirror(q, "导入课表"); Mirror(q, "作业 DDL"); }); Group(p, "天气", q => Weather(q, mirrorHeader: false)); Group(p, "健康", Health); }),
+            ("AI 与效率", "\uE8C1", p => { Group(p, "翻译、AI 与快捷键", Ai); Group(p, "AI 额度", AiQuota); Group(p, "邮箱验证码", MailOtpPage); }),
+            ("插件", "\uEA86", p => Group(p, "插件", PluginsPage, header: false)),
+            ("接入其他软件", "\uE71B", p => Group(p, "接入其他软件", q => { Mirror(q, "Codex"); WorkBuddyCheckinSection(q); Mirror(q, "接入其他 AI 工具"); Mirror(q, "对其他软件的改动"); }, header: false)),
+            ("通用", "\uE713", p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); }),
         ];
-        _cat = Math.Clamp(category, 0, _cats.Count - 1);
+        var (page, group) = OldCategory(category);
+        _cat = page; _pendingGroup = group;
         var grid = new Grid { Height = 500 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -59,16 +106,16 @@ public sealed partial class SettingsWindow : Window
         DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true);
         RenderNav();
         Render();
-        Loaded += (_, _) => Activate();
+        Loaded += (_, _) => { Activate(); ScrollToPendingGroup(); };
         Activated += (_, _) =>
         {
             if (_minimalSwitch != null) DialogKit.SyncSwitch(_minimalSwitch, IslandWindow.Minimal);
             if (_captureSwitch != null) DialogKit.SyncSwitch(_captureSwitch, Features.On(Features.HideFromCapture));
         };
-        // 快捷键 / 托盘改了穿透锁定：正开着「隐藏与穿透」页就跟着刷新开关
+        // 快捷键 / 托盘改了穿透锁定：正开着包含「隐藏与穿透」分组的页就跟着刷新开关
         if (_app.Island is { } island)
         {
-            Action sync = () => Dispatcher.BeginInvoke(() => { if (IsLoaded && _cats[_cat].Name == "隐藏与穿透") Render(); });
+            Action sync = () => Dispatcher.BeginInvoke(() => { if (IsLoaded && PageHasGroup(_cat, "隐藏与穿透")) Render(); });
             island.ClickLockChanged += sync;
             Closed += (_, _) => island.ClickLockChanged -= sync;
         }
@@ -80,39 +127,107 @@ public sealed partial class SettingsWindow : Window
     public void Show(int category)
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        _cat = Math.Clamp(category, 0, _cats.Count - 1);
-        RenderNav();
+        var (page, group) = OldCategory(category);
+        _cat = page; _pendingGroup = group;
+        PaintNav();
         Render();
         _scroll.ScrollToTop();
+        ScrollToPendingGroup();
         Activate();
     }
 
+    /// <summary>导航只建一次；选中态变化只改样式，不整体重建，方便以后做动效。</summary>
     private void RenderNav()
     {
-        _nav.Children.Clear();
-        for (var i = 0; i < _cats.Count; i++)
+        if (!_navBuilt)
         {
-            var idx = i;
+            _nav.Children.Clear();
+            _navItems.Clear();
+            for (var i = 0; i < _cats.Count; i++)
+            {
+                var idx = i;
+                var sp = new StackPanel { Orientation = Orientation.Horizontal };
+                var glyph = new TextBlock { FontFamily = DialogKit.Icons, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Width = 22 };
+                sp.Children.Add(glyph);
+                var t = DialogKit.Text(_cats[i].Name, 13, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;
+                sp.Children.Add(t);
+                var b = new Border { Child = sp, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+                b.MouseEnter += (_, _) => { if (idx != _cat) b.Background = DialogKit.Faint; };
+                b.MouseLeave += (_, _) => { if (idx != _cat) b.Background = Brushes.Transparent; };
+                b.MouseLeftButtonUp += (_, _) => { if (_cat == idx) return; _cat = idx; _pendingGroup = null; PaintNav(); Render(); _scroll.ScrollToTop(); };
+                _navItems.Add((b, glyph, t));
+                _nav.Children.Add(b);
+            }
+            _navBuilt = true;
+        }
+        PaintNav();
+    }
+
+    private void PaintNav()
+    {
+        for (var i = 0; i < _navItems.Count; i++)
+        {
             var sel = i == _cat;
-            var sp = new StackPanel { Orientation = Orientation.Horizontal };
-            sp.Children.Add(new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, FontSize = 13, Foreground = sel ? Brushes.White : DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center, Width = 22 });
-            var t = DialogKit.Text(_cats[i].Name, 13, sel ? FontWeights.SemiBold : FontWeights.Normal, sel ? Brushes.White : DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;
-            sp.Children.Add(t);
-            var b = new Border { Child = sp, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 2), Background = sel ? DialogKit.Accent : Brushes.Transparent, Cursor = Cursors.Hand };
-            if (!sel) { b.MouseEnter += (_, _) => b.Background = DialogKit.Faint; b.MouseLeave += (_, _) => b.Background = Brushes.Transparent; }
-            b.MouseLeftButtonUp += (_, _) => { _cat = idx; RenderNav(); Render(); _scroll.ScrollToTop(); };
-            _nav.Children.Add(b);
+            var (box, glyph, text) = _navItems[i];
+            box.Background = sel ? DialogKit.Accent : Brushes.Transparent;
+            glyph.Text = _cats[i].Glyph;
+            glyph.Foreground = sel ? Brushes.White : DialogKit.Sub;
+            text.Foreground = sel ? Brushes.White : DialogKit.Fg;
+            text.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal;
         }
     }
 
     private void Render()
     {
         _body.Children.Clear();
+        _groupAnchors.Clear();
         _minimalSwitch = _captureSwitch = null;
         var h = DialogKit.Text(_cats[_cat].Name, 20, FontWeights.SemiBold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 12);
         _body.Children.Add(h);
-        try { _cats[_cat].Build(_body); }
-        catch (Exception ex) { _body.Children.Add(DialogKit.Text("这一页没显示出来：" + ex.Message, 12, FontWeights.Normal, DialogKit.Danger)); App.Log("设置页: " + ex); }
+        var content = new StackPanel();
+        try { _cats[_cat].Build(content); }
+        catch (Exception ex) { content.Children.Add(DialogKit.Text("这一页没显示出来：" + ex.Message, 12, FontWeights.Normal, DialogKit.Danger)); App.Log("设置页: " + ex); }
+        // 一页有 ≥2 个分组时，标题下放一行分组胶囊，点了滚到对应分组
+        var groups = PageGroups[_cat].Where(_groupAnchors.ContainsKey).ToArray();
+        if (groups.Length >= 2)
+        {
+            var jump = DialogKit.JumpBar(groups, i => ScrollToGroup(groups[i]));
+            jump.Margin = new Thickness(0, 0, 0, 4);
+            _body.Children.Add(jump);
+        }
+        _body.Children.Add(content);
+        ScrollToPendingGroup();
+    }
+
+    /// <summary>加一个分组锚点：分组标题用现有 Section 样式；单分组页（插件 / 接入其他软件）不重复页标题。</summary>
+    private void Group(StackPanel page, string name, Action<StackPanel> build, bool header = true)
+    {
+        var anchor = new StackPanel();
+        if (header) anchor.Children.Add(Section(name));
+        build(anchor);
+        _groupAnchors[name] = anchor;
+        page.Children.Add(anchor);
+    }
+
+    /// <summary>旧 index 打开时滚到对应分组；窗口还没 Loaded 时先留着，Loaded 后再滚。</summary>
+    private void ScrollToPendingGroup()
+    {
+        if (_pendingGroup is not { } group || !IsLoaded) return;
+        _pendingGroup = null;
+        if (_groupAnchors.ContainsKey(group))
+            Dispatcher.BeginInvoke(() => ScrollToGroup(group), DispatcherPriority.Background);
+    }
+
+    /// <summary>把分组顶到视口上方（留 8 DIP 余量）；BringIntoView 对短分组只会露个底边，这里直接按锚点相对 _body 的 Y 滚。</summary>
+    private void ScrollToGroup(string group)
+    {
+        if (!_groupAnchors.TryGetValue(group, out var anchor)) return;
+        try
+        {
+            var y = anchor.TransformToAncestor(_body).Transform(new Point(0, 0)).Y;
+            _scroll.ScrollToVerticalOffset(Math.Max(0, y - 8));
+        }
+        catch (InvalidOperationException) { }   // 页面刚重建、锚点还没接进可视树
     }
 
     /// <summary>托盘点完之后状态可能是异步改的：稍等一下再刷新这一页。</summary>
@@ -129,10 +244,17 @@ public sealed partial class SettingsWindow : Window
 
     private static void Refresh(Forms.ToolStripDropDownItem m)
     {
-        try { Opening?.Invoke(m, [EventArgs.Empty]); } catch (Exception ex) { App.Log("设置页刷新菜单: " + ex.InnerException?.Message); }
+        try { App.FillMenu(m); } catch (Exception ex) { App.Log("设置页刷新菜单: " + ex.Message); }
     }
 
-    /// <summary>把托盘里的一项（或一个子菜单）画成设置行：可勾选的是开关，单选组显示「当前」，其余是按钮。</summary>
+    private static Border Separator() => new() { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 10), Tag = SeparatorTag };
+
+    private static bool IsSeparator(UIElement e) => e is Border b && ReferenceEquals(b.Tag, SeparatorTag);
+
+    /// <summary>卡片里有没有真正的内容（只剩分隔线也算空）。</summary>
+    private static bool HasVisibleRows(StackPanel p) => p.Children.OfType<UIElement>().Any(e => !IsSeparator(e));
+
+    /// <summary>把托盘里的一项（或一个子菜单）画成设置行：可勾选的是开关，单选组显示「当前」，其余是按钮。空组不渲染标题和卡片。</summary>
     private void Mirror(StackPanel p, string prefix, bool header = true)
     {
         if (Find(prefix) is not Forms.ToolStripMenuItem mi) return;
@@ -140,14 +262,16 @@ public sealed partial class SettingsWindow : Window
         var inner = new StackPanel();
         if (mi.DropDownItems.Count > 0)
         {
+            if (MirrorItems(inner, mi.DropDownItems) == 0) return;
             if (header) p.Children.Add(Section(mi.Text ?? ""));
-            MirrorItems(inner, mi.DropDownItems);
         }
         else MirrorOne(inner, mi, false);
+        if (!HasVisibleRows(inner)) return;
         p.Children.Add(Card(inner));
     }
 
-    private void MirrorItems(StackPanel p, Forms.ToolStripItemCollection items)
+    /// <summary>渲染子菜单，返回真正加进来的行数；首尾分隔线会被去掉，嵌套空子菜单也不出现标题。</summary>
+    private int MirrorItems(StackPanel p, Forms.ToolStripItemCollection items)
     {
         var list = items.OfType<Forms.ToolStripItem>().ToList();
         // 单选组：分隔线隔开的一段里正好一项打勾、都不是开关（外观、动效、天气城市这种）
@@ -160,23 +284,28 @@ public sealed partial class SettingsWindow : Window
         }
         foreach (var it in list) { if (it is Forms.ToolStripSeparator) Close(); else if (it is Forms.ToolStripMenuItem m && m.DropDownItems.Count == 0) seg.Add(m); }
         Close();
+        var start = p.Children.Count;
         foreach (var it in list)
         {
             var radio = radioOf.Contains(it);
-            if (it is Forms.ToolStripSeparator) { p.Children.Add(new Border { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 10) }); continue; }
+            if (it is Forms.ToolStripSeparator) { p.Children.Add(Separator()); continue; }
             if (it is not Forms.ToolStripMenuItem mi || !mi.Available) continue;
             if (mi.Text is "…" or "") continue;
             if (mi.DropDownItems.Count > 0)
             {
                 Refresh(mi);
-                p.Children.Add(DialogKit.Text(mi.Text ?? "", 12.5, FontWeights.SemiBold, DialogKit.Sub));
                 var inner = new StackPanel { Margin = new Thickness(12, 6, 0, 0) };
-                MirrorItems(inner, mi.DropDownItems);
+                if (MirrorItems(inner, mi.DropDownItems) == 0) continue;
+                p.Children.Add(DialogKit.Text(mi.Text ?? "", 12.5, FontWeights.SemiBold, DialogKit.Sub));
                 p.Children.Add(inner);
                 continue;
             }
             MirrorOne(p, mi, radio);
         }
+        // 分隔线不能出现在卡片首尾
+        while (p.Children.Count > start && IsSeparator(p.Children[start])) p.Children.RemoveAt(start);
+        while (p.Children.Count > start && IsSeparator(p.Children[p.Children.Count - 1])) p.Children.RemoveAt(p.Children.Count - 1);
+        return p.Children.Count - start;
     }
 
     private void MirrorOne(StackPanel p, Forms.ToolStripMenuItem mi, bool radio)
@@ -408,7 +537,7 @@ public sealed partial class SettingsWindow : Window
     private static Grid FeatureRow(string key, string title, string desc) =>
         DialogKit.Row(title, desc, DialogKit.Switch(Features.On(key), v => Features.Set(key, v)));
 
-    private void Weather(StackPanel p)
+    private void Weather(StackPanel p, bool mirrorHeader = true)
     {
         var inner = new StackPanel();
         inner.Children.Add(FeatureRow(Features.WeatherAlerts, "天气提醒", "快下雨、雷阵雨、下雪、大风、高温、严寒、明天大降温；同一件事一天只提醒一次"));
@@ -417,7 +546,7 @@ public sealed partial class SettingsWindow : Window
         inner.Children.Add(DialogKit.Row("城市", cities + $"（最多 {OpenMeteo.MaxCities} 个；岛上天气卡片点地名切换）", DialogKit.Button("管理城市", () => _app.OpenWeatherCities())));
         inner.Children.Add(DialogKit.Row("立即刷新", "数据来自 Open-Meteo，平时 15 分钟刷新一次", DialogKit.Button("刷新", _app.RefreshWeatherNow)));
         p.Children.Add(Card(inner));
-        Mirror(p, "天气");
+        Mirror(p, "天气", mirrorHeader);
     }
 
     private void Health(StackPanel p)
@@ -513,7 +642,8 @@ public sealed partial class SettingsWindow : Window
         Mirror(p, "翻译与 AI");
     }
 
-    private void Other(StackPanel p)
+    /// <summary>旧「其他」页里除更新与数据以外的常用入口。</summary>
+    private void Common(StackPanel p)
     {
         _app.RefreshTrayStates();   // 开机自启 / 检查更新 / 跳过新版本 的文字和状态按现在的情况刷一遍
         Mirror(p, "显示歌词", header: false);
@@ -521,9 +651,14 @@ public sealed partial class SettingsWindow : Window
         foreach (var prefix in new[] { "通知里的验证码", "显示输入法", "接管音量键", "开机自启" }) Mirror(p, prefix, header: false);
         Mirror(p, "计时");
         Mirror(p, "编辑倒计时", header: false);
+        foreach (var prefix in new[] { "发送测试卡片", "清空活动" }) Mirror(p, prefix, header: false);
+    }
 
-        // 托盘右键菜单精简后，这些不常用的入口都收在这里
-        p.Children.Add(Section($"更新与诊断 · Qisland v{Updater.Current}"));
-        foreach (var prefix in new[] { "检查更新", "跳过这个新版本", "发送测试卡片", "清空活动", "打开数据目录" }) Mirror(p, prefix, header: false);
+    /// <summary>更新与数据：检查更新 / 跳过这个新版本 / 打开数据目录。</summary>
+    private void UpdateData(StackPanel p)
+    {
+        _app.RefreshTrayStates();
+        p.Children.Add(Note($"Qisland v{Updater.Current}"));
+        foreach (var prefix in new[] { "检查更新", "跳过这个新版本", "打开数据目录" }) Mirror(p, prefix, header: false);
     }
 }

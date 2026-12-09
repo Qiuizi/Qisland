@@ -3244,12 +3244,30 @@ internal static class Program
     private static void SnapshotSettings(string dir, string look)
     {
         var app = SharedApp();
-        using var tray = new System.Windows.Forms.ContextMenuStrip();
+        // 优先用真实托盘菜单：设置页镜像能看到天气 / 日历 / 接入 AI 这些懒加载子菜单的真实内容（改动账本会写盘，下面单独摘掉）。
+        // 服务没初始化时（例如 App 只构造没 Boot）退回空菜单，只影响镜像页，不 Show 任何窗口、不创建 NotifyIcon。
+        System.Windows.Forms.ContextMenuStrip tray;
+        try { tray = app.BuildTrayMenu(); }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SNAPSHOT_TRAYMENU_FALLBACK {look}: {ex.Message}");
+            tray = new System.Windows.Forms.ContextMenuStrip();
+        }
+        // 「对其他软件的改动」被设置页镜像时会触发 ChangeLedger.Sync()，可能写入用户数据目录；快照不写任何用户文件，先把这项从菜单里摘掉。
+        foreach (var item in tray.Items.OfType<System.Windows.Forms.ToolStripItem>()
+                     .Where(i => i.Text?.StartsWith("对其他软件的改动", StringComparison.Ordinal) == true).ToList())
+        {
+            tray.Items.Remove(item);
+            Console.WriteLine("SNAPSHOT_SKIP_LEDGER");
+        }
+        // 「常用 / 更新与数据」会调 RefreshTrayStates → 查询计划任务（启动 schtasks.exe）；快照不启动进程，清掉刷新回调。
+        typeof(App).GetField("_refreshTray", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(app, null);
+        Console.WriteLine("SNAPSHOT_SKIP_TRAY_STATE_QUERY");
         var catsField = typeof(SettingsWindow).GetField("_cats", BindingFlags.NonPublic | BindingFlags.Instance);
         try
         {
             // 只构造、不 Show：SettingsWindow 的 Loaded 会 Activate，离屏 Show 仍会抢走用户当前前台窗口焦点
-            var probe = TrackForSnapshot(new SettingsWindow(app, tray, 0));
+            var probe = TrackForSnapshot(new SettingsWindow(app, tray, SettingsWindow.OldIndexForPage(0)));
             var cats = catsField?.GetValue(probe) as System.Collections.IList;
             var count = cats?.Count ?? 0;
             if (count == 0)
@@ -3265,7 +3283,7 @@ internal static class Program
                 var prefix = Path.Combine(dir, $"settings-{look}-{i:00}-{SafeFileName(names[i])}");
                 try
                 {
-                    var win = i == 0 ? probe : TrackForSnapshot(new SettingsWindow(app, tray, i));
+                    var win = i == 0 ? probe : TrackForSnapshot(new SettingsWindow(app, tray, SettingsWindow.OldIndexForPage(i)));
                     SnapshotSettingsPage(win, prefix);
                 }
                 catch (Exception ex)
@@ -3277,6 +3295,10 @@ internal static class Program
         catch (Exception ex)
         {
             Console.WriteLine($"SNAPSHOT_SETTINGS_FAIL {look}: {ex.Message}");
+        }
+        finally
+        {
+            tray.Dispose();
         }
     }
 

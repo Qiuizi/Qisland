@@ -437,6 +437,23 @@ public static class DialogKit
         return host;
     }
 
+    /// <summary>一行小号分组跳转胶囊：没有选中态，悬停只变浅底；点了由调用方滚到对应分组。</summary>
+    public static Border JumpBar(string[] items, Action<int> jump)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        for (var i = 0; i < items.Length; i++)
+        {
+            var idx = i;
+            var t = Text(items[i], 11.5, FontWeights.Normal, Sub); t.TextWrapping = TextWrapping.NoWrap;
+            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 3, 9, 4), Margin = new Thickness(0, 0, 6, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            c.MouseEnter += (_, _) => { c.Background = Faint; t.Foreground = Fg; };
+            c.MouseLeave += (_, _) => { c.Background = Brushes.Transparent; t.Foreground = Sub; };
+            c.MouseLeftButtonUp += (_, e) => { e.Handled = true; jump(idx); };
+            sp.Children.Add(c);
+        }
+        return new Border { Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+    }
+
     /// <summary>可多选的小圆片（星期选择用）。</summary>
     public static Border Chip(string text, bool on, Action<bool> changed)
     {
