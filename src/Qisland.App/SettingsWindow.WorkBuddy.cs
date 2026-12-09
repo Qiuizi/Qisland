@@ -195,7 +195,7 @@ public sealed partial class SettingsWindow
         inner.Children.Add(DialogKit.Row("最近结果", resultDesc, actions));
 
         inner.Children.Add(Note(silentMode
-            ? "仅首次绑定或授权失效时打开腾讯登录页；其余日子由 Qisland 后台静默续期并签到，WorkBuddy 完全退出也可用，失败不回退 OCR。"
+            ? "仅首次绑定或授权失效时打开腾讯登录页；其余日子由 Qisland 后台静默续期并签到，WorkBuddy 完全退出也可用。账号信息加密存在本机。"
             : "请展开 WorkBuddy 左侧栏，以便读取「Buddy 加油站」轮播卡片。"));
         p.Children.Add(Card(inner));
     }

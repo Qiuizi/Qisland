@@ -132,6 +132,7 @@ public sealed partial class App
     private Forms.ToolStripMenuItem WeatherMenu()
     {
         var m = new Forms.ToolStripMenuItem("天气");
+        SetRadioGroup(m);
         m.DropDownItems.Add("…");
         SetFiller(m, () => FillWeatherMenu(m));
         m.DropDownOpening += (_, _) => FillWeatherMenu(m);
@@ -154,8 +155,17 @@ public sealed partial class App
             m.DropDownItems.Add(item);
         }
         m.DropDownItems.Add(new Forms.ToolStripSeparator());
-        m.DropDownItems.Add("管理城市…", null, (_, _) => Dispatcher.BeginInvoke(OpenWeatherCities));
-        m.DropDownItems.Add("立即刷新天气", null, (_, _) => Dispatcher.BeginInvoke(RefreshWeatherNow));
+        // 设置页「天气」卡片已有「城市 / 管理城市」和「立即刷新 / 刷新」两行，镜像时只保留城市单选，避免重复。
+        var manage = new Forms.ToolStripMenuItem("管理城市…");
+        manage.Click += (_, _) => Dispatcher.BeginInvoke(OpenWeatherCities);
+        SetVerb(manage, "管理");
+        SkipMirror(manage);
+        m.DropDownItems.Add(manage);
+        var refresh = new Forms.ToolStripMenuItem("立即刷新天气");
+        refresh.Click += (_, _) => Dispatcher.BeginInvoke(RefreshWeatherNow);
+        SetVerb(refresh, "刷新");
+        SkipMirror(refresh);
+        m.DropDownItems.Add(refresh);
     }
 
     public void OpenWeatherCities()

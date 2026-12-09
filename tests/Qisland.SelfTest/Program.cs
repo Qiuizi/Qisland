@@ -2404,6 +2404,27 @@ void Eq<T>(T actual, T expected, string name)
             "IslandWindow 不再含紧凑态 Margin(10,0,10,1) 补丁");
         Check(!ReadSource("SettingsWindow.Plugins.cs").Contains("new Thickness(0, 1, 5, 0)", StringComparison.Ordinal),
             "SettingsWindow.Plugins 不再含图标 Margin(0,1,5,0) 补丁");
+
+        // 文案/按钮契约（3b）：设置页不再出现「执行」；镜像按钮必须由托盘登记动词，单选组必须显式登记。
+        var settingsCode = string.Join("\n", Directory.GetFiles(appDir, "SettingsWindow*.cs", SearchOption.TopDirectoryOnly)
+            .Select(f => StripCommentsRender(File.ReadAllText(f))));
+        Check(!settingsCode.Contains("\"执行\"", StringComparison.Ordinal),
+            "SettingsWindow*.cs（去注释后）不含按钮文案「执行」");
+        var settingsWindowSrc = ReadSource("SettingsWindow.cs");
+        var mirrorStart = settingsWindowSrc.IndexOf("private void MirrorOne", StringComparison.Ordinal);
+        var mirrorEnd = mirrorStart >= 0 ? settingsWindowSrc.IndexOf("private static FrameworkElement Chevron", mirrorStart, StringComparison.Ordinal) : -1;
+        var mirrorOneSrc = mirrorStart >= 0 && mirrorEnd > mirrorStart ? settingsWindowSrc[mirrorStart..mirrorEnd] : "";
+        Check(mirrorOneSrc.Length > 0 && !mirrorOneSrc.Contains("\"执行\"", StringComparison.Ordinal) &&
+              !mirrorOneSrc.Contains("已开 · 点击切换", StringComparison.Ordinal),
+            "MirrorOne 不写默认按钮文案（「执行」/「已开 · 点击切换」）");
+        var setVerbSites = appCode.Split("SetVerb(", StringSplitOptions.None).Length - 1;   // 含方法定义
+        Check(setVerbSites - 1 >= 30, $"App 里显式登记按钮动词的调用点 ≥ 30（实际 {setVerbSites - 1}）");
+        var setInfoSites = appCode.Split("SetInfo(", StringSplitOptions.None).Length - 1;   // 含方法定义
+        Check(setInfoSites - 1 >= 4, $"App 里标记纯信息行的 SetInfo 调用点 ≥ 4（实际 {setInfoSites - 1}）");
+        Check(appCode.Contains("SetRadioGroup(look)", StringComparison.Ordinal) &&
+              appCode.Contains("SetRadioGroup(motion)", StringComparison.Ordinal) &&
+              appCode.Contains("SetRadioGroup(m)", StringComparison.Ordinal),
+            "外观 / 动效 / 天气城市显式登记为单选组");
     }
 }
 // ───────────── 液态玻璃源码契约（2b-1） ─────────────

@@ -455,6 +455,27 @@ public static class DialogKit
         return host;
     }
 
+    /// <summary>一行动作胶囊（点一下就开始，不含选中态）：与 Segmented 同一副外框，计时预设用。</summary>
+    public static Border Actions(string[] items, Action<int> click)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+        for (var i = 0; i < items.Length; i++)
+        {
+            var idx = i;
+            var t = Text(items[i], 12.5, FontWeights.SemiBold, Fg); t.TextWrapping = TextWrapping.NoWrap;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(t);
+            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            c.MouseEnter += (_, _) => Motion.Tint(c, Faint);
+            c.MouseLeave += (_, _) => Motion.Tint(c, Brushes.Transparent);
+            c.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(idx); };
+            Motion.Press(c);
+            sp.Children.Add(c);
+        }
+        return host;
+    }
+
     /// <summary>一行小号分组跳转胶囊：没有选中态，悬停只变浅底；点了由调用方滚到对应分组。</summary>
     public static Border JumpBar(string[] items, Action<int> jump)
     {

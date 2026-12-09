@@ -600,17 +600,36 @@ public sealed partial class App : Application
     private void CalendarMenu(System.Windows.Forms.ToolStripMenuItem m)
     {
         m.DropDownItems.Clear();
-        if (_cal == null) { m.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem("日历没启动") { Enabled = false }); return; }
-        m.DropDownItems.Add("新建本机日程…", null, (_, _) => Dispatcher.BeginInvoke(() => new CalendarEventWindow(_cal).Show()));
-        m.DropDownItems.Add("添加 .ics 订阅链接…", null, (_, _) => Dispatcher.BeginInvoke(() => new CalendarAddWindow(_cal).Show()));
+        if (_cal == null)
+        {
+            var stopped = new System.Windows.Forms.ToolStripMenuItem("日历没启动") { Enabled = false };
+            SetInfo(stopped);
+            m.DropDownItems.Add(stopped);
+            return;
+        }
+        var newEvent = new System.Windows.Forms.ToolStripMenuItem("新建本机日程…");
+        newEvent.Click += (_, _) => Dispatcher.BeginInvoke(() => new CalendarEventWindow(_cal).Show());
+        SetVerb(newEvent, "打开");
+        m.DropDownItems.Add(newEvent);
+        var addFeed = new System.Windows.Forms.ToolStripMenuItem("添加 .ics 订阅链接…");
+        addFeed.Click += (_, _) => Dispatcher.BeginInvoke(() => new CalendarAddWindow(_cal).Show());
+        SetVerb(addFeed, "打开");
+        m.DropDownItems.Add(addFeed);
         var refresh = new System.Windows.Forms.ToolStripMenuItem(_cal.LastOk is { } t ? $"立即刷新（上次 {t:HH:mm}）" : "立即刷新") { Enabled = _cal.Feeds.Count > 0 };
         refresh.Click += (_, _) => Dispatcher.BeginInvoke(_cal.RefreshNow);
+        SetVerb(refresh, "刷新");
         m.DropDownItems.Add(refresh);
-        if (_cal.LastError.Length > 0) m.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem("上次出错：" + _cal.LastError) { Enabled = false });
+        if (_cal.LastError.Length > 0)
+        {
+            var error = new System.Windows.Forms.ToolStripMenuItem("上次出错：" + _cal.LastError) { Enabled = false };
+            SetInfo(error);
+            m.DropDownItems.Add(error);
+        }
         if (_cal.Feeds.Count > 0) m.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
         foreach (var url in _cal.Feeds)
         {
             var item = new System.Windows.Forms.ToolStripMenuItem($"{CalendarWatcher.Host(url)}（点击删除）") { ToolTipText = "链接本身加密保存，这里只显示域名" };
+            SetVerb(item, "移除");
             var u = url;
             item.Click += (_, _) => Dispatcher.BeginInvoke(() =>
             {
@@ -895,11 +914,20 @@ public sealed partial class App : Application
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         var focus = new System.Windows.Forms.ToolStripMenuItem("计时");
         foreach (var (m, label) in new[] { (25, "专注 25 分钟"), (50, "专注 50 分钟"), (5, "计时 5 分钟"), (10, "计时 10 分钟") })
-            focus.DropDownItems.Add(label, null, (_, _) => StartTimer(m));
+        {
+            var item = new System.Windows.Forms.ToolStripMenuItem(label);
+            item.Click += (_, _) => StartTimer(m);
+            SetVerb(item, "开始");
+            focus.DropDownItems.Add(item);
+        }
         focus.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
-        focus.DropDownItems.Add("取消计时", null, (_, _) => CancelTimer());
+        var cancelTimer = new System.Windows.Forms.ToolStripMenuItem("取消计时");
+        cancelTimer.Click += (_, _) => CancelTimer();
+        SetVerb(cancelTimer, "取消");
+        focus.DropDownItems.Add(cancelTimer);
         menu.Items.Add(focus);
         var look = new System.Windows.Forms.ToolStripMenuItem("外观");
+        SetRadioGroup(look);
         foreach (var l in new[] { Theme.Look.Dark, Theme.Look.Light, Theme.Look.Glass, Theme.Look.Liquid })
         {
             var item = new System.Windows.Forms.ToolStripMenuItem(Theme.LookName(l));
@@ -918,6 +946,7 @@ public sealed partial class App : Application
         look.DropDownOpening += (_, _) => RefreshLookMenu(look);
         menu.Items.Add(look);
         var motion = new System.Windows.Forms.ToolStripMenuItem("动效");
+        SetRadioGroup(motion);
         foreach (var (p, label) in new[] { (IslandWindow.MotionPref.Full, "完整（默认）"), (IslandWindow.MotionPref.System, "跟随系统"), (IslandWindow.MotionPref.Reduced, "精简") })
         {
             var item = new System.Windows.Forms.ToolStripMenuItem(label) { Tag = p };
@@ -927,14 +956,20 @@ public sealed partial class App : Application
         SetFiller(motion, () => RefreshMotionMenu(motion));
         motion.DropDownOpening += (_, _) => RefreshMotionMenu(motion);
         menu.Items.Add(motion);
-        menu.Items.Add("导入课表（.ics）…", null, (_, _) => Dispatcher.BeginInvoke(ImportTimetable));
+        var importTimetable = new System.Windows.Forms.ToolStripMenuItem("导入课表（.ics）…");
+        importTimetable.Click += (_, _) => Dispatcher.BeginInvoke(ImportTimetable);
+        SetVerb(importTimetable, "打开");
+        menu.Items.Add(importTimetable);
         var hwMenu = new System.Windows.Forms.ToolStripMenuItem("作业 DDL");
         var yktLogin = new System.Windows.Forms.ToolStripMenuItem("雨课堂：扫码登录…");
         yktLogin.Click += (_, _) => Dispatcher.BeginInvoke(YuketangLoginOrOut);
+        SetVerb(yktLogin, "登录");
         var hwRefresh = new System.Windows.Forms.ToolStripMenuItem("立即刷新作业");
         hwRefresh.Click += (_, _) => Dispatcher.BeginInvoke(() => { _ykt?.RefreshNow(); _xxt?.RefreshNow(); });
+        SetVerb(hwRefresh, "刷新");
         var xxtLogin = new System.Windows.Forms.ToolStripMenuItem("学习通：扫码登录…");
         xxtLogin.Click += (_, _) => Dispatcher.BeginInvoke(XuexitongLoginOrOut);
+        SetVerb(xxtLogin, "登录");
         hwMenu.DropDownItems.Add(yktLogin);
         hwMenu.DropDownItems.Add(xxtLogin);
         hwMenu.DropDownItems.Add(hwRefresh);
@@ -974,6 +1009,7 @@ public sealed partial class App : Application
         menu.Items.Add(hints);
         var cdx = new System.Windows.Forms.ToolStripMenuItem("Codex");
         var approve = new System.Windows.Forms.ToolStripMenuItem("在岛上批准 Codex 请求") { ToolTipText = "Codex 要你批准命令时在岛上点允许或拒绝；不点就回终端问你" };
+        SetToggle(approve);
         approve.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             var on = CodexApproveHook.IsOn() == true;
@@ -983,6 +1019,8 @@ public sealed partial class App : Application
         });
         var quotaItem = new System.Windows.Forms.ToolStripMenuItem("额度：读取中…");
         quotaItem.Click += (_, _) => Dispatcher.BeginInvoke(() => { _quota?.Refresh(); _window?.OnQuotaChanged(); });
+        SetVerb(quotaItem, "刷新");
+        SetMirrorTitle(quotaItem, "额度");
         cdx.DropDownItems.Add(approve);
         cdx.DropDownItems.Add(quotaItem);
         SetFiller(cdx, () => RefreshCodexMenu(approve, quotaItem));
@@ -995,7 +1033,10 @@ public sealed partial class App : Application
         ledger.DropDownOpening += (_, _) => FillLedgerMenu(ledger);
         ledger.DropDownItems.Add("…");
         menu.Items.Add(ledger);
-        menu.Items.Add("编辑倒计时", null, (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Countdowns.PathName + "\"") { UseShellExecute = true }));
+        var editCountdown = new System.Windows.Forms.ToolStripMenuItem("编辑倒计时");
+        editCountdown.Click += (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Countdowns.PathName + "\"") { UseShellExecute = true });
+        SetVerb(editCountdown, "编辑");
+        menu.Items.Add(editCountdown);
         var lyr = new System.Windows.Forms.ToolStripMenuItem("显示歌词") { CheckOnClick = true, Checked = LyricsService.Enabled, ToolTipText = "播放音乐时在岛上滚动显示当前歌词，查不到就不显示；滚轮可微调快慢" };
         lyr.CheckedChanged += (_, _) => Dispatcher.BeginInvoke(() => { LyricsService.Enabled = lyr.Checked; _lyrics?.OnTrack(null); _lyrics?.OnTrack(_media?.Current); });
         menu.Items.Add(lyr);
@@ -1009,6 +1050,7 @@ public sealed partial class App : Application
         keys.CheckedChanged += (_, _) => _volume?.HookKeys(keys.Checked);
         menu.Items.Add(keys);
         var auto = new System.Windows.Forms.ToolStripMenuItem("开机自启");
+        SetVerb(auto, "开始");
         // 只走 Run 键时（无别的安装占任务）点一下尝试升级成计划任务；若另一个安装占用计划任务且当前靠 Run 自启，则点击关闭当前自启
         auto.Click += (_, _) =>
         {
@@ -1025,16 +1067,22 @@ public sealed partial class App : Application
             }
         };
         menu.Items.Add(auto);
-        menu.Items.Add("编辑待办", null, (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + TodoFile.PathName + "\"") { UseShellExecute = true }));
+        var editTodo = new System.Windows.Forms.ToolStripMenuItem("编辑待办");
+        editTodo.Click += (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + TodoFile.PathName + "\"") { UseShellExecute = true });
+        SetVerb(editTodo, "编辑");
+        menu.Items.Add(editTodo);
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         var demo = new System.Windows.Forms.ToolStripMenuItem("发送测试卡片") { ToolTipText = "在岛上弹一张演示卡片，看看当前外观、编排和动效是什么样" };
         demo.Click += (_, _) => Dispatcher.BeginInvoke(Demo);
+        SetVerb(demo, "发送");
         menu.Items.Add(demo);
         var clear = new System.Windows.Forms.ToolStripMenuItem("清空活动") { ToolTipText = "清掉岛上现在所有的活动卡片和通知（不影响任何设置）" };
         clear.Click += (_, _) => Dispatcher.BeginInvoke(() => { foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id); });
+        SetVerb(clear, "清空");
         menu.Items.Add(clear);
         var check = new System.Windows.Forms.ToolStripMenuItem($"检查更新（当前 v{Updater.Current}）") { ToolTipText = "马上检查有没有新版本；有的话在岛上点一下就能下载重启" };
         check.Click += (_, _) => Dispatcher.BeginInvoke(CheckForUpdate);
+        SetVerb(check, "检查");
         menu.Items.Add(check);
         var skip = new System.Windows.Forms.ToolStripMenuItem("跳过这个新版本") { Enabled = false, ToolTipText = "这个版本不再自动提醒，下个新版本照常提醒；有新版本时才能点" };
         skip.Click += (_, _) =>
@@ -1042,8 +1090,12 @@ public sealed partial class App : Application
             var tag = skip.Tag as string;
             Dispatcher.BeginInvoke(() => SkipUpdate(tag));
         };
+        SetVerb(skip, "跳过");
         menu.Items.Add(skip);
-        menu.Items.Add("打开数据目录", null, (_, _) => OpenDataDirectory());
+        var openData = new System.Windows.Forms.ToolStripMenuItem("打开数据目录");
+        openData.Click += (_, _) => OpenDataDirectory();
+        SetVerb(openData, "打开");
+        menu.Items.Add(openData);
 
         // 状态刷新：开机自启 / 检查更新 / 跳过这个新版本的文字随当前状态变；托盘每次弹出、设置页每次重画时调用
         void Refresh()
@@ -1055,6 +1107,7 @@ public sealed partial class App : Application
                 auto.Text += Autostart.CanUpgradeToTask() ? "（排队中，点击改为登录即启动）" : "（Run · 另一安装占用计划任务）";
             else if (!auto.Checked && (task || Autostart.RunOk()))
                 auto.Text += "（启动项仍保留，未生效）";
+            SetVerb(auto, !auto.Checked ? "开启" : !task && Autostart.CanUpgradeToTask() ? "升级" : "关闭");
             var tag = _upd?.FoundTag;
             check.Text = tag == null ? $"检查更新（当前 v{Updater.Current}）" : $"检查更新（当前 v{Updater.Current} · 新版 {tag} 可用）";
             skip.Enabled = tag != null;
@@ -1103,6 +1156,8 @@ public sealed partial class App : Application
     {
         yktLogin.Text = _ykt is { LoggedIn: true } y ? (y.Expired ? "雨课堂：登录过期，重新扫码…" : $"雨课堂：已登录 {y.UserName}（点此退出）") : "雨课堂：扫码登录…";
         xxtLogin.Text = _xxt is { LoggedIn: true } x ? (x.Expired ? "学习通：登录过期，重新扫码…" : $"学习通：已登录 {x.UserName}（点此退出）") : "学习通：扫码登录…";
+        SetVerb(yktLogin, _ykt is { LoggedIn: true } ? "退出登录" : "登录");
+        SetVerb(xxtLogin, _xxt is { LoggedIn: true } ? "退出登录" : "登录");
         hwRefresh.Enabled = _ykt?.LoggedIn == true || _xxt?.LoggedIn == true;
         var last = new[] { _ykt?.LastOk, _xxt?.LastOk }.Max();
         hwRefresh.Text = last is { } t ? $"立即刷新作业（上次 {t:HH:mm}）" : "立即刷新作业";
@@ -1119,23 +1174,38 @@ public sealed partial class App : Application
         var st = CodexApproveHook.IsOn();
         approve.Enabled = st != null; approve.Checked = st == true;
         if (st == null) approve.Text = "在岛上批准 Codex 请求（未找到 Qisland 的 Codex hook）";
-        quotaItem.Text = _quota is { Fresh: true } q
-            ? $"额度：5 小时已用 {q.Primary?.UsedPercent ?? 0:0}% · 本周已用 {q.Secondary?.UsedPercent ?? 0:0}%（{q.LastOk:HH:mm}，点击刷新）"
-            : "额度：还没读到（点击刷新）";
+        var status = _quota is { Fresh: true } q
+            ? $"5 小时已用 {q.Primary?.UsedPercent ?? 0:0}% · 本周已用 {q.Secondary?.UsedPercent ?? 0:0}%（{q.LastOk:HH:mm}）"
+            : "还没读到额度，点刷新再试";
+        quotaItem.ToolTipText = status;
+        quotaItem.Text = _quota is { Fresh: true } ? "额度：" + status + "（点击刷新）" : "额度：还没读到（点击刷新）";
     }
 
     private void FillLedgerMenu(System.Windows.Forms.ToolStripMenuItem ledger)
     {
         ledger.DropDownItems.Clear();
         var list = ChangeLedger.Sync();
-        if (list.Count == 0) ledger.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem("没有（Qisland 没改过别的软件）") { Enabled = false });
+        if (list.Count == 0)
+        {
+            var empty = new System.Windows.Forms.ToolStripMenuItem("没有（Qisland 没改过别的软件）") { Enabled = false };
+            SetInfo(empty);
+            ledger.DropDownItems.Add(empty);
+        }
         foreach (var e in list)
-            ledger.DropDownItems.Add(new System.Windows.Forms.ToolStripMenuItem($"{e.App} · {e.What}") { Enabled = false, ToolTipText = $"{e.Target}\n{(e.Detected ? "启动时检测到" : "记录于")} {e.At:yyyy-MM-dd HH:mm}" });
+        {
+            var entry = new System.Windows.Forms.ToolStripMenuItem($"{e.App} · {e.What}") { Enabled = false, ToolTipText = $"{e.Target}\n{(e.Detected ? "启动时检测到" : "记录于")} {e.At:yyyy-MM-dd HH:mm}" };
+            SetInfo(entry);
+            ledger.DropDownItems.Add(entry);
+        }
         ledger.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
         var restore = new System.Windows.Forms.ToolStripMenuItem("一键还原…") { Enabled = list.Any(x => x.Id is "codex-hooks" or "dsh-bridge" || HookPlans.ById(x.Id) != null) };
         restore.Click += (_, _) => Dispatcher.BeginInvoke(RestoreChanges);
+        SetVerb(restore, "还原");
         ledger.DropDownItems.Add(restore);
-        ledger.DropDownItems.Add("打开账本文件", null, (_, _) => { ChangeLedger.Sync(); if (File.Exists(ChangeLedger.PathName)) Process.Start(new ProcessStartInfo("notepad.exe", "\"" + ChangeLedger.PathName + "\"") { UseShellExecute = true }); });
+        var openLedger = new System.Windows.Forms.ToolStripMenuItem("打开账本文件");
+        openLedger.Click += (_, _) => { ChangeLedger.Sync(); if (File.Exists(ChangeLedger.PathName)) Process.Start(new ProcessStartInfo("notepad.exe", "\"" + ChangeLedger.PathName + "\"") { UseShellExecute = true }); };
+        SetVerb(openLedger, "打开");
+        ledger.DropDownItems.Add(openLedger);
     }
 
     private void ShowTrayControls(System.Drawing.Point anchor)

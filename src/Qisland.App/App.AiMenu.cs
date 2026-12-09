@@ -19,7 +19,9 @@ public sealed partial class App
         });
         var settings = new Forms.ToolStripMenuItem("翻译与 AI 设置…");
         settings.Click += (_, _) => Dispatcher.BeginInvoke(OpenAiSettings);
+        SetVerb(settings, "打开");
         var doubao = new Forms.ToolStripMenuItem("豆包额度：连接…") { ToolTipText = "只读额度，Cookie 只存在本机；默认关闭，你点了才连接" };
+        SetVerb(doubao, "登录");
         doubao.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (_doubao == null) return;
@@ -36,6 +38,7 @@ public sealed partial class App
             _doubao?.RefreshNow();
             if (_window != null && _ai.BalancesOn) { _window.Balances = await AiClient.Balances(CancellationToken.None); _window.OnAiQuotaChanged(); }
         });
+        SetVerb(refresh, "刷新");
         var bal = new Forms.ToolStripMenuItem("读取 DeepSeek / Kimi 余额") { CheckOnClick = true, Checked = _ai.BalancesOn, ToolTipText = "用你填的 Key 查官方余额，1 小时一次；没填的不查" };
         bal.CheckedChanged += (_, _) => { _ai.BalancesOn = bal.Checked; _ai.Save(); if (!bal.Checked && _window != null) { _window.Balances = []; _window.OnAiQuotaChanged(); } };
         m.DropDownItems.Add(on);
@@ -59,6 +62,7 @@ public sealed partial class App
             { Connected: true } d => $"豆包额度：已连接{(d.Error != null ? "（" + d.Error + "）" : "")}（点此断开）",
             _ => "豆包额度：连接…（非官方接口）",
         };
+        SetVerb(doubao, _doubao is { Connected: true, LoginExpired: false } ? "断开" : "登录");
     }
 
     private Forms.ToolStripMenuItem IntegrationsMenu()
@@ -86,12 +90,18 @@ public sealed partial class App
                 if (installed) { var r = Integrations.Remove(t, ask: true); if (r != null) MessageBox.Show(r, "Qisland"); }
                 else Integrations.Install(t);
             });
+            if (installed) SetVerb(it, "还原");
+            else if (present) SetVerb(it, "应用");
+            else SkipMirror(it);
             m.DropDownItems.Add(it);
         }
         var kimi = new Forms.ToolStripMenuItem("Kimi CLI：手动接入说明…");
         kimi.Click += (_, _) => Dispatcher.BeginInvoke(() => MessageBox.Show(HookPlans.ManualHowTo(Environment.ProcessPath ?? "Qisland.exe"), "Qisland · Kimi CLI"));
+        SetVerb(kimi, "打开");
         m.DropDownItems.Add(new Forms.ToolStripSeparator());
         m.DropDownItems.Add(kimi);
-        m.DropDownItems.Add(new Forms.ToolStripMenuItem("Claude Code：只显示状态，岛上不审批（不改它的设置）") { Enabled = false });
+        var claude = new Forms.ToolStripMenuItem("Claude Code：只显示状态，岛上不审批（不改它的设置）") { Enabled = false };
+        SetInfo(claude);
+        m.DropDownItems.Add(claude);
     }
 }

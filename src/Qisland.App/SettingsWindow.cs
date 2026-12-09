@@ -297,7 +297,7 @@ public sealed partial class SettingsWindow : Window
         var inner = new StackPanel();
         if (mi.DropDownItems.Count > 0)
         {
-            if (MirrorItems(inner, mi.DropDownItems) == 0) return;
+            if (MirrorItems(inner, mi.DropDownItems, App.IsRadioGroup(mi)) == 0) return;
             if (header) p.Children.Add(Section(mi.Text ?? ""));
         }
         else MirrorOne(inner, mi, false);
@@ -306,15 +306,15 @@ public sealed partial class SettingsWindow : Window
     }
 
     /// <summary>渲染子菜单，返回真正加进来的行数；首尾分隔线会被去掉，嵌套空子菜单也不出现标题。</summary>
-    private int MirrorItems(StackPanel p, Forms.ToolStripItemCollection items)
+    private int MirrorItems(StackPanel p, Forms.ToolStripItemCollection items, bool radioGroup)
     {
         var list = items.OfType<Forms.ToolStripItem>().ToList();
-        // 单选组：分隔线隔开的一段里正好一项打勾、都不是开关（外观、动效、天气城市这种）
+        // 只有父菜单显式登记为单选组时才按单选渲染：分隔线隔开的一段里正好一项打勾、都不是开关（外观、动效、天气城市）。
         var radioOf = new HashSet<Forms.ToolStripItem>();
         var seg = new List<Forms.ToolStripMenuItem>();
         void Close()
         {
-            if (seg.Count > 1 && seg.Count(i => i.Checked) == 1 && seg.All(i => !i.CheckOnClick)) foreach (var i in seg) radioOf.Add(i);
+            if (radioGroup && seg.Count > 0 && seg.Count(i => i.Checked) == 1 && seg.All(i => !i.CheckOnClick)) foreach (var i in seg) radioOf.Add(i);
             seg.Clear();
         }
         foreach (var it in list) { if (it is Forms.ToolStripSeparator) Close(); else if (it is Forms.ToolStripMenuItem m && m.DropDownItems.Count == 0) seg.Add(m); }
@@ -324,13 +324,13 @@ public sealed partial class SettingsWindow : Window
         {
             var radio = radioOf.Contains(it);
             if (it is Forms.ToolStripSeparator) { p.Children.Add(Separator()); continue; }
-            if (it is not Forms.ToolStripMenuItem mi || !mi.Available) continue;
+            if (it is not Forms.ToolStripMenuItem mi || !mi.Available || App.IsMirrorSkipped(mi)) continue;
             if (mi.Text is "…" or "") continue;
             if (mi.DropDownItems.Count > 0)
             {
                 Refresh(mi);
                 var inner = new StackPanel { Margin = new Thickness(12, 6, 0, 0) };
-                if (MirrorItems(inner, mi.DropDownItems) == 0) continue;
+                if (MirrorItems(inner, mi.DropDownItems, App.IsRadioGroup(mi)) == 0) continue;
                 p.Children.Add(DialogKit.Text(mi.Text ?? "", 12.5, FontWeights.SemiBold, DialogKit.Sub));
                 p.Children.Add(inner);
                 continue;
@@ -345,24 +345,68 @@ public sealed partial class SettingsWindow : Window
 
     private void MirrorOne(StackPanel p, Forms.ToolStripMenuItem mi, bool radio)
     {
-        var title = mi.Text ?? "";
+        var raw = mi.Text ?? "";
+        var title = App.MirrorTitleOf(mi) ?? raw;
         var desc = mi.ToolTipText;
+        var opens = raw.EndsWith("…") || raw.EndsWith("...");
+        var click = new Action(() => { mi.PerformClick(); RenderSoon(); });
+        // 纯信息项（开关状态之外的事实）：只有标题和副标题，右侧没有控件，也不可点。
+        if (App.IsInfo(mi))
+        {
+            p.Children.Add(DialogKit.Row(title.TrimEnd('…'), desc, new Grid()));
+            return;
+        }
         FrameworkElement control;
-        if (mi.CheckOnClick)
-            control = DialogKit.Switch(mi.Checked, _ => { mi.PerformClick(); RenderSoon(); });
+        var rowClick = false;
+        if (mi.CheckOnClick || App.IsToggle(mi))
+            control = DialogKit.Switch(mi.Checked, _ => click());
         else if (radio)
             control = mi.Checked
                 ? DialogKit.Text("✓ 当前", 12.5, FontWeights.SemiBold, DialogKit.Accent)
-                : DialogKit.Button("选这个", () => { mi.PerformClick(); RenderSoon(); });
-        else
+                : DialogKit.Button("选这个", click);
+        else if (opens)
         {
-            var label = title.EndsWith("…") || title.EndsWith("...") ? "打开" : mi.Checked ? "已开 · 点击切换" : "执行";
-            var b = DialogKit.Button(label, () => { mi.PerformClick(); RenderSoon(); });
+            control = Chevron();
+            rowClick = true;
+        }
+        else if (App.VerbOf(mi) is { } verb)
+        {
+            var b = DialogKit.Button(verb, click);
             b.IsEnabled = mi.Enabled;
             control = b;
         }
+        else
+        {
+#if DEBUG
+            System.Diagnostics.Debug.Fail($"设置页镜像：「{raw}」没有登记按钮动词");
+#endif
+            App.Log($"设置页镜像：「{raw}」没有登记按钮动词，按整行点击渲染");
+            control = Chevron();
+            rowClick = true;
+        }
         if (!mi.Enabled && control is not Border) control.IsEnabled = false;
-        p.Children.Add(DialogKit.Row(title.TrimEnd('…'), desc, control));
+        var row = DialogKit.Row(title.TrimEnd('…'), desc, control);
+        if (rowClick)
+        {
+            row.Cursor = Cursors.Hand;
+            if (mi.Enabled)
+            {
+                row.Background = Brushes.Transparent;
+                row.MouseEnter += (_, _) => row.Background = DialogKit.Faint;
+                row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+                row.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+            }
+            else row.Opacity = 0.4;
+        }
+        p.Children.Add(row);
+    }
+
+    private static FrameworkElement Chevron()
+    {
+        var t = DialogKit.Text("›", 15, FontWeights.SemiBold, DialogKit.Sub);
+        t.Margin = new Thickness(8, 0, 2, 0);
+        t.VerticalAlignment = VerticalAlignment.Center;
+        return t;
     }
 
     // ───────────── 各页 ─────────────
@@ -685,9 +729,32 @@ public sealed partial class SettingsWindow : Window
         Mirror(p, "显示歌词", header: false);
         LyricCalibration(p);
         foreach (var prefix in new[] { "通知里的验证码", "显示输入法", "接管音量键", "开机自启" }) Mirror(p, prefix, header: false);
-        Mirror(p, "计时");
+        p.Children.Add(Section("计时"));
+        var timer = new StackPanel();
+        timer.Children.Add(TimerActions());
+        p.Children.Add(Card(timer));
         Mirror(p, "编辑倒计时", header: false);
         foreach (var prefix in new[] { "发送测试卡片", "清空活动" }) Mirror(p, prefix, header: false);
+    }
+
+    /// <summary>计时的四个预设合成一组「点一下就开始」的胶囊；运行中只留「取消计时」。和托盘共用 App.StartTimer / CancelTimer。</summary>
+    private FrameworkElement TimerActions()
+    {
+        if (_app.Island?.Timer is { Active: true })
+        {
+            var cancel = DialogKit.Button("取消计时", () => { _app.CancelTimer(); RenderSoon(); });
+            cancel.HorizontalAlignment = HorizontalAlignment.Left;
+            cancel.Margin = new Thickness(0, 0, 0, 12);
+            return cancel;
+        }
+        var group = DialogKit.Actions(["专注 25", "专注 50", "计时 5", "计时 10"], i =>
+        {
+            _app.StartTimer(i switch { 0 => 25, 1 => 50, 2 => 5, _ => 10 });
+            RenderSoon();
+        });
+        group.HorizontalAlignment = HorizontalAlignment.Left;
+        group.Margin = new Thickness(0, 0, 0, 12);
+        return group;
     }
 
     /// <summary>更新与数据：检查更新 / 跳过这个新版本 / 打开数据目录。</summary>

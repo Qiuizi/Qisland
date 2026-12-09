@@ -21,7 +21,7 @@ public sealed partial class SettingsWindow
         head.Children.Add(DialogKit.Row("开启邮箱验证码", "新邮件里有验证码时岛上弹出，点一下复制；默认关",
             DialogKit.Switch(cfg.Enabled, v => { cfg.Enabled = v; cfg.Save(); svc?.Restart(); RenderSoon(); })));
         if (cfg.Enabled) head.Children.Add(StatusLine(svc?.StatusText ?? "", svc?.Healthy == true));
-        head.Children.Add(Note("只读：用 EXAMINE 只读打开收件箱，只看连上之后新来的邮件的标题和正文开头（不标已读、不删不移），认出验证码就丢掉邮件内容。授权码存在 Windows 凭据管理器（Qisland/mail/imap），配置文件里只有邮箱地址和服务器。"));
+        head.Children.Add(Note("只读，不会把邮件标为已读：只看连上之后新来的邮件的标题和正文开头（不删不移），认出验证码就丢掉邮件内容。授权码存在 Windows 凭据管理器（Qisland/mail/imap），配置文件里只有邮箱地址和服务器。"));
         p.Children.Add(Card(head));
 
         p.Children.Add(Section("账号"));
