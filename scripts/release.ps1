@@ -1,4 +1,4 @@
-﻿<#
+<#
 一键发版：核对工作区和提交 → 改版本号 → 跑全部测试 → 发布并校验产物 → 打包 → 只提交版本号文件并打标签 → 推到 GitHub → 建 Release。
 岛上的自动更新会在 6 小时内（或托盘「检查更新」时）发现它。
 
@@ -10,14 +10,14 @@
   .\scripts\release.ps1 1.0.1 "..." -ExpectedCommit 1a2b3c4 -NoFull                    # 只打依赖运行时的小包，不打自带运行时的包（也就没有 Setup.exe）
   .\scripts\release.ps1 1.0.1 "..." -ExpectedCommit 1a2b3c4 -SkipInstaller             # 不打 Setup.exe（即使装了 Inno Setup）
 
-每次发两个包（都在 releases\ 里，不进 git）：
+候选产物位于 releases\<版本>\<本次构建>\，不进 git；每次构建保留在各自目录：
 - Qisland-<版本>-win-x64.zip：依赖 .NET 8 桌面运行时，体积小；
 - Qisland-<版本>-full-x64.zip：自带 .NET 8 运行时，解压即用。名字故意不含 win-x64，
   4.2.0 及更早的更新器只认 win-x64，不会误拿它；4.3.0 起自带运行时的安装只用这个包更新（见 Qisland.Core/ReleaseAsset.cs）。
 - Qisland-<版本>-Setup.exe（5.0 起，可选）：本机装了 Inno Setup 6.5+ 时，基于上面自带运行时的发布目录打出来，
   脚本是 installer\Qisland.iss；默认装到 %LOCALAPPDATA%\Programs\Qisland、免管理员。装好的程序目录里有 hostfxr.dll，
-  更新器把它当自带运行时的安装，之后只用 -full-x64.zip 覆盖；Setup.exe 不是 .zip，任何版本的更新器都不会去下载它。
-  没装 Inno Setup 就跳过这一步（提示一句），不影响两个 zip。所有产物的 SHA-256 写进 releases\SHA256SUMS-<版本>.txt。
+  新版更新器会为安装版选择 Setup.exe。支持便携更新的旧版仍可通过 ZIP 升级应用。
+  缺 ISCC 时停止，显式指定 -SkipInstaller 或 -NoFull 可跳过。SHA256SUMS-<版本>.txt 与本次产物放在同一个目录。
 
 安全约定：
 - 开始前工作区必须干净、HEAD 必须正好是 -ExpectedCommit，否则什么都不改；
@@ -81,9 +81,9 @@ if ($plan -eq 'committed') {
     Write-Host "版本号已在 HEAD 提交（$expected 的 csproj 就是 $Version）：不改 csproj、不新建提交，直接从这个提交发布" -ForegroundColor Cyan
 }
 
-$runId = "{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), $PID
+$runId = "{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), ([Guid]::NewGuid().ToString('N').Substring(0, 8))
 $stageDir = Join-Path "publish" "release-stage-$runId"
-$backupDir = Join-Path "publish" "release-backup-$runId"
+$buildDir = Join-Path "publish" "release-build-$runId"
 
 try {
     # 1. 版本号写进 csproj（先写再测：下面的测试和发布都针对这个版本）
@@ -93,12 +93,11 @@ try {
         Write-Host "版本号 → $Version" -ForegroundColor Cyan
     }
 
-    # 2. 显式重建并运行全量测试（SelfTest 与 App.Tests）；任一步失败都立即停止打包/发布并还原版本号
-    $buildArtifacts = "publish\build"
-    if (Test-Path $buildArtifacts) { Remove-Item $buildArtifacts -Recurse -Force }
-    Write-Host "重建解决方案与测试…" -ForegroundColor Cyan
-    dotnet build Qisland.sln -c Release -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts --nologo -v q
-    if ($LASTEXITCODE -ne 0) { throw "编译 Qisland.sln 失败，已停止发版" }
+    # 2. 重建 Qisland 的两套测试及其项目依赖。WinIslands 旧工程只在开发者主动构建时产出。
+    $buildArtifacts = Join-Path $buildDir "artifacts"
+    Write-Host "重建 Qisland 与测试…" -ForegroundColor Cyan
+    dotnet build tests\Qisland.SelfTest\Qisland.SelfTest.csproj -c Release -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts --nologo -v q
+    if ($LASTEXITCODE -ne 0) { throw "编译 Qisland.SelfTest 失败，已停止发版" }
     dotnet build tests\Qisland.App.Tests\Qisland.App.Tests.csproj -c Release -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "编译 Qisland.App.Tests 失败，已停止发版" }
 
@@ -116,16 +115,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Qisland.App.Tests 失败（退出码 $LASTEXITCODE），已停止发版" }
 
     # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。ContinuousIntegrationBuild：dll / pdb 里的源码路径记成 /_/，不带本机目录
-    $out = "publish\Qisland"
-    if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+    $out = Join-Path $buildDir "Qisland"
     dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $out --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "发布失败" }
 
     # 产物必须来自 Qisland.App，且版本与 csproj 一致；旧 WinIslands 即使放错位置也会在这里被拦下
     $exe = Join-Path $out "Qisland.exe"
     if (-not (Test-Path -LiteralPath $exe)) { throw "发布产物缺少 Qisland.exe：$exe" }
-    $legacy = Get-ChildItem -LiteralPath $out -Recurse -File -Filter "WinIslands.Legacy.exe" -ErrorAction SilentlyContinue
-    if ($legacy) { throw "发布产物包含旧版 WinIslands.Legacy.exe：$($legacy[0].FullName)" }
+    $legacy = Get-ChildItem -LiteralPath $out -Recurse -File -Filter "WinIslands.Legacy.*" -ErrorAction SilentlyContinue
+    if ($legacy) { throw "发布产物包含旧版 WinIslands.Legacy.*：$($legacy[0].FullName)" }
     $projectXml = [xml](Get-Content $csproj -Raw -Encoding UTF8)
     $declaredVersion = @($projectXml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0].Trim()
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exe))
@@ -151,14 +149,13 @@ try {
     $zipFullName = $null
     $stageZipFull = $null
     if (-not $NoFull) {
-        $outFull = "publish\Qisland-full"
-        if (Test-Path $outFull) { Remove-Item $outFull -Recurse -Force }
+        $outFull = Join-Path $buildDir "Qisland-full"
         dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $outFull --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "发布（自带运行时）失败" }
         $exeFull = Join-Path $outFull "Qisland.exe"
         if (-not (Test-Path -LiteralPath $exeFull)) { throw "自带运行时的产物缺少 Qisland.exe" }
         if (-not (Test-Path -LiteralPath (Join-Path $outFull "hostfxr.dll"))) { throw "自带运行时的产物里没有 hostfxr.dll，不是自包含发布" }
-        if (Get-ChildItem -LiteralPath $outFull -Recurse -File -Filter "WinIslands.Legacy.exe" -ErrorAction SilentlyContinue) { throw "自带运行时的产物包含旧版 WinIslands.Legacy.exe" }
+        if (Get-ChildItem -LiteralPath $outFull -Recurse -File -Filter "WinIslands.Legacy.*" -ErrorAction SilentlyContinue) { throw "自带运行时的产物包含旧版 WinIslands.Legacy.*" }
         $infoFull = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exeFull))
         if ($infoFull.ProductVersion -ne $declaredVersion -or $infoFull.CompanyName -ne "Qisland.App") { throw "自带运行时的产物版本 / 入口不对：$($infoFull.CompanyName) v$($infoFull.ProductVersion)" }
         $zipFullName = "Qisland-$Version-full-x64.zip"
@@ -203,13 +200,11 @@ try {
     $stagedArtifacts = @($stageZip)
     if (-not $NoFull) { $stagedArtifacts += $stageZipFull }
     if ((-not $NoFull) -and (-not $SkipInstaller)) { $stagedArtifacts += $stageSetupExe }
-    $expectedHashes = @{}
     $lines = foreach ($f in $stagedArtifacts) {
         if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少预期发布产物：$f" }
         if ((Get-Item -LiteralPath $f).Length -le 0) { throw "发布产物为空文件：$f" }
         $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
         $leaf = Split-Path -Leaf $f
-        $expectedHashes[$leaf] = $h
         Write-Host "SHA-256  $h  $leaf"
         "$h  $leaf"
     }
@@ -222,93 +217,17 @@ try {
         Assert-ReleaseFromHead $csprojGit $Version $expected
     }
 
-    # 4.8 全部产物与校验生成通过后，原子交付到 releases\（交付失败时完整回滚上一套；若回滚也失败则保留已校验备份路径）
-    New-Item -ItemType Directory -Force releases | Out-Null
-    $deliverNames = @($stagedArtifacts | ForEach-Object { Split-Path -Leaf $_ }) + @($sumsName)
-    $backupDirAbs = [IO.Path]::GetFullPath($backupDir)
-    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
-    New-Item -ItemType Directory -Force $backupDir | Out-Null
-    $backedUp = @()
-    $backupHashes = @{}
-    $newlyCreated = @()
-    foreach ($name in $deliverNames) {
-        $dst = Join-Path "releases" $name
-        if (Test-Path -LiteralPath $dst -PathType Leaf) {
-            $bak = Join-Path $backupDir $name
-            $origHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
-            Copy-Item -LiteralPath $dst -Destination $bak -Force
-            $bakHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bak).Hash.ToLowerInvariant()
-            if ($bakHash -ne $origHash) { throw "备份旧产物校验失败，已停止交付：$name" }
-            $backedUp += $name
-            $backupHashes[$name] = $origHash
-        }
-        else {
-            $newlyCreated += $name
-        }
-    }
-    $keepBackupDir = $false
-    try {
-        foreach ($name in $deliverNames) {
-            $src = Join-Path $stageDirAbs $name
-            $dst = Join-Path "releases" $name
-            Copy-Item -LiteralPath $src -Destination $dst -Force
-        }
-        foreach ($leaf in $expectedHashes.Keys) {
-            $dst = Join-Path "releases" $leaf
-            $actualH = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
-            if ($actualH -ne $expectedHashes[$leaf]) { throw "交付后哈希校验不一致：$leaf" }
-        }
-        $sumsDst = Join-Path "releases" $sumsName
-        $expectedSumsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stageSums).Hash.ToLowerInvariant()
-        $actualSumsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sumsDst).Hash.ToLowerInvariant()
-        if ($actualSumsHash -ne $expectedSumsHash) { throw "交付后校验清单不一致：$sumsName" }
-    }
-    catch {
-        $deliverErr = $_.Exception.Message
-        $rollbackErrors = @()
-        foreach ($name in $newlyCreated) {
-            $dst = Join-Path "releases" $name
-            if (Test-Path -LiteralPath $dst -PathType Leaf) {
-                try {
-                    Remove-Item -LiteralPath $dst -Force
-                    if (Test-Path -LiteralPath $dst -PathType Leaf) {
-                        $rollbackErrors += "无法移除未完成新增文件 $name"
-                    }
-                }
-                catch {
-                    $rollbackErrors += "移除未完成新增文件 $name 失败：$($_.Exception.Message)"
-                }
-            }
-        }
-        foreach ($name in $backedUp) {
-            $bak = Join-Path $backupDir $name
-            $dst = Join-Path "releases" $name
-            if (-not (Test-Path -LiteralPath $bak -PathType Leaf)) {
-                $rollbackErrors += "缺少备份 $name"
-                continue
-            }
-            try {
-                Copy-Item -LiteralPath $bak -Destination $dst -Force
-                $restoredH = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
-                if ($restoredH -ne $backupHashes[$name]) {
-                    $rollbackErrors += "回写 $name 后 SHA-256 与旧备份不一致"
-                }
-            }
-            catch {
-                $rollbackErrors += "回写 $name 失败：$($_.Exception.Message)"
-            }
-        }
-        if ($rollbackErrors.Count -gt 0) {
-            $keepBackupDir = $true
-            throw "交付失败（$deliverErr），且回滚旧产物失败（$($rollbackErrors -join '; ')）；上一套已校验备份完整保留在：$backupDirAbs"
-        }
-        throw "交付失败（$deliverErr），已完整回滚上一套产物"
-    }
+    # 4.8 整套已校验产物一次移动到新目录。目录移动失败或进程中断时，上一套候选仍在自己的目录中。
+    $releaseDir = Join-Path (Join-Path $root 'releases') $Version
+    [void][IO.Directory]::CreateDirectory($releaseDir)
+    $candidateDir = Join-Path $releaseDir $runId
+    [IO.Directory]::Move($stageDirAbs, $candidateDir)
+    Write-Host "完整候选目录：$candidateDir"
 
-    $zip = "releases\$zipName"
-    $zipFull = if ($zipFullName) { "releases\$zipFullName" } else { $null }
-    $setupExe = if ($setupName) { "releases\$setupName" } else { $null }
-    $sums = "releases\$sumsName"
+    $zip = Join-Path $candidateDir $zipName
+    $zipFull = if ($zipFullName) { Join-Path $candidateDir $zipFullName } else { $null }
+    $setupExe = if ($setupName) { Join-Path $candidateDir $setupName } else { $null }
+    $sums = Join-Path $candidateDir $sumsName
 }
 catch {
     Restore-Csproj
@@ -316,7 +235,7 @@ catch {
 }
 finally {
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if ((-not $keepBackupDir) -and (Test-Path -LiteralPath $backupDir)) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($DryRun) {
     Restore-Csproj

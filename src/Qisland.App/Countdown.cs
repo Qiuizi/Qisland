@@ -201,7 +201,7 @@ internal sealed class AutostartService(IAutostartEnv env)
 {
     private const string TaskName = "Qisland";
 
-    public bool Enabled => TaskOk() || RunOk();
+    public bool Enabled => (TaskOk() || RunOk()) && !IsExplicitlyDisabledForCurrent();
 
     internal TaskTarget ClassifyCurrentTask()
     {
@@ -305,10 +305,10 @@ internal sealed class AutostartService(IAutostartEnv env)
                         _ = env.RunElevatedSchtasksWithResult($"/delete /tn \\{TaskName} /f");
                     var taskNow = TaskOk();
                     var runNow = RunOk();
-                    var activeNow = taskNow || runNow;
+                    var activeNow = (taskNow || runNow) && !IsExplicitlyDisabledForCurrent();
                     var errMsg = taskNow
-                        ? "无法保存开机自启状态，且清理新建计划任务失败，当前与开关可能不一致"
-                        : "无法保存开机自启状态（原关闭记录仍会拦截自动启动），已取消本次开启";
+                        ? "无法保存开机自启状态，计划任务仍保留"
+                        : "无法保存开机自启状态，已取消本次开启";
                     env.Log("自启开启失败: " + errMsg);
                     return new(false, Enabled: activeNow, TaskActive: taskNow, RunActive: runNow, UacCancelled: false, errMsg);
                 }
@@ -326,8 +326,10 @@ internal sealed class AutostartService(IAutostartEnv env)
                         _ = SetRun(false);
                     var taskNow = TaskOk();
                     var runNow = RunOk();
-                    var activeNow = taskNow || runNow;
-                    var errMsg = "无法保存开机自启状态（原关闭记录仍会拦截自动启动），未保留无效 Run 启动项";
+                    var activeNow = (taskNow || runNow) && !IsExplicitlyDisabledForCurrent();
+                    var errMsg = runNow
+                        ? "无法保存开机自启状态，Run 启动项仍保留"
+                        : "无法保存开机自启状态，已取消本次开启";
                     env.Log("自启开启失败: " + errMsg);
                     return new(false, Enabled: activeNow, TaskActive: taskNow, RunActive: runNow, UacCancelled: uacCancelled, errMsg);
                 }
@@ -349,11 +351,12 @@ internal sealed class AutostartService(IAutostartEnv env)
                 uacCancelled = !launched && exitCode == 1223;
                 if (TaskOk())
                 {
+                    var stillEnabled = Enabled;
                     var msg = uacCancelled
-                        ? "已取消提权，登录计划任务仍保留（开机自启仍为开启）"
-                        : "无法删除登录计划任务（开机自启仍为开启）";
+                        ? "已取消提权，登录计划任务仍保留"
+                        : "无法删除登录计划任务";
                     env.Log("自启关闭失败: " + msg);
-                    return new(false, Enabled: true, TaskActive: true, RunActive: RunOk(), UacCancelled: uacCancelled, msg);
+                    return new(false, Enabled: stillEnabled, TaskActive: true, RunActive: RunOk(), UacCancelled: uacCancelled, msg);
                 }
             }
 
@@ -361,9 +364,9 @@ internal sealed class AutostartService(IAutostartEnv env)
             {
                 if (!SetRun(false) || RunOk())
                 {
-                    const string msg = "无法移除 Run 自启项（开机自启仍为开启）";
+                    const string msg = "无法移除 Run 自启项";
                     env.Log("自启关闭失败: " + msg);
-                    return new(false, Enabled: true, TaskActive: TaskOk(), RunActive: true, UacCancelled: false, msg);
+                    return new(false, Enabled, TaskActive: TaskOk(), RunActive: true, UacCancelled: false, msg);
                 }
             }
 
@@ -466,6 +469,7 @@ internal sealed class AutostartService(IAutostartEnv env)
 public static class Autostart
 {
     private static readonly AutostartService Default = new(new WindowsAutostartEnv());
+    internal static bool RunOk() => Default.RunOk();
 
     /// <summary>
     /// 两种方式：

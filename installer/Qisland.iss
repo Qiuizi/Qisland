@@ -92,6 +92,7 @@ english.AppRunning=Qisland is running. It needs to close before setup can contin
 english.AppRunningUninstall=Qisland is running. Click OK to close it and continue uninstalling.
 english.AskDeleteData=Also delete your Qisland settings and data?%n%n%1%n%nChoose No to keep them (recommended if you may reinstall later).
 english.SnapshotFailed=Cannot verify or back up the existing Qisland uninstaller before upgrading (%1). Setup stopped without modifying any files or uninstall entries.
+english.HandoffFailed=Could not complete the update handoff with Qisland. Setup stopped before copying program files.
 english.RollbackVerifyFailed=Upgrade did not complete and restoring the previous uninstaller was incomplete (%1). Recovery files were preserved in:%n%2
 english.RollbackPreserveFailed=Upgrade did not complete, restoring the previous uninstaller was incomplete (%1), and exporting verified recovery files also failed (%2). Please reinstall Qisland from the official release page.
 #ifdef HaveChinese
@@ -103,6 +104,7 @@ chinesesimplified.AppRunning=Qisland 正在运行，需要先关闭它才能继�
 chinesesimplified.AppRunningUninstall=Qisland 正在运行。点「确定」关闭它并继续卸载。
 chinesesimplified.AskDeleteData=要一并删除 Qisland 的设置和数据吗？%n%n%1%n%n选「否」会保留它们（以后重装还能接着用，推荐）。
 chinesesimplified.SnapshotFailed=升级前无法核验或完整备份现有 Qisland 卸载入口与日志（%1）。已立即停止安装，原有文件与卸载入口保持不变。
+chinesesimplified.HandoffFailed=无法完成与 Qisland 的更新交接。安装已在复制程序文件前停止。
 chinesesimplified.RollbackVerifyFailed=覆盖安装未完成，且恢复原有卸载入口时部分校验未通过（%1）。恢复材料已完整保留并校验通过：%n%2
 chinesesimplified.RollbackPreserveFailed=覆盖安装未完成，恢复原有卸载入口时部分校验未通过（%1），且恢复材料导出或校验也未成功（%2）。请保留现场后从官方发布页重新安装。
 #endif
@@ -211,7 +213,6 @@ var
   InstallStageAborted: Boolean;
   AppClosedBySetup: Boolean;
   FilesInstalledAny: Boolean;
-  HandoffAckWritten: Boolean;
   PreInstallFailureDetail: String;
   PreInstallAppExeExisted: Boolean;
   PreInstallAppExeSha256: String;
@@ -433,40 +434,46 @@ function IsExistingInstallation(): Boolean; forward;
 procedure ResetPreRollbackSnapshot(); forward;
 function PrepareRollbackSnapshotAndVerify(var ErrMsg: String): Boolean; forward;
 function SaveUtf8LinesAtomic(const Dir, TargetPath: String; const Lines: TArrayOfString): Boolean; forward;
+function ReadUtf8FileText(const Path: String; var Text: String): Boolean; forward;
 function TrySafeSha256(const FilePath: String; var ShaOut: String): Boolean; forward;
 procedure CleanupPersistentRecoveryDir(const RecDir: String); forward;
 
-procedure WriteSetupHandoffAck();
+function WaitForAppHandoff(const AttemptId: String): Boolean;
 var
-  AckPath, AttemptId, DirParam, AckDir: String;
+  AckPath, AckDir, ProceedPath, Signal: String;
   Lines: TArrayOfString;
+  I: Integer;
+  CanProceed: Boolean;
 begin
-  if HandoffAckWritten then Exit;
+  Result := False;
   AckPath := Trim(ExpandConstant('{param:QISLAND_HANDOFF_ACK|}'));
-  AttemptId := Trim(ExpandConstant('{param:QISLAND_ATTEMPT|}'));
-  if (AckPath = '') or (AttemptId = '') then Exit;
-  DirParam := NormalizeFullPath(ExpandConstant('{param:DIR|}'));
+  if AckPath = '' then Exit;
   AckDir := ExtractFileDir(AckPath);
-  if AckDir <> '' then ForceDirectories(AckDir);
+  if (AckDir = '') or (not ForceDirectories(AckDir)) then Exit;
   SetArrayLength(Lines, 4);
-  Lines[0] := 'Format=qisland-setup-ack/1';
+  Lines[0] := 'Format=qisland-setup-ack/2';
   Lines[1] := 'AttemptId=' + AttemptId;
-  Lines[2] := 'AppDir=' + DirParam;
+  Lines[2] := 'AppDir=' + NormalizeFullPath(ExpandConstant('{app}'));
   Lines[3] := 'SetupPid=' + IntToStr(GetCurrentProcessId());
-  if SaveUtf8LinesAtomic(AckDir, AckPath, Lines) then
-    HandoffAckWritten := True;
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  Result := True;
-  HandoffAckWritten := False;
-  WriteSetupHandoffAck();
+  if not SaveUtf8LinesAtomic(AckDir, AckPath, Lines) then Exit;
+  ProceedPath := AckPath + '.go';
+  CanProceed := False;
+  for I := 1 to 150 do
+  begin
+    CanProceed := ReadUtf8FileText(ProceedPath, Signal) and (Trim(Signal) = AttemptId);
+    if CanProceed and (not IsAppRunning()) then
+    begin
+      Result := True;
+      Break;
+    end;
+    Sleep(100);
+  end;
+  if CanProceed then DeleteFile(ProceedPath);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  SnapErr, AppExePath, ExeSha: String;
+  SnapErr, AppExePath, ExeSha, AttemptId: String;
   Canceled: Boolean;
 begin
   Result := '';
@@ -485,8 +492,6 @@ begin
       PreInstallAppExeSha256 := ExeSha;
   end;
 
-  WriteSetupHandoffAck();
-
   PreInstallWasExisting := IsExistingInstallation();
   PreInstallEvaluated := True;
   if not PrepareRollbackSnapshotAndVerify(SnapErr) then
@@ -497,7 +502,16 @@ begin
     Exit;
   end;
 
-  if IsAppRunning() then
+  AttemptId := Trim(ExpandConstant('{param:QISLAND_ATTEMPT|}'));
+  if AttemptId <> '' then
+  begin
+    if not WaitForAppHandoff(AttemptId) then
+    begin
+      PreInstallFailureDetail := CustomMessage('HandoffFailed');
+      Result := PreInstallFailureDetail;
+    end;
+  end
+  else if IsAppRunning() then
   begin
     Canceled := False;
     if not WizardSilent() then

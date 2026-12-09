@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.2.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.2.1-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -179,7 +179,7 @@ dotnet publish src\Qisland.App\Qisland.App.csproj -c Release -r win-x64 --self-c
 dotnet run --project tests\Qisland.SelfTest   # 自检
 ```
 
-发版用 `scripts\release.ps1`：出两个 zip，装了 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 时再用 `installer\Qisland.iss` 出 Setup.exe 和 SHA-256 清单（`-SkipInstaller` 跳过，`-DryRun` 只演练不发布）。
+发版用 `scripts\release.ps1`。默认用 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 生成安装包，和两个 ZIP、SHA-256 清单一起保存在 `releases/<版本>/<构建>/`。`-SkipInstaller` 跳过安装包，`-DryRun` 只在本地打包。
 
 `src/Qisland.App` 是主程序，`src/Qisland.Core` 是不依赖 WPF 的解析和数据模型（课表 / 日历重复规则、验证码等）。
 

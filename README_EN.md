@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.2.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.2.1-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -135,7 +135,7 @@ dotnet publish src\Qisland.App\Qisland.App.csproj -c Release -r win-x64 --self-c
 dotnet run --project tests\Qisland.SelfTest
 ```
 
-Releases are built with `scripts\release.ps1`: two zips, plus a Setup.exe and a SHA-256 list from `installer\Qisland.iss` when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed (`-SkipInstaller` to skip, `-DryRun` to rehearse without publishing).
+Run `scripts\release.ps1` to build both ZIPs, the SHA-256 list, and the installer with [Inno Setup 6](https://jrsoftware.org/isinfo.php). Each build goes into its own `releases/<version>/<build>/` directory. Use `-SkipInstaller` to omit Setup.exe or `-DryRun` to build locally.
 
 ## Credits
 

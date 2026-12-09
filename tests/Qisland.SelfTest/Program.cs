@@ -1056,7 +1056,7 @@ void Eq<T>(T actual, T expected, string name)
             && Has("LoadPersistentRecoverySnapshot") && Has("GetCustomSetupExitCode")
             && Has("RollbackPreserveFailed") && Has("IsSilentCmdArgs")
             && Has("MoveFileExW") && Has("ResolveRecoveryJournalInDir") && Has("rolled-back-uninstaller-only")
-            && Has("WriteSetupHandoffAck") && Has("CanInstallStageProceed")
+            && Has("WaitForAppHandoff") && Has("qisland-setup-ack/2") && Has("CanInstallStageProceed")
             && Has("CreateUniqueStagingPath") && Has("HasReparsePointInSubpath")
             && Has("VerifyFinalPathInsideAppDir") && Has("IsExeReferencedByAnyEntrypoint")
             && !Has("'qisland-unins-staged.tmp'") && !Has("ManifestPath + '.tmp'") && !Has("ManifestPath + '.bak'"),
@@ -1077,12 +1077,15 @@ void Eq<T>(T actual, T expected, string name)
         var rel = File.ReadAllText(Path.Combine(root, "scripts", "release.ps1"));
         var lib = File.ReadAllText(Path.Combine(root, "scripts", "release-lib.ps1"));
         Check(rel.Contains("[switch]$SkipInstaller") && rel.Contains("Find-Iscc $Iscc") && rel.Contains("installer\\Qisland.iss"), "release.ps1：检测 ISCC、支持 -SkipInstaller");
-        Check(rel.Contains("Qisland.SelfTest.exe") && rel.Contains("Qisland.App.Tests.csproj") && rel.Contains("Qisland.App.Tests.exe") && rel.Contains("throw \"缺少 Inno Setup 6（ISCC.exe）"), "release.ps1：显式重建并运行 SelfTest 与 App.Tests，缺 ISCC 默认报错停止");
+        Check(rel.Contains("Qisland.SelfTest.csproj") && rel.Contains("Qisland.SelfTest.exe") && rel.Contains("Qisland.App.Tests.csproj")
+            && rel.Contains("Qisland.App.Tests.exe") && !rel.Contains("dotnet build Qisland.sln")
+            && rel.Contains("throw \"缺少 Inno Setup 6（ISCC.exe）"), "release.ps1：只编译当前应用及两套测试，缺 ISCC 默认报错停止");
         Check(rel.Contains("$outFull") && rel.Contains("/DSourceDir=") && rel.Contains("Get-SetupFileName $Version"), "release.ps1：基于全量发布目录打 Setup.exe");
         Check(rel.Contains("Qisland-$Version-win-x64.zip") && rel.Contains("Qisland-$Version-full-x64.zip"), "release.ps1：两个 zip 照旧");
         Check(rel.Contains("SHA256SUMS-$Version.txt") && rel.Contains("Get-FileHash -Algorithm SHA256"), "release.ps1：输出并保存 SHA-256");
         Check(rel.Contains("if ($setupExe) { $assets += $setupExe }"), "release.ps1：Setup.exe 附到 Release");
-        Check(rel.Contains("release-stage-") && rel.Contains("release-backup-") && rel.Contains("交付后哈希校验不一致") && rel.Contains("$keepBackupDir"), "release.ps1：先在独立暂存目录完成全套打包与哈希校验再原子交付，失败与回滚失败均有保留机制");
+        Check(rel.Contains("release-stage-") && rel.Contains("[IO.Directory]::Move($stageDirAbs, $candidateDir)")
+            && rel.Contains("Join-Path $candidateDir $sumsName"), "release.ps1：整套生成后一次交付到新目录，保留已有候选");
         Check(lib.Contains("function Find-Iscc") && lib.Contains("Inno Setup 6\\ISCC.exe") && lib.Contains("function Get-SetupFileName") && lib.Contains("function Get-NumericVersion"), "release-lib.ps1：ISCC 探测与版本号工具");
 
         // 有 PowerShell 就做真正的语法解析（PC 上一定有 powershell.exe；没有就跳过这一项，不算通过）

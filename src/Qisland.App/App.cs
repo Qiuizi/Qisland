@@ -1036,7 +1036,7 @@ public sealed partial class App : Application
         // 只走 Run 键时（无别的安装占任务）点一下尝试升级成计划任务；若另一个安装占用计划任务且当前靠 Run 自启，则点击关闭当前自启
         auto.Click += (_, _) =>
         {
-            var turnOn = !(Autostart.TaskOk() || (Autostart.Enabled && !Autostart.CanUpgradeToTask()));
+            var turnOn = !Autostart.Enabled || (!Autostart.TaskOk() && Autostart.CanUpgradeToTask());
             var res = Autostart.Set(turnOn);
             _refreshTray?.Invoke();
             UpdateStateChanged?.Invoke();
@@ -1073,12 +1073,12 @@ public sealed partial class App : Application
         void Refresh()
         {
             var task = Autostart.TaskOk();
-            auto.Checked = task || Autostart.Enabled;
-            auto.Text = task
-                ? "开机自启"
-                : auto.Checked
-                    ? (Autostart.CanUpgradeToTask() ? "开机自启（排队中，点击改为登录即启动）" : "开机自启（Run · 另一安装占用计划任务）")
-                    : "开机自启";
+            auto.Checked = Autostart.Enabled;
+            auto.Text = "开机自启";
+            if (auto.Checked && !task)
+                auto.Text += Autostart.CanUpgradeToTask() ? "（排队中，点击改为登录即启动）" : "（Run · 另一安装占用计划任务）";
+            else if (!auto.Checked && (task || Autostart.RunOk()))
+                auto.Text += "（启动项仍保留，未生效）";
             var tag = _upd?.FoundTag;
             check.Text = tag == null ? $"检查更新（当前 v{Updater.Current}）" : $"检查更新（当前 v{Updater.Current} · 新版 {tag} 可用）";
             skip.Enabled = tag != null;

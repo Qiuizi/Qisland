@@ -1731,6 +1731,13 @@ internal static class Program
         Assert(!resTaskSaveFail.Ok && !resTaskSaveFail.Enabled && !resTaskSaveFail.TaskActive && !a.TaskOk() && !a.RunOk()
             && a.IsExplicitlyDisabledForCurrent(),
             "开启计划任务时写 autostart.state 失败：回滚新建任务且 Enabled=False，不遗留无效任务");
+        state.DenyTaskDelete = true;
+        var resTaskCleanupFail = a.Set(true);
+        Assert(!resTaskCleanupFail.Ok && !resTaskCleanupFail.Enabled && resTaskCleanupFail.TaskActive
+            && a.TaskOk() && !a.Enabled && a.IsExplicitlyDisabledForCurrent(),
+            "无法撤销新任务时保留其诊断状态，自启仍显示关闭");
+        state.DenyTaskDelete = false;
+        a.Set(false);
         state.AcceptUac = false;
         var resRunSaveFail = a.Set(true);
         Assert(!resRunSaveFail.Ok && !resRunSaveFail.Enabled && !resRunSaveFail.RunActive && !a.RunOk() && state.RunValue == null
@@ -2459,7 +2466,7 @@ internal static class Program
                             startSetupAttempt: (_, dir, attemptId, ackPath) =>
                             {
                                 startInvocations++;
-                                var script = $"Start-Sleep -Milliseconds 800\n$d = [IO.Path]::GetDirectoryName('{ackPath.Replace("'", "''")}')\n[IO.Directory]::CreateDirectory($d) | Out-Null\n[IO.File]::WriteAllText('{ackPath.Replace("'", "''")}', \"Format=qisland-setup-ack/1`nAttemptId={attemptId}`nAppDir={dir.Replace("'", "''")}\")\nStart-Sleep -Milliseconds 1500\n";
+                                var script = $"Start-Sleep -Milliseconds 800\n$d = [IO.Path]::GetDirectoryName('{ackPath.Replace("'", "''")}')\n[IO.Directory]::CreateDirectory($d) | Out-Null\n[IO.File]::WriteAllText('{ackPath.Replace("'", "''")}', \"Format=qisland-setup-ack/2`nAttemptId={attemptId}`nAppDir={dir.Replace("'", "''")}`nSetupPid=$PID\")\nStart-Sleep -Milliseconds 1500\n";
                                 var enc = UpdateScript.Encode(script);
                                 slowProc = Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -EncodedCommand {enc}") { CreateNoWindow = true })!;
                                 return slowProc;
@@ -2481,16 +2488,26 @@ internal static class Program
                             JsonSerializer.Serialize(new { Tag = setupTag, TargetVersion = setupVer, PreviousVersion = "5.2.0", ResultFile = resPath7g, StartedUtc = DateTimeOffset.UtcNow, AttemptId = "att-cur-123", AppDir = appExit7, SetupPid = 424242, IsRepairSetup = true }));
                         File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-old-999\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=ok\n");
                         var stRunning = new ActivityStore();
+                        var setupStillRunning = 1;
                         var uRunning = new Updater(stRunning, new HttpClient(new MockUpdateHandler()), () => { }, new HttpClient(new MockUpdateHandler()),
                             appExit7, dataExit7, currentVersion: "5.2.0", selfContained: true, dispatch: a => a(),
                             detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
-                            isProcessAlive: pid => pid == 424242);
+                            isProcessAlive: pid => pid == 424242 && Volatile.Read(ref setupStillRunning) != 0);
                         uRunning.ReportPendingSetupOutcome();
                         Assert(uRunning.LastPendingOutcomeState == "running" && stRunning.Get("update")?.Kind == Qisland.Core.ActivityKind.Running
                             && File.Exists(Path.Combine(runningHandoffDir, "setup-handoff.json")),
                             "Setup 仍在运行且仅有旧尝试结果时：忽略过期结果、保留交接记录、状态为仍在运行");
+                        var monitor = uRunning.PendingSetupMonitor;
+                        Assert(monitor != null, "应用重开后继续监控该安装程序");
+                        File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-cur-123\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=failed|测试安装结束\n");
+                        Volatile.Write(ref setupStillRunning, 0);
+                        WaitWithPump(monitor!);
+                        Assert(uRunning.LastPendingOutcomeState == "failed" && stRunning.Get("update")?.Kind == Qisland.Core.ActivityKind.Error
+                            && !File.Exists(resPath7g), "安装结束后在同一应用会话消费结果并更新卡片");
 
                         // 写入匹配 AttemptId 的仅卸载器回滚结果 -> 不得声称原程序保持不变
+                        File.WriteAllText(Path.Combine(runningHandoffDir, "setup-handoff.json"),
+                            JsonSerializer.Serialize(new { Tag = setupTag, TargetVersion = setupVer, PreviousVersion = "5.2.0", ResultFile = resPath7g, StartedUtc = DateTimeOffset.UtcNow, AttemptId = "att-cur-123", AppDir = appExit7, SetupPid = 424242, IsRepairSetup = true }));
                         File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-cur-123\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=rolled-back-uninstaller-only\n");
                         var stPartialRb = new ActivityStore();
                         var uPartialRb = new Updater(stPartialRb, new HttpClient(new MockUpdateHandler()), () => { }, new HttpClient(new MockUpdateHandler()),
