@@ -24,6 +24,10 @@ public static class Capsule
         border.CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(height));
         border.Padding = new Thickness(leadingIcon ? iconPad : textPad, 0, trailingIcon ? iconPad : textPad, 0);
         border.SnapsToDevicePixels = true;
+        // 保险：固定高度后，子元素若仍是默认的 Stretch，在横向 StackPanel / Grid 里会从顶部开始画，
+        // 文字和图标就贴顶了。胶囊只有一个内容块，统一让它在本胶囊高度内垂直居中。
+        if (border.Child is FrameworkElement child && child.VerticalAlignment == VerticalAlignment.Stretch)
+            child.VerticalAlignment = VerticalAlignment.Center;
         return border;
     }
 

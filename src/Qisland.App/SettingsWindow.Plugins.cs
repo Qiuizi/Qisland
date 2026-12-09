@@ -38,7 +38,7 @@ public sealed partial class SettingsWindow
         var l2 = tier == PluginTier.Declarative;
         var c = l2 ? L2Color : L3Color;
         var fg = ReadableAccent(c);
-        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         sp.Children.Add(new TextBlock { Text = l2 ? "\uEA18" : "\uE7BA", FontFamily = DialogKit.Icons, Foreground = Br(fg), VerticalAlignment = VerticalAlignment.Center });
         Align.Icon((TextBlock)sp.Children[^1], 11);
         var t = DialogKit.Text(l2 ? (compact ? "安全卡片 · L2" : "安全卡片 · L2 · 纯配置") : (compact ? "高级插件 · L3" : "高级插件 · L3 · 未沙箱"), 11, FontWeights.SemiBold, Br(fg));
@@ -58,7 +58,7 @@ public sealed partial class SettingsWindow
 
     private static Border Chip(string glyph, string text, Brush? fg = null, Brush? bg = null)
     {
-        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (glyph.Length > 0)
         {
             sp.Children.Add(new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, Foreground = fg ?? DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center });

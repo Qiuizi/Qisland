@@ -58,7 +58,7 @@ public sealed partial class SettingsWindow
     /// <summary>左 / 中 / 右 小号分段选择。</summary>
     private static Border SlotPicker(CapsuleSlot cur, bool locked, Action<CapsuleSlot> changed)
     {
-        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var host = new Border { Background = DialogKit.Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
         DragList.SetNoDrag(host, true);
         foreach (var (slot, name) in new[] { (CapsuleSlot.Left, "左"), (CapsuleSlot.Center, "中"), (CapsuleSlot.Right, "右") })

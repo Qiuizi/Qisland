@@ -240,11 +240,13 @@ public sealed partial class IslandWindow : Window
         _idle.Children.Add(_idleClock);
         var wx = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 15, 0), VerticalAlignment = VerticalAlignment.Center };
         _idleIme.Margin = new Thickness(0, 0, 7, 0);
+        _idleIme.VerticalAlignment = VerticalAlignment.Center;
         _idleIme.Visibility = Visibility.Collapsed;
         foreach (var dot in new[] { _micDot, _camDot }) { dot.Visibility = Visibility.Collapsed; dot.Margin = new Thickness(0, 0, 6, 0); dot.VerticalAlignment = VerticalAlignment.Center; wx.Children.Add(dot); }
         wx.Children.Add(_idleIme);
         _idleWeatherGlyph.Margin = new Thickness(0, 1, 6, 0);
         wx.Children.Add(_idleWeatherGlyph);
+        _idleTemp.VerticalAlignment = VerticalAlignment.Center;
         wx.Children.Add(_idleTemp);
         Grid.SetColumn(wx, 2);
         _idle.Children.Add(wx);
@@ -824,6 +826,7 @@ public sealed partial class IslandWindow : Window
 
         var tile = Tile(a.Source, 24, 7);
         tile.Margin = new Thickness(PillInset, 0, 0, 0);
+        tile.VerticalAlignment = VerticalAlignment.Center;   // 紧凑胶囊 36 高，图标默认 Stretch 会贴在格子顶部
         _compact.Children.Add(tile);
 
         var src = Theme.SourceName(a.Source);

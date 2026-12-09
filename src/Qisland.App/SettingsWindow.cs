@@ -147,12 +147,14 @@ public sealed partial class SettingsWindow : Window
             for (var i = 0; i < _cats.Count; i++)
             {
                 var idx = i;
-                var sp = new StackPanel { Orientation = Orientation.Horizontal };
+                var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 var iconSize = DesignMetrics.IconSize(13);
                 var glyph = new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, VerticalAlignment = VerticalAlignment.Center, Width = iconSize + DesignMetrics.IconTextGap(13, tile: false), TextAlignment = TextAlignment.Center };
                 Align.Icon(glyph, 13);
                 sp.Children.Add(glyph);
                 var t = DialogKit.Text(_cats[i].Name, 13, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;
+                // Capsule.Apply 固定了 32 高；横向 StackPanel 里的文字默认 Stretch 会从顶部开始画，必须显式居中。
+                t.VerticalAlignment = VerticalAlignment.Center;
                 Align.Text(t);
                 sp.Children.Add(t);
                 var b = new Border { Child = sp, Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };

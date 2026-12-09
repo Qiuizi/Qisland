@@ -414,7 +414,7 @@ public static class DialogKit
     /// <summary>分段选择（单选），返回容器；选中项变蓝。外框 R=14、内块 R=12，同心。</summary>
     public static Border Segmented(string[] items, int selected, Action<int> changed)
     {
-        var sp = new StackPanel { Orientation = Orientation.Horizontal };
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
         var cells = new List<Border>();
         void Paint(int sel)

@@ -297,10 +297,12 @@ internal static class CardRenderer
             if (x.Icon.Length > 0)
             {
                 var ic = T(x.Icon, 12, FontWeights.SemiBold, Theme.Secondary);
-                ic.FontFamily = Emoji; ic.Margin = new Thickness(0, 0, 5, 0);
+                ic.FontFamily = Emoji; ic.Margin = new Thickness(0, 0, 5, 0); ic.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(ic);
             }
-            row.Children.Add(T(x.Label, 11.5, FontWeights.Medium, Theme.Primary));
+            var label = T(x.Label, 11.5, FontWeights.Medium, Theme.Primary);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(label);
             var enabled = x.Kind == "refresh" || x.Url != null;
             var btn = new Border
             {

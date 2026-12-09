@@ -2276,6 +2276,17 @@ void Eq<T>(T actual, T expected, string name)
             : new List<int>();
         Check(olds.Count == 15 && olds[0] == 0 && olds[^1] == 14,
             "旧 index 映射表覆盖 0–14 共 15 项");
+
+        // 胶囊垂直居中回归：固定高度后子元素默认 Stretch 会贴顶，Capsule.Apply 兜底 + 导航文字显式 Center
+        var capsule = StripComments(File.ReadAllText(Path.Combine(appDir, "Design", "Capsule.cs")));
+        Check(capsule.Contains("VerticalAlignment.Stretch", StringComparison.Ordinal) &&
+              capsule.Contains("child.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
+            "Capsule.Apply 把 Stretch 子元素兜底设为 VerticalAlignment.Center");
+        var navAt = settings.IndexOf("private void RenderNav(", StringComparison.Ordinal);
+        var navEnd = navAt >= 0 ? settings.IndexOf("private void PaintNav(", navAt, StringComparison.Ordinal) : -1;
+        Check(navAt >= 0 && navEnd > navAt &&
+              settings[navAt..navEnd].Contains("t.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
+            "设置导航项文字显式 VerticalAlignment.Center（固定在 32 高胶囊内居中）");
     }
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────
