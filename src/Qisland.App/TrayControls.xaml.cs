@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Qisland.App.Design;
 using Qisland.Core;
 using Forms = System.Windows.Forms;
 
@@ -16,6 +17,7 @@ internal partial class TrayControls : Window
     // XAML 的 Action 样式写死 32 高 / R16；这里与 DesignMetrics 的同一个 token 对齐（XAML 不能直接调用 C#）。
     internal static double ActionHeight => DesignMetrics.ControlHeight.M;
     private readonly App _app;
+    private readonly Action _onThemeChanged;
     private string? _moreTag;
 
     public TrayControls(App app)
@@ -30,6 +32,25 @@ internal partial class TrayControls : Window
             Logo.Source = frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();
         }
         RefreshSwitches();
+        // 非 layered 窗口（AllowsTransparency 默认 false）才能用 DWM Acrylic；HWND 就绪后套一次，主题切换时重套。
+        SourceInitialized += (_, _) => ApplyGlass();
+        // Theme.NotifyThemeChanged 不保证在 UI 线程触发；统一 post 回 UI 线程，窗口已关/Dispatcher 已停时不抛。
+        _onThemeChanged = () =>
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (IsLoaded)
+                    {
+                        ApplyPalette();
+                        ApplyGlass();
+                    }
+                });
+            }
+            catch { }
+        };
+        Theme.ThemeChanged += _onThemeChanged;
         _app.UpdateStateChanged += OnUpdateStateChanged;
         Deactivated += Dismiss;
         Closing += (_, _) => Deactivated -= Dismiss;
@@ -42,6 +63,7 @@ internal partial class TrayControls : Window
         {
             if (app.Island is { } island) island.ClickLockChanged -= RefreshSwitches;
             _app.UpdateStateChanged -= OnUpdateStateChanged;
+            Theme.ThemeChanged -= _onThemeChanged;
         };
     }
 
@@ -67,6 +89,15 @@ internal partial class TrayControls : Window
         Resources["Pressed"] = ColorFor("#19223752", "#1FFFFFFF");
         Resources["FocusRing"] = ColorFor("#396B9A", "#93C6FA");
         FontFamily = Theme.Text;
+    }
+
+    /// <summary>成功套上 Acrylic 时 Surface 换成半透明 Tint；失败保持原来的不透明表面。</summary>
+    private void ApplyGlass()
+    {
+        var ok = Glass.TryApply(this, DialogKit.Dark);
+        // 窗口本身透明，Surface 这一层负责 Tint，只叠一层，避免浓度翻倍。
+        Background = ok ? Brushes.Transparent : DialogKit.Surface;
+        Resources["Surface"] = ok ? Glass.Tint(DialogKit.Dark) : DialogKit.Surface;
     }
 
     private void RefreshSwitches()

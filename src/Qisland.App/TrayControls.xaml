@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Qisland 随手控制" Width="284" Height="242" WindowStyle="None"
     ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
-    UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display"
+    UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale"
     KeyboardNavigation.TabNavigation="Cycle">
     <Window.Resources>
         <Style x:Key="KeyboardFocus">

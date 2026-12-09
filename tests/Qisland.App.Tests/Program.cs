@@ -156,8 +156,8 @@ internal static class Program
             var dummyApp = SharedApp();
             using var dummyTray = new System.Windows.Forms.ContextMenuStrip();
             var settingsWin = new SettingsWindow(dummyApp, dummyTray, 2);
-            Assert(!settingsWin.AllowsTransparency && TextOptions.GetTextFormattingMode(settingsWin) == TextFormattingMode.Display
-                && TextOptions.GetTextRenderingMode(settingsWin) == TextRenderingMode.Auto, "设置文字在不透明窗口中按屏幕像素和系统抗锯齿设置绘制");
+            Assert(!settingsWin.AllowsTransparency && TextOptions.GetTextFormattingMode(settingsWin) == TextFormattingMode.Ideal
+                && TextOptions.GetTextRenderingMode(settingsWin) == TextRenderingMode.Grayscale, "设置窗（玻璃候选）文字按 Ideal + Grayscale 绘制，透明背景上不用 ClearType");
             Assert(!settingsWin.Topmost, "SettingsWindow 不固定在最上层 (Topmost == false)");
             settingsWin.ShowInTaskbar = false;
             settingsWin.Measure(new Size(760, 620));
@@ -3120,9 +3120,10 @@ internal static class Program
             try
             {
                 Assert(tc.UseLayoutRounding && tc.SnapsToDevicePixels
-                    && TextOptions.GetTextFormattingMode(tc) == TextFormattingMode.Display
+                    && TextOptions.GetTextFormattingMode(tc) == TextFormattingMode.Ideal
+                    && TextOptions.GetTextRenderingMode(tc) == TextRenderingMode.Grayscale
                     && KeyboardNavigation.GetTabNavigation(tc) == KeyboardNavigationMode.Cycle,
-                    $"TrayControls ({look}) 保留像素对齐、Display 文字格式和循环键盘焦点");
+                    $"TrayControls ({look}) 保留像素对齐、Ideal + Grayscale 文字渲染和循环键盘焦点");
                 var surface = ((SolidColorBrush)tc.Resources["Surface"]).Color;
                 var tile = ((SolidColorBrush)tc.Resources["Tile"]).Color;
                 var primary = ((SolidColorBrush)tc.Resources["Primary"]).Color;

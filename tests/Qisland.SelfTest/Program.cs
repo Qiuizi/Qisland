@@ -2399,6 +2399,59 @@ void Eq<T>(T actual, T expected, string name)
             "SettingsWindow.Plugins 不再含图标 Margin(0,1,5,0) 补丁");
     }
 }
+// ───────────── 液态玻璃源码契约（2b-1） ─────────────
+{
+    static string? FindRepoRootGlass()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    static string StripCommentsGlass(string s) => string.Join("\n", s.Replace("\r\n", "\n").Split('\n').Select(line =>
+    {
+        if (line.TrimStart().StartsWith("//", StringComparison.Ordinal)) return "";
+        var at = line.IndexOf("//", StringComparison.Ordinal);
+        return at >= 0 ? line[..at] : line;
+    }));
+
+    var rootDir = FindRepoRootGlass();
+    Check(rootDir != null, "液态玻璃源码契约自检找到仓库根");
+    if (rootDir != null)
+    {
+        var appDir = Path.Combine(rootDir, "src", "Qisland.App");
+        string ReadGlass(string rel) => StripCommentsGlass(File.ReadAllText(Path.Combine(appDir, rel)));
+
+        Check(File.Exists(Path.Combine(appDir, "Design", "Glass.cs")),
+            "Design/Glass.cs 存在（DWM Acrylic + 回退）");
+        Check(ReadGlass("SettingsWindow.cs").Contains("glass: true", StringComparison.Ordinal),
+            "SettingsWindow 以 glass: true 打开玻璃候选");
+        Check(!ReadGlass("DialogKit.cs").Contains("BlurEffect", StringComparison.Ordinal),
+            "DialogKit 不挂 BlurEffect");
+        var settingsFiles = Directory.GetFiles(appDir, "SettingsWindow*.cs", SearchOption.TopDirectoryOnly);
+        Check(settingsFiles.All(f => !StripCommentsGlass(File.ReadAllText(f)).Contains("BlurEffect", StringComparison.Ordinal)),
+            "SettingsWindow*.cs 不挂 BlurEffect");
+
+        // 玻璃相关文件的内容层不做位图缓存；岛体动画层的 BitmapCache 属于动效步骤，不在本步范围。
+        foreach (var rel in new[] { "Design/Glass.cs", "DialogKit.cs", "TrayControls.xaml.cs", "SettingsWindow.cs" })
+        {
+            var src = ReadGlass(rel);
+            // 只匹配位图缓存本身：BitmapCacheOption.OnLoad 是图片解码选项，不算。
+            var hasBitmapCache = src.Contains("new BitmapCache", StringComparison.Ordinal) ||
+                                 src.Contains("CacheMode =", StringComparison.Ordinal) ||
+                                 src.Contains("CacheMode=", StringComparison.Ordinal);
+            Check(!hasBitmapCache,
+                $"{rel} 不含 new BitmapCache / CacheMode（内容层不做位图缓存）");
+        }
+
+        var trayXaml = ReadGlass("TrayControls.xaml");
+        Check(!trayXaml.Contains("TextFormattingMode=\"Display\"", StringComparison.Ordinal),
+            "TrayControls.xaml 不再使用 Display 文字格式");
+        Check(trayXaml.Contains("TextFormattingMode=\"Ideal\"", StringComparison.Ordinal) &&
+              trayXaml.Contains("TextRenderingMode=\"Grayscale\"", StringComparison.Ordinal),
+            "TrayControls.xaml 统一 Ideal + Grayscale（透明背景不能用 ClearType）");
+    }
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");

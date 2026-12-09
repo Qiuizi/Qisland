@@ -24,7 +24,13 @@ public static class DialogKit
         (Theme.Current == Theme.Look.Liquid && Theme.LiquidDark) ||
         (Theme.Current == Theme.Look.Glass && !SystemLook.AppsLight);
     public static Brush Fg => Dark ? Brushes.White : B(0x1C, 0x1C, 0x1E);
-    public static Brush Sub => Dark ? BA(0x99, 0xFF, 0xFF, 0xFF) : BA(0x99, 0, 0, 0);
+    // 玻璃上 Sub 浓度提高一档（0x99 → 0xA6），保证半透明背景上对比度仍 ≥ 4.5:1（文档 4.2）。
+    public static Brush Sub => GlassMode
+        ? (Dark ? BA(0xA6, 0xFF, 0xFF, 0xFF) : BA(0xA6, 0, 0, 0))
+        : (Dark ? BA(0x99, 0xFF, 0xFF, 0xFF) : BA(0x99, 0, 0, 0));
+
+    /// <summary>当前是否有窗口成功套上了 DWM 系统背景；设置页用它决定卡片材质和副标题浓度。</summary>
+    internal static bool GlassMode { get; private set; }
     public static Brush Faint => Dark ? BA(0x14, 0xFF, 0xFF, 0xFF) : BA(0x0C, 0, 0, 0);
     public static Brush Line => Dark ? BA(0x22, 0xFF, 0xFF, 0xFF) : BA(0x14, 0, 0, 0);
     public static Brush Surface => Dark ? B(0x1C, 0x1C, 0x1E) : B(0xF7, 0xF7, 0xF8);
@@ -35,9 +41,15 @@ public static class DialogKit
     private static Brush B(byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromRgb(r, g, b)));
     private static Brush BA(byte a, byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
 
-    /// <summary>把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。</summary>
-    public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false, bool opaque = false)
+    /// <summary>
+    /// 把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。
+    /// <paramref name="glass"/> 只在 <paramref name="opaque"/> 为 true 时生效：尝试套 DWM Acrylic，失败自动落回不透明 Surface。
+    /// </summary>
+    public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false, bool opaque = false, bool glass = false)
     {
+        var wantsGlass = glass && opaque;
+        var glassActive = false;
+        var sourceReady = false;
         w.Title = title;
         w.WindowStyle = WindowStyle.None; w.AllowsTransparency = !opaque; w.Background = opaque ? Surface : Brushes.Transparent;
         w.ResizeMode = ResizeMode.NoResize; w.SizeToContent = SizeToContent.WidthAndHeight;
@@ -73,7 +85,12 @@ public static class DialogKit
             card.Margin = new Thickness(0);
             card.CornerRadius = new CornerRadius(0);
             w.Content = card;
-            w.SourceInitialized += (_, _) => ApplyNativeCorners(w);
+            w.SourceInitialized += (_, _) =>
+            {
+                sourceReady = true;
+                ApplyNativeCorners(w);
+                if (wantsGlass) ApplyChrome();   // HWND 就绪后才能套 DWM 背景
+            };
         }
         else
         {
@@ -86,8 +103,12 @@ public static class DialogKit
 
         void ApplyChrome()
         {
-            card.Background = Surface;
-            card.BorderBrush = Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
+            // 每次主题切换都重试：DWM 会记住新窗口的深浅色和 Acrylic 类型。没有 HWND 时先不碰 DWM。
+            if (wantsGlass && sourceReady) glassActive = Glass.TryApply(w, Dark);
+            // 只有真正拿到 HWND 才知道玻璃是否可用；设置页据此重建内容卡片、Sub 浓度也据此切换。
+            if (wantsGlass && sourceReady) GlassMode = glassActive;
+            card.Background = glassActive ? Glass.Tint(Dark) : Surface;
+            card.BorderBrush = glassActive ? Glass.Hairline(Dark) : Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
             titleText.Foreground = Fg;
             closeGlyph.Foreground = Sub;
             ApplyWindowResources(w);
@@ -102,15 +123,29 @@ public static class DialogKit
             }
             if (opaque)
             {
-                w.Background = Surface;
-                TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
-                TextOptions.SetTextRenderingMode(w, TextRenderingMode.Auto);
+                w.Background = glassActive ? Brushes.Transparent : Surface;
+                // 透明背景上不能用 ClearType：玻璃生效时统一 Ideal + Grayscale；还没拿到 HWND 时先按待定处理。
+                // 玻璃最终失败则回到当前不透明窗口的 Display + Auto。
+                if (glassActive || (wantsGlass && !sourceReady))
+                {
+                    TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
+                    TextOptions.SetTextRenderingMode(w, TextRenderingMode.Grayscale);
+                }
+                else
+                {
+                    TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
+                    TextOptions.SetTextRenderingMode(w, TextRenderingMode.Auto);
+                }
             }
         }
         ApplyChrome();
         Action onTheme = () => { try { w.Dispatcher.BeginInvoke(ApplyChrome); } catch { } };
         Theme.ThemeChanged += onTheme;
-        w.Closed += (_, _) => Theme.ThemeChanged -= onTheme;
+        w.Closed += (_, _) =>
+        {
+            Theme.ThemeChanged -= onTheme;
+            if (wantsGlass && glassActive) GlassMode = false;
+        };
 
         // 只在标题栏拖动：内容里的开关、按钮是 Border，按下时整窗拖动会吞掉它们的 MouseUp
         head.Background = Brushes.Transparent;

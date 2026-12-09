@@ -104,10 +104,16 @@ public sealed partial class SettingsWindow : Window
         _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
         Grid.SetColumn(_scroll, 1);
         grid.Children.Add(_scroll);
-        DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true);
+        DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true, glass: true);
         RenderNav();
         Render();
-        Loaded += (_, _) => { Activate(); ScrollToPendingGroup(); };
+        Loaded += (_, _) =>
+        {
+            // 玻璃是否可用要到 SourceInitialized 才知道；可用时内容卡片要按玻璃材质重建一次。
+            if (DialogKit.GlassMode) Render();
+            Activate();
+            ScrollToPendingGroup();
+        };
         Activated += (_, _) =>
         {
             if (_minimalSwitch != null) DialogKit.SyncSwitch(_minimalSwitch, IslandWindow.Minimal);
@@ -245,7 +251,15 @@ public sealed partial class SettingsWindow : Window
 
     private static TextBlock Section(string s) { var t = DialogKit.Text(s, 12, FontWeights.SemiBold, DialogKit.Sub); t.Margin = new Thickness(0, 14, 0, 6); return t; }
 
-    private static Border Card(UIElement child) => new() { Background = DialogKit.Faint, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 12, 14, 4), Margin = new Thickness(0, 0, 0, 8), Child = child };
+    private static Border Card(UIElement child) => new()
+    {
+        // 玻璃模式：半透明白卡片 + 1px 上亮下暗高光描边（文档 4.2）；回退时保持原来的 E0 平铺色块。
+        Background = DialogKit.GlassMode ? Glass.Card(DialogKit.Dark) : DialogKit.Faint,
+        BorderBrush = DialogKit.GlassMode ? Glass.Rim(DialogKit.Dark) : null,
+        BorderThickness = DialogKit.GlassMode ? new Thickness(1) : new Thickness(0),
+        CornerRadius = new CornerRadius(DesignMetrics.Radius.Card),
+        Padding = new Thickness(14, 12, 14, 4), Margin = new Thickness(0, 0, 0, 8), Child = child,
+    };
 
     // ───────────── 托盘镜像 ─────────────
 
