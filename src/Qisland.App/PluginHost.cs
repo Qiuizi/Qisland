@@ -274,37 +274,66 @@ internal sealed class PluginHost
         catch (Exception ex) { App.Log($"插件: {context} {ex.Message}"); }
     }
 
+    private sealed record JournalScanProtection(
+        HashSet<string> ProtectedBackups,
+        HashSet<string> ProtectedStaging,
+        bool ProtectAll);
+
     private void RecoverPendingBackups()
     {
         // Import() 正在活动栈上管理自己的暂存与回滚：绝不提前移动或删除任何暂存/备份目录
         if (_importDepth > 0) return;
 
         var rootFull = Path.GetFullPath(InstanceUserDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
-        var protectedBackups = RecoverSwapJournals(rootFull);
-        CollectTransactionProtectedBackups(rootFull, protectedBackups);
+        var protection = RecoverSwapJournals(rootFull);
+        protection = CollectTransactionProtectedBackups(rootFull, protection);
+
+        List<string> subdirs;
+        try
+        {
+            subdirs = Directory.EnumerateDirectories(InstanceUserDir).ToList();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"插件: 枚举插件目录失败，已保留所有备份与暂存: {ex.Message}");
+            return;
+        }
 
         var backups = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var dir in Directory.EnumerateDirectories(InstanceUserDir).ToList())
+        foreach (var dir in subdirs)
         {
             var name = Path.GetFileName(dir);
+            var dirFull = Path.GetFullPath(dir).TrimEnd('\\', '/');
             if (name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
             {
+                if (protection.ProtectAll || protection.ProtectedStaging.Contains(dirFull))
+                {
+                    App.Log($"插件: 保留受事务保护的暂存目录 {name}");
+                    continue;
+                }
                 TryDeleteDir(dir, "清理遗留暂存");
                 continue;
             }
             if (!IsRecoverableBackupDirName(name)) continue;
 
-            var dirFull = Path.GetFullPath(dir).TrimEnd('\\', '/');
+            if (protection.ProtectAll || protection.ProtectedBackups.Contains(dirFull))
+            {
+                App.Log($"插件: 保留受事务保护的备份目录 {name}");
+                continue;
+            }
+
             var entry = LoadDir(dir);
             if (entry == null || !entry.Manifest.IsValid || entry.LoadError != null)
             {
-                if (!protectedBackups.Contains(dirFull)) TryDeleteDir(dir, "清理无效备份");
+                TryDeleteDir(dir, "清理无效备份");
                 continue;
             }
             if (!backups.TryGetValue(entry.Id, out var list))
                 backups[entry.Id] = list = [];
             list.Add(dir);
         }
+
+        if (protection.ProtectAll) return;
 
         foreach (var (id, dirs) in backups)
         {
@@ -328,14 +357,15 @@ internal sealed class PluginHost
             }
             foreach (var leftover in ordered)
             {
-                if (protectedBackups.Contains(Path.GetFullPath(leftover).TrimEnd('\\', '/'))) continue;
+                if (protection.ProtectedBackups.Contains(Path.GetFullPath(leftover).TrimEnd('\\', '/'))) continue;
                 TryDeleteDir(leftover, "清理旧备份");
             }
         }
     }
 
-    private void CollectTransactionProtectedBackups(string rootFull, HashSet<string> protectedBackups)
+    private JournalScanProtection CollectTransactionProtectedBackups(string rootFull, JournalScanProtection protection)
     {
+        var protectAll = protection.ProtectAll;
         try
         {
             foreach (var txPath in Directory.EnumerateFiles(InstanceUserDir, ".tx-*.json"))
@@ -343,43 +373,104 @@ internal sealed class PluginHost
                 try
                 {
                     var tx = JsonSerializer.Deserialize<PluginSwapJournal>(File.ReadAllText(txPath, Encoding.UTF8), StateJson);
-                    if (tx != null && !string.IsNullOrWhiteSpace(tx.BackupDir))
+                    if (tx == null)
+                    {
+                        protectAll = true;
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(tx.BackupDir))
                     {
                         var norm = Path.GetFullPath(tx.BackupDir).TrimEnd('\\', '/');
                         if (norm.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                            protectedBackups.Add(norm);
+                            protection.ProtectedBackups.Add(norm);
+                    }
+                    if (!string.IsNullOrWhiteSpace(tx.StagingDir))
+                    {
+                        var normStage = Path.GetFullPath(tx.StagingDir).TrimEnd('\\', '/');
+                        if (normStage.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                            protection.ProtectedStaging.Add(normStage);
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    App.Log($"插件: 保护扫描无法读取事务日志 {Path.GetFileName(txPath)}，保留回滚副本与暂存: {ex.Message}");
+                    protectAll = true;
+                }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            App.Log($"插件: 事务目录扫描异常，保留所有备份与暂存: {ex.Message}");
+            protectAll = true;
+        }
+        return protection with { ProtectAll = protectAll };
     }
 
-    private HashSet<string> RecoverSwapJournals(string rootFull)
+    private JournalScanProtection RecoverSwapJournals(string rootFull)
     {
         var protectedBackups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var protectedStaging = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var protectAll = false;
+
         List<string> txFiles;
         try { txFiles = Directory.EnumerateFiles(InstanceUserDir, ".tx-*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList(); }
-        catch { return protectedBackups; }
+        catch (Exception ex)
+        {
+            App.Log($"插件: 枚举事务日志失败，保留所有备份与暂存: {ex.Message}");
+            return new JournalScanProtection(protectedBackups, protectedStaging, ProtectAll: true);
+        }
 
         foreach (var txPath in txFiles)
         {
             PluginSwapJournal? tx = null;
-            try { tx = JsonSerializer.Deserialize<PluginSwapJournal>(File.ReadAllText(txPath, Encoding.UTF8), StateJson); }
-            catch { TryDeleteFile(txPath); continue; }
-            if (tx == null || string.IsNullOrWhiteSpace(tx.TargetDir)) { TryDeleteFile(txPath); continue; }
+            try
+            {
+                var rawText = File.ReadAllText(txPath, Encoding.UTF8);
+                tx = JsonSerializer.Deserialize<PluginSwapJournal>(rawText, StateJson);
+            }
+            catch (Exception ex)
+            {
+                // 日志临时锁定或内容损坏：保留日志，同时保护所有回滚副本和暂存目录，绝不把不确定状态清理成已提交
+                App.Log($"插件: 事务日志不可读或已损坏（已保留现场）{Path.GetFileName(txPath)}: {ex.Message}");
+                protectAll = true;
+                continue;
+            }
 
-            var targetFull = Path.GetFullPath(tx.TargetDir);
-            if (!targetFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) { TryDeleteFile(txPath); continue; }
+            if (tx == null || string.IsNullOrWhiteSpace(tx.TargetDir) || string.IsNullOrWhiteSpace(tx.Id))
+            {
+                App.Log($"插件: 事务日志内容不完整（已保留现场）{Path.GetFileName(txPath)}");
+                protectAll = true;
+                continue;
+            }
+
+            string targetFull;
+            try { targetFull = Path.GetFullPath(tx.TargetDir); }
+            catch
+            {
+                App.Log($"插件: 事务日志目标路径无效（已保留现场）{Path.GetFileName(txPath)}");
+                protectAll = true;
+                continue;
+            }
+            if (!targetFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+            {
+                App.Log($"插件: 事务日志目标路径越界（已保留现场）{Path.GetFileName(txPath)}");
+                protectAll = true;
+                continue;
+            }
+
             var hasBackupPath = !string.IsNullOrWhiteSpace(tx.BackupDir)
                 && Path.GetFullPath(tx.BackupDir).StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
             var backupNorm = hasBackupPath ? Path.GetFullPath(tx.BackupDir).TrimEnd('\\', '/') : "";
             var backupValid = hasBackupPath && Directory.Exists(tx.BackupDir);
 
-            void ProtectBackup()
+            var hasStagingPath = !string.IsNullOrWhiteSpace(tx.StagingDir)
+                && Path.GetFullPath(tx.StagingDir).StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
+            var stagingNorm = hasStagingPath ? Path.GetFullPath(tx.StagingDir).TrimEnd('\\', '/') : "";
+
+            void ProtectJournalDirs()
             {
                 if (backupNorm.Length > 0) protectedBackups.Add(backupNorm);
+                if (stagingNorm.Length > 0) protectedStaging.Add(stagingNorm);
             }
 
             static bool PlacedMatchesJournal(PluginEntry? placed, PluginSwapJournal j) =>
@@ -391,7 +482,9 @@ internal sealed class PluginHost
                 && !string.IsNullOrEmpty(j.ContentDigest)
                 && string.Equals(placed.DirContentDigest, j.ContentDigest, StringComparison.OrdinalIgnoreCase)
                 && (j.Receipt is not { Verified: true }
-                    || (placed.Receipt?.Verified == true && string.Equals(placed.Receipt.Sha256, j.Receipt.Sha256, StringComparison.OrdinalIgnoreCase)));
+                    || (placed.Receipt?.Verified == true
+                        && string.Equals(placed.Receipt.Sha256, j.Receipt.Sha256, StringComparison.OrdinalIgnoreCase)
+                        && SemVer.Compare(placed.Receipt.Version, j.NewVersion) == 0));
 
             bool StateMatchesPlaced(PluginEntry placed)
             {
@@ -415,9 +508,11 @@ internal sealed class PluginHost
                             if (reloadedPlaced != null && StateMatchesPlaced(reloadedPlaced))
                             {
                                 var savedTx = tx with { Phase = "state-saved" };
-                                _ = TryWriteJournal(txPath, savedTx);
+                                var savedTxOk = TryWriteJournal(txPath, savedTx);
                                 if (backupValid) TryDeleteDir(tx.BackupDir, "删已提交旧备份");
-                                TryDeleteFile(txPath);
+                                if (hasStagingPath && Directory.Exists(tx.StagingDir)) TryDeleteDir(tx.StagingDir, "清理已提交暂存");
+                                if (savedTxOk && (!hasBackupPath || !Directory.Exists(tx.BackupDir)))
+                                    TryDeleteFile(txPath);
                                 App.Log($"插件: 已完成中断事务（{tx.Phase}）的状态提交 {tx.Id} {tx.NewVersion}");
                                 continue;
                             }
@@ -427,13 +522,27 @@ internal sealed class PluginHost
                             App.Log($"插件: 中断恢复提交状态失败 {tx.Id}: {err}");
                         }
                         RestoreStateSnapshot(snapshot);
-                        if (backupValid && RollbackTargetToBackup(targetFull, tx.BackupDir))
+                        if (backupValid)
                         {
-                            TryDeleteFile(txPath);
-                            App.Log($"插件: 中断事务回滚到完整旧版 {tx.Id}");
-                            continue;
+                            if (RollbackTargetToBackup(targetFull, tx.BackupDir))
+                            {
+                                if (hasStagingPath && Directory.Exists(tx.StagingDir)) TryDeleteDir(tx.StagingDir, "清理中断暂存");
+                                TryDeleteFile(txPath);
+                                App.Log($"插件: 中断事务回滚到完整旧版 {tx.Id}");
+                                continue;
+                            }
                         }
-                        ProtectBackup();
+                        else if (!hasBackupPath)
+                        {
+                            if (TryDeleteTargetDirOnRollback(targetFull))
+                            {
+                                if (hasStagingPath && Directory.Exists(tx.StagingDir)) TryDeleteDir(tx.StagingDir, "清理中断暂存");
+                                TryDeleteFile(txPath);
+                                App.Log($"插件: 首次安装状态提交失败，已回滚清理目标目录 {tx.Id}");
+                                continue;
+                            }
+                        }
+                        ProtectJournalDirs();
                         continue;
                     }
 
@@ -442,19 +551,19 @@ internal sealed class PluginHost
                     {
                         if (RollbackTargetToBackup(targetFull, tx.BackupDir))
                         {
-                            if (!string.IsNullOrWhiteSpace(tx.StagingDir) && Directory.Exists(tx.StagingDir))
+                            if (hasStagingPath && Directory.Exists(tx.StagingDir))
                                 TryDeleteDir(tx.StagingDir, "清理中断暂存");
                             TryDeleteFile(txPath);
                             App.Log($"插件: 中断目录残缺，已退回完整旧版 {tx.Id}");
                         }
                         else
                         {
-                            ProtectBackup();
+                            ProtectJournalDirs();
                         }
                         continue;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(tx.StagingDir) && Directory.Exists(tx.StagingDir))
+                    if (hasStagingPath && Directory.Exists(tx.StagingDir))
                         TryDeleteDir(tx.StagingDir, "清理中断暂存");
                     TryDeleteFile(txPath);
                     continue;
@@ -471,33 +580,43 @@ internal sealed class PluginHost
                     catch (Exception ex)
                     {
                         App.Log($"插件: 恢复事务旧版失败 {tx.Id}: {ex.Message}");
-                        ProtectBackup();
+                        ProtectJournalDirs();
                         continue;
                     }
                 }
-                if (!string.IsNullOrWhiteSpace(tx.StagingDir) && Directory.Exists(tx.StagingDir))
+                if (hasStagingPath && Directory.Exists(tx.StagingDir))
                     TryDeleteDir(tx.StagingDir, "清理中断暂存");
                 TryDeleteFile(txPath);
                 continue;
             }
 
-            // "state-saved" 或已确认落盘阶段：先确认目录与审核状态一致，再清理旧备份与事务文件
-            var cur = Directory.Exists(targetFull) ? LoadDir(targetFull) : null;
-            if (PlacedMatchesJournal(cur, tx) && cur != null && StateMatchesPlaced(cur))
+            if (tx.Phase == "state-saved")
             {
-                if (backupValid) TryDeleteDir(tx.BackupDir, "清理已提交旧备份");
-                TryDeleteFile(txPath);
+                // "state-saved" 阶段：先确认磁盘内容、身份、回执和授权状态一致，再清理旧备份与事务文件
+                var cur = Directory.Exists(targetFull) ? LoadDir(targetFull) : null;
+                if (PlacedMatchesJournal(cur, tx) && cur != null && StateMatchesPlaced(cur))
+                {
+                    if (backupValid) TryDeleteDir(tx.BackupDir, "清理已提交旧备份");
+                    if (hasStagingPath && Directory.Exists(tx.StagingDir)) TryDeleteDir(tx.StagingDir, "清理已提交暂存");
+                    if (!hasBackupPath || !Directory.Exists(tx.BackupDir))
+                        TryDeleteFile(txPath);
+                    else
+                        ProtectJournalDirs();
+                }
+                else
+                {
+                    ProtectJournalDirs();
+                }
+                continue;
             }
-            else if (backupValid)
-            {
-                ProtectBackup();
-            }
-            else
-            {
-                TryDeleteFile(txPath);
-            }
+
+            // 未知阶段：阶段无法判断时保留回滚副本、暂存与事务日志
+            App.Log($"插件: 事务日志阶段无法识别（{tx.Phase}，已保留现场）{Path.GetFileName(txPath)}");
+            ProtectJournalDirs();
+            if (!hasBackupPath) protectAll = true;
         }
-        return protectedBackups;
+
+        return new JournalScanProtection(protectedBackups, protectedStaging, protectAll);
     }
 
     private static bool RollbackTargetToBackup(string targetFull, string backupDir)
@@ -1001,7 +1120,7 @@ internal sealed class PluginHost
             tx = tx with { Phase = "state-saved" };
             var savedTxWritten = TryWriteJournal(txPath, tx);
             if (backup.Length > 0) TryDeleteDir(backup, "删旧版本");
-            if (savedTxWritten || backup.Length == 0 || !Directory.Exists(backup))
+            if ((savedTxWritten || backup.Length == 0) && (backup.Length == 0 || !Directory.Exists(backup)))
                 TryDeleteFile(txPath);
 
             Reload();

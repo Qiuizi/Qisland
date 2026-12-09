@@ -29,6 +29,30 @@ public sealed class Updater
 
     internal readonly record struct SetupInstallStatus(bool IsSetupInstall, string? UninstallerVersion);
 
+    internal enum SetupHealthState
+    {
+        Portable,
+        Healthy,
+        MissingUninstallerExe,
+        MissingUninstallerDat,
+        EntrypointMismatch,
+        LegacyUninstaller,
+        UnverifiedRecord,
+    }
+
+    internal readonly record struct SetupInstallInspection(
+        bool IsSetupInstall,
+        string? UninstallerVersion,
+        SetupHealthState State,
+        string Detail);
+
+    private sealed record SetupHandoffRecord(
+        string Tag,
+        string TargetVersion,
+        string PreviousVersion,
+        string ResultFile,
+        DateTimeOffset StartedUtc);
+
     private readonly ActivityStore _store;
     private readonly HttpClient _http;
     private readonly HttpClient _dl;
@@ -101,64 +125,136 @@ public sealed class Updater
 
     internal event Action? StateChanged;
 
-    private static Process StartSetupInstaller(string setupExePath, string targetAppDir) =>
-        Process.Start(new ProcessStartInfo(setupExePath,
-            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1 /QISLAND_KEEP_AUTOSTART=1")
+    private static Process StartSetupInstaller(string setupExePath, string targetAppDir)
+    {
+        var resultFile = Path.Combine(UpdateTempFor(targetAppDir), "setup-result.txt");
+        return Process.Start(new ProcessStartInfo(setupExePath,
+            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1 /QISLAND_KEEP_AUTOSTART=1 /QISLAND_SETUP_RESULT=\"{resultFile}\"")
         { UseShellExecute = true })!;
+    }
+
+    private static bool HasSilentUninstallArg(string? cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd)) return false;
+        var exe = AutostartPolicy.ExePathOf(cmd);
+        if (exe == null) return false;
+        var s = cmd.Trim();
+        string rest;
+        if (s.StartsWith('"'))
+        {
+            var end = s.IndexOf('"', 1);
+            if (end <= 1) return false;
+            rest = s[(end + 1)..];
+        }
+        else
+        {
+            var idx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            rest = s[(idx + 4)..];
+        }
+        var tokens = rest.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        return tokens.Any(t =>
+            t.Equals("/SILENT", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("/VERYSILENT", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("-SILENT", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("-VERYSILENT", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static SetupInstallInspection InspectSetupInstallState(
+        bool uninsExeExists,
+        bool uninsDatExists,
+        string? installLocation,
+        string? uninstallString,
+        string? quietUninstallString,
+        string? uninstallerVersion,
+        string? uninstallerDir,
+        string? uninstallerClean,
+        string appDir)
+    {
+        var uninsExeFromReg = AutostartPolicy.ExePathOf(uninstallString);
+        var uninsDir = uninsExeFromReg is { } u ? Path.GetDirectoryName(u) : null;
+        var uninsName = uninsExeFromReg is { } ux ? Path.GetFileName(ux) : null;
+        var quietExeFromReg = AutostartPolicy.ExePathOf(quietUninstallString);
+        var quietDir = quietExeFromReg is { } q ? Path.GetDirectoryName(q) : null;
+        var quietName = quietExeFromReg is { } qx ? Path.GetFileName(qx) : null;
+
+        var regPointsHere = SetupInfo.SameDir(installLocation, appDir)
+            || SetupInfo.SameDir(uninsDir, appDir)
+            || SetupInfo.SameDir(quietDir, appDir)
+            || SetupInfo.SameDir(uninstallerDir, appDir);
+        if (!regPointsHere)
+            return new(false, null, SetupHealthState.Portable, "便携版或注册项属于其他安装目录");
+
+        if (!string.IsNullOrWhiteSpace(installLocation) && !SetupInfo.SameDir(installLocation, appDir))
+            return new(true, null, SetupHealthState.EntrypointMismatch, "InstallLocation 与当前目录不一致");
+
+        var normalMatches = SetupInfo.SameDir(uninsDir, appDir) && SetupInfo.IsUninstallerFileName(uninsName);
+        if (!normalMatches)
+            return new(true, null, SetupHealthState.EntrypointMismatch, "普通卸载入口缺失或未指向当前目录有效卸载器");
+
+        if (!uninsExeExists)
+            return new(true, null, SetupHealthState.MissingUninstallerExe, "卸载程序文件缺失（" + uninsName + "）");
+        if (!uninsDatExists)
+            return new(true, null, SetupHealthState.MissingUninstallerDat, "卸载日志缺失（" + Path.ChangeExtension(uninsName, ".dat") + "）");
+
+        var quietMatches = quietExeFromReg != null
+            && SetupInfo.SameDir(quietDir, appDir)
+            && SetupInfo.IsUninstallerFileName(quietName)
+            && AutostartPolicy.SamePath(uninsExeFromReg, quietExeFromReg)
+            && HasSilentUninstallArg(quietUninstallString);
+        if (!quietMatches)
+            return new(true, null, SetupHealthState.EntrypointMismatch, "静默卸载入口缺失、未指向同一卸载器或缺少静默参数");
+
+        if (!string.Equals(uninstallerClean?.Trim(), "1", StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(uninstallerVersion)
+            || !SetupInfo.SameDir(uninstallerDir, appDir))
+            return new(true, null, SetupHealthState.UnverifiedRecord, "尚未完成新版卸载器与日志核验");
+
+        var ver = uninstallerVersion.Trim();
+        if (SemVer.Compare(ver, MinSafeSetupVersion) < 0)
+            return new(true, ver, SetupHealthState.LegacyUninstaller, $"当前仍是旧版卸载器 v{ver}");
+
+        return new(true, ver, SetupHealthState.Healthy, $"卸载器正常（v{ver}）");
+    }
 
     internal static SetupInstallStatus EvaluateSetupInstall(
         bool uninsExeExists,
         bool uninsDatExists,
         string? installLocation,
         string? uninstallString,
+        string? quietUninstallString,
         string? uninstallerVersion,
         string? uninstallerDir,
         string? uninstallerClean,
         string appDir)
     {
-        if (!uninsExeExists) return new(false, null);
-        var uninsExeFromReg = AutostartPolicy.ExePathOf(uninstallString);
-        var uninsDir = uninsExeFromReg is { } u ? Path.GetDirectoryName(u) : null;
-        var uninsName = uninsExeFromReg is { } ux ? Path.GetFileName(ux) : null;
-        var entrypointMatchesApp = SetupInfo.SameDir(uninsDir, appDir) && SetupInfo.IsUninstallerFileName(uninsName);
-        if (!entrypointMatchesApp && !(string.IsNullOrWhiteSpace(uninstallString) && SetupInfo.SameDir(installLocation, appDir)))
-        {
-            if (SetupInfo.SameDir(installLocation, appDir))
-                return new(true, null); // InstallLocation 指向本目录但真实 UninstallString 指向他处或无效 → 必须修复
-            if (!SetupInfo.SameDir(uninsDir, appDir))
-                return new(false, null);
-            return new(true, null); // UninstallString 指向当前目录但卸载器文件名无效 → 不视为干净入口
-        }
-
-        // 必须同时满足：实际生效的 UninstallString 指向当前目录已登记卸载器（如 unins000.exe/unins001.exe）、对应 .dat 存在、独立记录写明已完成旧卸载日志清理且目录一致
-        var verifiedVer = uninsDatExists
-            && entrypointMatchesApp
-            && string.Equals(uninstallerClean?.Trim(), "1", StringComparison.Ordinal)
-            && !string.IsNullOrWhiteSpace(uninstallerVersion)
-            && SetupInfo.SameDir(uninstallerDir, appDir)
-            ? uninstallerVersion.Trim()
+        var d = InspectSetupInstallState(uninsExeExists, uninsDatExists, installLocation, uninstallString, quietUninstallString,
+            uninstallerVersion, uninstallerDir, uninstallerClean, appDir);
+        var verifiedVer = d.State is SetupHealthState.Healthy or SetupHealthState.LegacyUninstaller
+            ? d.UninstallerVersion
             : null;
-        return new(true, verifiedVer);
+        return new(d.IsSetupInstall, verifiedVer);
     }
 
-    internal static SetupInstallStatus DetectSetupInstall(string appDir)
+    internal static SetupInstallInspection InspectSetupInstall(string appDir)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(appDir)) return new(false, null);
+            if (string.IsNullOrWhiteSpace(appDir)) return new(false, null, SetupHealthState.Portable, "目录无效");
             foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
             {
                 using var k = root.OpenSubKey(SetupInfo.UninstallKey);
                 if (k == null) continue;
                 var installLoc = k.GetValue("InstallLocation") as string ?? k.GetValue("Inno Setup: App Path") as string;
                 var uninsStr = k.GetValue("UninstallString") as string;
+                var quietUninsStr = k.GetValue("QuietUninstallString") as string;
                 var uninstallerVer = k.GetValue(SetupInfo.UninstallerVersionValue) as string;
                 var uninstallerDir = k.GetValue(SetupInfo.UninstallerDirValue) as string;
                 var uninstallerClean = k.GetValue(SetupInfo.UninstallerLogCleanValue) as string;
 
                 var regExe = AutostartPolicy.ExePathOf(uninsStr);
-                bool uninsExeExists;
-                bool uninsDatExists;
+                bool uninsExeExists = false;
+                bool uninsDatExists = false;
                 if (regExe != null
                     && SetupInfo.SameDir(Path.GetDirectoryName(regExe), appDir)
                     && SetupInfo.IsUninstallerFileName(Path.GetFileName(regExe)))
@@ -167,21 +263,27 @@ public sealed class Updater
                     var datPath = SetupInfo.UninstallerDatPath(regExe);
                     uninsDatExists = datPath != null && File.Exists(datPath);
                 }
-                else
-                {
-                    uninsExeExists = Directory.Exists(appDir)
-                        && Directory.EnumerateFiles(appDir, "unins???.exe").Any(p => SetupInfo.IsUninstallerFileName(Path.GetFileName(p)));
-                    uninsDatExists = Directory.Exists(appDir)
-                        && Directory.EnumerateFiles(appDir, "unins???.dat").Any(p => SetupInfo.IsUninstallerFileName(Path.ChangeExtension(Path.GetFileName(p), ".exe")));
-                }
 
-                var st = EvaluateSetupInstall(uninsExeExists, uninsDatExists, installLoc, uninsStr, uninstallerVer, uninstallerDir, uninstallerClean, appDir);
+                var st = InspectSetupInstallState(uninsExeExists, uninsDatExists, installLoc, uninsStr, quietUninsStr,
+                    uninstallerVer, uninstallerDir, uninstallerClean, appDir);
                 if (st.IsSetupInstall) return st;
             }
         }
         catch { }
-        return new(false, null);
+        return new(false, null, SetupHealthState.Portable, "便携版（未登记 Setup 卸载记录）");
     }
+
+    internal static SetupInstallStatus DetectSetupInstall(string appDir)
+    {
+        var d = InspectSetupInstall(appDir);
+        var verifiedVer = d.State is SetupHealthState.Healthy or SetupHealthState.LegacyUninstaller
+            ? d.UninstallerVersion
+            : null;
+        return new(d.IsSetupInstall, verifiedVer);
+    }
+
+    private string SetupHandoffFile => Path.Combine(InstanceUpdateTemp, "setup-handoff.json");
+    private string SetupResultFile => Path.Combine(InstanceUpdateTemp, "setup-result.txt");
 
     private bool NeedsSetupUninstallerUpgrade()
     {
@@ -189,6 +291,19 @@ public sealed class Updater
         if (!st.IsSetupInstall) return false;
         if (string.IsNullOrWhiteSpace(st.UninstallerVersion)) return true;
         return SemVer.Compare(st.UninstallerVersion, MinSafeSetupVersion) < 0;
+    }
+
+    private string RepairSubtitleForCurrentInstall(Release best)
+    {
+        if (!HasValidPackageAndDigest(best))
+            return "缺少官方校验摘要或安装包，点一下前往发布页手动修复";
+        if (_detectSetupInstall == DetectSetupInstall)
+        {
+            var detail = InspectSetupInstall(_appDir);
+            if (!string.IsNullOrWhiteSpace(detail.Detail))
+                return $"{detail.Detail}，点一下覆盖安装以修复卸载安全";
+        }
+        return "当前卸载器需要修复，点一下覆盖安装以修复卸载安全";
     }
 
     private static void DefaultDispatch(Action a)
@@ -274,7 +389,7 @@ public sealed class Updater
 
             var needsRepair = NeedsSetupUninstallerUpgrade();
             var isSetupInstall = _detectSetupInstall(_appDir).IsSetupInstall;
-            var best = Pick(json, _currentVersion, includePre: _currentVersion.Contains('-'), _selfContained, isSetupInstall, needsRepair);
+            var best = Pick(json, _currentVersion, includePre: _currentVersion.Contains('-'), _selfContained, isSetupInstall, needsRepair, manual, IsSkipped);
             if (best == null)
             {
                 App.Log($"检查更新: 已是最新 {_currentVersion}");
@@ -289,30 +404,39 @@ public sealed class Updater
                 });
                 return true;
             }
-            if (!manual && !best.IsRepairSetup && IsSkipped(best.Tag))
-            {
-                _dispatch(() =>
-                {
-                    if (myEpoch != Volatile.Read(ref _checkEpoch)) return;
-                    _found = null;
-                    _retryCandidate = null;
-                    ClearAvailableNotification();
-                    StateChanged?.Invoke();
-                });
-                return true;
-            }
 
             _dispatch(() =>
             {
                 if (myEpoch != Volatile.Read(ref _checkEpoch)) return;
                 _found = best;
                 _retryCandidate = null;
-                App.Log(best.IsRepairSetup ? $"检测到旧版卸载器，需要覆盖安装 {best.Tag} Setup" : $"发现新版本 {best.Tag}");
+                var validPkg = HasValidPackageAndDigest(best);
+                App.Log(best.IsRepairSetup
+                    ? $"检测到卸载器待修复，需要覆盖安装 {best.Tag} Setup（validPkg={validPkg}）"
+                    : $"发现新版本 {best.Tag}（useSetup={best.UseSetupInstaller}, validPkg={validPkg}）");
                 var body = FirstLine(best.Notes);
-                var title = best.IsRepairSetup ? $"升级 {best.Tag} 安装程序" : $"Qisland {best.Tag} 可以更新了";
-                var subtitle = best.IsRepairSetup
-                    ? "当前仍是旧版卸载器，点一下覆盖安装以修复卸载安全"
-                    : body.Length > 0 ? $"点一下更新 · {body}" : "点一下下载并重启";
+                string title;
+                string subtitle;
+                if (best.IsRepairSetup)
+                {
+                    title = validPkg ? $"升级 {best.Tag} 安装程序" : $"修复 {best.Tag} 安装程序（需手动）";
+                    subtitle = RepairSubtitleForCurrentInstall(best);
+                }
+                else if (!validPkg)
+                {
+                    title = $"Qisland {best.Tag} 可用（需手动下载）";
+                    subtitle = "缺少官方安装包或校验摘要，点一下前往官方发布页核对";
+                }
+                else if (isSetupInstall && !best.UseSetupInstaller)
+                {
+                    title = $"Qisland {best.Tag} 可以更新了";
+                    subtitle = body.Length > 0 ? $"仅更新应用（不修复卸载器）· {body}" : "仅更新应用 · 点一下下载并重启";
+                }
+                else
+                {
+                    title = $"Qisland {best.Tag} 可以更新了";
+                    subtitle = body.Length > 0 ? $"点一下更新 · {body}" : "点一下下载并重启";
+                }
                 _store.Upsert(new IslandActivity(Id, "update", title, subtitle,
                     ActivityKind.Info, 58, DurationSeconds: 0, AppId: UpdateActivityTag(best.Tag), Replace: true), sticky: true, quiet: true);
                 StateChanged?.Invoke();
@@ -381,11 +505,21 @@ public sealed class Updater
         return hex.ToLowerInvariant();
     }
 
-    private static Release? Pick(string json, string current, bool includePre, bool selfContained, bool isSetupInstall, bool needsSetupRepair)
+    private static Release? Pick(
+        string json, string current, bool includePre, bool selfContained,
+        bool isSetupInstall, bool needsSetupRepair,
+        bool manual = true, Func<string, bool>? isSkipped = null)
     {
         using var doc = JsonDocument.Parse(json);
-        Release? bestNewer = null;
-        Release? repairSetup = null;
+        Release? bestNewerExecSetup = null;
+        Release? bestAnyExecSetup = null;
+        Release? repairSetupExecSameVer = null;
+        Release? bestNewerZip = null;
+        Release? bestNewerManual = null;
+        Release? repairManualSameVer = null;
+
+        static bool Better(Release? cur, string tag) => cur == null || SemVer.Compare(tag, cur.Tag) > 0;
+
         foreach (var r in doc.RootElement.EnumerateArray())
         {
             if (r.GetProperty("draft").GetBoolean()) continue;
@@ -423,24 +557,58 @@ public sealed class Updater
             var name = r.GetProperty("name").GetString() ?? tag;
             var notes = r.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
             var htmlUrl = r.GetProperty("html_url").GetString() ?? "";
-            var useSetup = isSetupInstall && setupUrl != null;
+            var skipped = cmp > 0 && !manual && isSkipped != null && isSkipped(tag);
 
             if (cmp == 0)
             {
-                if (repairSetup == null || SemVer.Compare(tag, repairSetup.Tag) > 0)
-                    repairSetup = new Release(tag, name, notes, htmlUrl, setupUrl, setupSize, pre, setupSha, UseSetupInstaller: setupUrl != null, IsRepairSetup: true);
+                var cand = new Release(tag, name, notes, htmlUrl, setupUrl, setupSize, pre, setupSha,
+                    UseSetupInstaller: setupUrl != null, IsRepairSetup: true);
+                if (HasValidPackageAndDigest(cand))
+                {
+                    if (Better(repairSetupExecSameVer, tag)) repairSetupExecSameVer = cand;
+                }
+                else if (Better(repairManualSameVer, tag))
+                {
+                    repairManualSameVer = cand;
+                }
                 continue;
             }
-            if (bestNewer != null && SemVer.Compare(tag, bestNewer.Tag) <= 0) continue;
-            bestNewer = new Release(tag, name, notes, htmlUrl,
-                useSetup ? setupUrl : zip,
-                useSetup ? setupSize : zipSize,
-                pre,
-                useSetup ? setupSha : zipSha,
-                UseSetupInstaller: useSetup,
-                IsRepairSetup: false);
+
+            var setupCand = isSetupInstall && setupUrl != null
+                ? new Release(tag, name, notes, htmlUrl, setupUrl, setupSize, pre, setupSha, UseSetupInstaller: true, IsRepairSetup: false)
+                : null;
+            var zipCand = zip != null
+                ? new Release(tag, name, notes, htmlUrl, zip, zipSize, pre, zipSha, UseSetupInstaller: false, IsRepairSetup: false)
+                : null;
+
+            if (setupCand != null && HasValidPackageAndDigest(setupCand))
+            {
+                if (Better(bestAnyExecSetup, tag)) bestAnyExecSetup = setupCand;
+                if (!skipped && Better(bestNewerExecSetup, tag)) bestNewerExecSetup = setupCand;
+            }
+            if (!skipped && zipCand != null && HasValidPackageAndDigest(zipCand))
+            {
+                if (Better(bestNewerZip, tag)) bestNewerZip = zipCand;
+            }
+            if (!skipped)
+            {
+                var manualCand = setupCand ?? zipCand ?? new Release(tag, name, notes, htmlUrl, null, 0, pre, null, UseSetupInstaller: isSetupInstall, IsRepairSetup: false);
+                if (!HasValidPackageAndDigest(manualCand) && Better(bestNewerManual, tag))
+                    bestNewerManual = manualCand;
+            }
         }
-        return bestNewer ?? repairSetup;
+
+        if (needsSetupRepair)
+        {
+            return bestNewerExecSetup
+                ?? repairSetupExecSameVer
+                ?? (bestAnyExecSetup is { } anyExec ? anyExec with { IsRepairSetup = true } : null)
+                ?? bestNewerZip
+                ?? repairManualSameVer
+                ?? bestNewerManual;
+        }
+
+        return bestNewerExecSetup ?? bestNewerZip ?? bestNewerManual;
     }
 
     private static bool HasValidPackageAndDigest(Release r) =>
@@ -465,16 +633,22 @@ public sealed class Updater
         if (!HasValidPackageAndDigest(active))
         {
             App.Log("更新: 缺少官方更新包或 SHA-256 摘要，改为打开官方发布页 " + active.Url);
+            _found = null;
+            _retryCandidate = null;
             Say("无法自动校验更新包", "已打开官方发布页，请核对后手动下载", ActivityKind.Info);
             OpenSafeReleaseUrl(active.Url);
+            StateChanged?.Invoke();
             return true;
         }
         // 程序目录写不进去（比如被手动放进了 Program Files）：不硬覆盖，打开发布页让用户下载新的 Setup.exe
         if (!_isAppDirWritable(_appDir))
         {
             App.Log("更新: 程序目录不可写，改为打开发布页 " + _appDir);
+            _found = null;
+            _retryCandidate = null;
             Say("程序目录需要管理员权限", "已打开发布页，下载新版 Setup.exe 覆盖安装即可", ActivityKind.Info);
             OpenSafeReleaseUrl(active.Url);
+            StateChanged?.Invoke();
             return true;
         }
         _ = Install(active);
@@ -760,6 +934,81 @@ public sealed class Updater
         _store.Upsert(new IslandActivity(Id, "update", $"更新没成功 · 仍是 v{_currentVersion}", msg, ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true);
     }
 
+    /// <summary>启动时检查上次 Setup 交接是否未完成或失败（包括退出后安装失败/被强杀）。</summary>
+    public void ReportPendingSetupOutcome(bool setupFailedArg = false)
+    {
+        SetupHandoffRecord? handoff = null;
+        try
+        {
+            if (File.Exists(SetupHandoffFile))
+                handoff = JsonSerializer.Deserialize<SetupHandoffRecord>(File.ReadAllText(SetupHandoffFile));
+        }
+        catch (Exception ex) { App.Log("读安装交接记录失败: " + ex.Message); }
+
+        string? resultLine = null;
+        try
+        {
+            var resPath = handoff?.ResultFile ?? SetupResultFile;
+            if (File.Exists(resPath))
+                resultLine = File.ReadAllText(resPath).Trim();
+        }
+        catch (Exception ex) { App.Log("读安装结果失败: " + ex.Message); }
+
+        if (handoff == null && !setupFailedArg && string.IsNullOrWhiteSpace(resultLine)) return;
+
+        try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+        try
+        {
+            var resPath = handoff?.ResultFile ?? SetupResultFile;
+            if (File.Exists(resPath)) File.Delete(resPath);
+        }
+        catch { }
+
+        if (string.Equals(resultLine, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            App.Log($"安装程序交接完成（{handoff?.Tag ?? _currentVersion}）");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(resultLine)
+            && !setupFailedArg
+            && handoff != null
+            && SemVer.Compare(_currentVersion, handoff.TargetVersion) >= 0
+            && !NeedsSetupUninstallerUpgrade())
+        {
+            App.Log($"安装程序升级完成，当前已运行 v{_currentVersion}");
+            return;
+        }
+
+        var detail = ParseSetupFailureMessage(resultLine, handoff);
+        App.Log($"安装程序更新/修复未完成: {detail}");
+        _store.Upsert(new IslandActivity(Id, "update", $"安装没成功 · 仍是 v{_currentVersion}", detail,
+            ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true);
+    }
+
+    private string ParseSetupFailureMessage(string? resultLine, SetupHandoffRecord? handoff)
+    {
+        if (!string.IsNullOrWhiteSpace(resultLine))
+        {
+            if (resultLine.StartsWith("rolled-back", StringComparison.OrdinalIgnoreCase))
+                return "安装程序未完成并已回滚，原有程序与卸载入口保持不变";
+            if (resultLine.StartsWith("rollback-incomplete|", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = resultLine.Split('|', 3);
+                var where = parts.Length >= 3 ? $"（恢复材料：{parts[2]}）" : "";
+                return $"安装程序未完成且回滚部分失败{where}，请核对后重新安装";
+            }
+            if (resultLine.StartsWith("failed|", StringComparison.OrdinalIgnoreCase))
+            {
+                var msg = resultLine[7..].Trim();
+                return msg.Length > 0 ? $"安装程序未能完成（{msg}）" : "安装程序未能完成";
+            }
+        }
+        return handoff != null
+            ? $"安装程序未完成（目标 {handoff.Tag}，当前仍为 v{_currentVersion}）"
+            : $"安装程序未能完成（当前仍为 v{_currentVersion}）";
+    }
+
     internal Task? LastInstallTask { get; private set; }
 
     private Task Install(Release r)
@@ -773,6 +1022,7 @@ public sealed class Updater
     {
         _busy = true;
         var tmp = InstanceUpdateTemp;
+        var phase = "init";
         try
         {
             var expectedSha = ParseSha256Digest("sha256:" + r.Sha256)
@@ -787,6 +1037,7 @@ public sealed class Updater
             void Progress(double p, string body) =>
                 _dispatch(() => _store.Upsert(new IslandActivity(Id, "update", r.IsRepairSetup ? $"正在修复 {r.Tag} 安装程序" : $"正在更新到 {r.Tag}", body, ActivityKind.Running, 70, DurationSeconds: 0, Replace: true), sticky: true, progress: p));
 
+            phase = "download";
             var routes = new List<(string url, string label)> { (r.PackageUrl, "GitHub"), (r.PackageUrl, "GitHub") };
             foreach (var m in _mirrors) routes.Add((m + r.PackageUrl, "加速镜像"));
             Exception? lastErr = null; var ok = false;
@@ -816,15 +1067,63 @@ public sealed class Updater
 
             if (r.UseSetupInstaller)
             {
+                phase = "handoff";
+                try { if (File.Exists(SetupResultFile)) File.Delete(SetupResultFile); } catch { }
+                var handoff = new SetupHandoffRecord(r.Tag, UpdateScript.NormalizeVersion(r.Tag), _currentVersion, SetupResultFile, DateTimeOffset.UtcNow);
+                try { File.WriteAllText(SetupHandoffFile, JsonSerializer.Serialize(handoff)); }
+                catch (Exception ex) { throw new InvalidOperationException($"无法写入安装交接记录：{ex.Message}", ex); }
+
                 App.Log($"安装器升级 {_currentVersion} → {r.Tag}，目标 {_appDir}");
-                using var setup = _startSetup(pkgFile, _appDir);
-                App.Log($"Setup 安装程序已启动（PID {setup.Id}）");
-                Progress(1, "马上重启完成安装…");
-                await Task.Delay(500);
-                _dispatch(_quit);
+                Process setup;
+                try
+                {
+                    setup = _startSetup(pkgFile, _appDir) ?? throw new InvalidOperationException("无法启动安装程序");
+                }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                {
+                    try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+                    throw new InvalidOperationException("已取消安装程序提权，未执行更新", ex);
+                }
+                catch (Exception ex) when (ex is not InvalidOperationException)
+                {
+                    try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+                    throw new InvalidOperationException($"无法启动安装程序：{ex.Message}", ex);
+                }
+
+                using (setup)
+                {
+                    App.Log($"Setup 安装程序已启动（PID {setup.Id}）");
+                    Progress(1, "马上重启完成安装…");
+                    await Task.Delay(500);
+                    if (setup.HasExited && setup.ExitCode != 0)
+                    {
+                        var resText = File.Exists(SetupResultFile) ? File.ReadAllText(SetupResultFile).Trim() : null;
+                        try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+                        var detail = !string.IsNullOrWhiteSpace(resText)
+                            ? ParseSetupFailureMessage(resText, handoff)
+                            : $"安装程序提前退出（退出码 {setup.ExitCode}）";
+                        throw new InvalidOperationException(detail);
+                    }
+                    if (File.Exists(SetupResultFile))
+                    {
+                        var resText = File.ReadAllText(SetupResultFile).Trim();
+                        if (!string.IsNullOrWhiteSpace(resText) && !string.Equals(resText, "ok", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+                            throw new InvalidOperationException(ParseSetupFailureMessage(resText, handoff));
+                        }
+                    }
+                }
+                try { _dispatch(_quit); }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+                    throw new InvalidOperationException($"应用退出交接失败：{ex.Message}", ex);
+                }
                 return;
             }
 
+            phase = "extract";
             Progress(0.93, "解压中…");
             var dir = Path.Combine(tmp, "pkg");
             await Task.Run(() => ExtractZipSafely(pkgFile, dir));
@@ -835,14 +1134,53 @@ public sealed class Updater
             var targetVersion = UpdateScript.NormalizeVersion(r.Tag);
             UpdateScript.ValidateCandidate(from, targetVersion);
 
+            phase = "handoff";
             var pid = Environment.ProcessId;
             App.Log($"更新 {_currentVersion} → {r.Tag}，覆盖 {_appDir}");
-            using var updater = _startUpdater(pid, from, _appDir, Path.Combine(tmp, "backup"), InstanceResultFile,
-                targetVersion, Path.Combine(tmp, "manifest.json"), Path.Combine(tmp, "ready.txt"), UpdateScript.NewUpdateId());
-            App.Log($"更新器已启动（PID {updater.Id}）");
-            Progress(1, "马上重启…");
-            await Task.Delay(600);
-            _dispatch(_quit);
+            Process updater;
+            try
+            {
+                updater = _startUpdater(pid, from, _appDir, Path.Combine(tmp, "backup"), InstanceResultFile,
+                    targetVersion, Path.Combine(tmp, "manifest.json"), Path.Combine(tmp, "ready.txt"), UpdateScript.NewUpdateId())
+                    ?? throw new InvalidOperationException("无法启动更新脚本");
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                throw new InvalidOperationException("已取消更新权限确认，未执行覆盖", ex);
+            }
+            catch (Exception ex) when (ex is not InvalidOperationException)
+            {
+                throw new InvalidOperationException($"无法启动更新脚本：{ex.Message}", ex);
+            }
+
+            using (updater)
+            {
+                App.Log($"更新器已启动（PID {updater.Id}）");
+                Progress(1, "马上重启…");
+                await Task.Delay(600);
+                if (updater.HasExited && updater.ExitCode != 0)
+                {
+                    var resText = ReadResultText();
+                    if (!string.IsNullOrWhiteSpace(resText))
+                    {
+                        var parsed = UpdateScript.ParseResult(resText);
+                        if (!parsed.Ok && parsed.State != "unknown")
+                            throw new InvalidOperationException(UpdateScript.Describe(parsed));
+                    }
+                    throw new InvalidOperationException($"更新脚本提前退出（退出码 {updater.ExitCode}）");
+                }
+                if (ReadResultText() is { Length: > 0 } earlyRes)
+                {
+                    var parsed = UpdateScript.ParseResult(earlyRes);
+                    if (parsed.State is "candidate-invalid" or "backup-failed" or "rolled-back" or "rollback-failed")
+                        throw new InvalidOperationException(UpdateScript.Describe(parsed));
+                }
+            }
+            try { _dispatch(_quit); }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException($"应用退出交接失败：{ex.Message}", ex);
+            }
         }
         catch (Exception ex)
         {
@@ -850,7 +1188,13 @@ public sealed class Updater
             _busy = false;
             var reason = ex is InvalidDataException or InvalidOperationException
                 ? ex.Message
-                : "网络不通，点一下再试";
+                : phase switch
+                {
+                    "download" => "网络不通，点一下再试",
+                    "extract" => $"解压或校验更新包失败：{ex.Message}",
+                    "handoff" => $"交接更新失败：{ex.Message}",
+                    _ => $"更新未能启动：{ex.Message}",
+                };
             _dispatch(() =>
             {
                 if (_found is { } cur && string.Equals(cur.Tag, r.Tag, StringComparison.Ordinal))

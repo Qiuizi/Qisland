@@ -77,6 +77,14 @@ public sealed class Countdowns : IDisposable
     public void Dispose() => _watcher.Dispose();
 }
 
+internal readonly record struct AutostartChangeResult(
+    bool Ok,
+    bool Enabled,
+    bool TaskActive,
+    bool RunActive,
+    bool UacCancelled,
+    string Message);
+
 internal interface IAutostartEnv
 {
     string ExePath { get; }
@@ -95,6 +103,11 @@ internal interface IAutostartEnv
     (int ExitCode, string Output) QueryTaskXml(string taskName);
     bool TaskExists(string taskName);
     void RunElevatedSchtasks(string args);
+    (bool Launched, int ExitCode) RunElevatedSchtasksWithResult(string args)
+    {
+        RunElevatedSchtasks(args);
+        return (true, 0);
+    }
     void Log(string msg);
 }
 
@@ -148,15 +161,24 @@ internal sealed class WindowsAutostartEnv : IAutostartEnv
         return c == 0;
     }
 
-    public void RunElevatedSchtasks(string args)
+    public void RunElevatedSchtasks(string args) => _ = RunElevatedSchtasksWithResult(args);
+
+    public (bool Launched, int ExitCode) RunElevatedSchtasksWithResult(string args)
     {
         try
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", args)
             { UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden });
-            p?.WaitForExit(30000);
+            if (p == null) return (false, -1);
+            if (!p.WaitForExit(30000)) return (true, -1);
+            return (true, p.ExitCode);
         }
-        catch (Exception ex) { Log("自启 UAC: " + ex.Message); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            Log("自启 UAC: 用户取消了提权");
+            return (false, 1223);
+        }
+        catch (Exception ex) { Log("自启 UAC: " + ex.Message); return (false, -1); }
     }
 
     public void Log(string msg) => App.Log(msg);
@@ -198,6 +220,20 @@ internal sealed class AutostartService(IAutostartEnv env)
         return AutostartPolicy.SamePath(AutostartPolicy.ExePathOf(val), env.ExePath);
     }
 
+    internal bool IsExplicitlyDisabledForCurrent()
+    {
+        var stateContent = env.ReadFile(env.StatePath);
+        if (AutostartOffPolicy.StateFor(stateContent, env.ExePath) == PerInstallAutostartFlag.Disabled)
+            return true;
+        if (env.FileExists(env.LegacyOffFlagPath))
+        {
+            var (_, legacyEntries) = AutostartOffPolicy.ParseLegacyOffFile(env.ReadFile(env.LegacyOffFlagPath));
+            if (legacyEntries.Any(p => AutostartPolicy.SamePath(p, env.ExePath)))
+                return true;
+        }
+        return false;
+    }
+
     internal bool SetRun(bool on)
     {
         try
@@ -220,7 +256,7 @@ internal sealed class AutostartService(IAutostartEnv env)
                     }
                 }
                 env.WriteRunValue($"\"{env.ExePath}\" --autostart");
-                return true;
+                return RunOk();
             }
 
             if (string.IsNullOrWhiteSpace(cur)) return true;
@@ -230,30 +266,86 @@ internal sealed class AutostartService(IAutostartEnv env)
                 return false;
             }
             env.DeleteRunValue();
-            return true;
+            return !RunOk();
         }
         catch (Exception ex) { env.Log("自启 Run 键: " + ex.Message); return false; }
     }
 
-    private void MarkStateForCurrent(bool enabled)
+    private bool TryMarkStateForCurrent(bool enabled)
     {
-        var cur = env.ReadFile(env.StatePath);
-        env.WriteFile(env.StatePath, AutostartOffPolicy.SetEntry(cur, env.ExePath, enabled));
+        try
+        {
+            var cur = env.ReadFile(env.StatePath);
+            var next = AutostartOffPolicy.SetEntry(cur, env.ExePath, enabled);
+            env.WriteFile(env.StatePath, next);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            env.Log("自启状态文件写入失败: " + ex.Message);
+            return false;
+        }
     }
 
-    public void Set(bool on)
+    public AutostartChangeResult Set(bool on)
     {
         if (on)
         {
-            MarkStateForCurrent(enabled: true);
-            if (CreateTask()) { SetRun(false); env.Log("自启：已改为登录计划任务"); }
-            else SetRun(true);
+            var (taskCreated, uacCancelled) = CreateTaskWithStatus();
+            if (taskCreated)
+            {
+                _ = SetRun(false);
+                _ = TryMarkStateForCurrent(enabled: true);
+                env.Log("自启：已改为登录计划任务");
+                return new(true, Enabled: true, TaskActive: true, RunActive: RunOk(), UacCancelled: false, "已开启开机自启（登录计划任务）");
+            }
+
+            var runOk = SetRun(true);
+            if (runOk)
+            {
+                _ = TryMarkStateForCurrent(enabled: true);
+                return new(true, Enabled: true, TaskActive: false, RunActive: true, UacCancelled: uacCancelled,
+                    uacCancelled ? "已取消提权，已改为 Run 项开机自启" : "已开启开机自启（Run 项）");
+            }
+
+            var stillEnabled = Enabled;
+            return new(false, Enabled: stillEnabled, TaskActive: TaskOk(), RunActive: RunOk(), UacCancelled: uacCancelled,
+                uacCancelled ? "已取消提权且无法写入 Run 启动项" : "无法开启开机自启");
         }
         else
         {
-            MarkStateForCurrent(enabled: false);
-            SetRun(false);
-            if (TaskOk()) env.RunElevatedSchtasks($"/delete /tn \\{TaskName} /f");
+            var hadTask = TaskOk();
+            var uacCancelled = false;
+            if (hadTask)
+            {
+                var (launched, exitCode) = env.RunElevatedSchtasksWithResult($"/delete /tn \\{TaskName} /f");
+                uacCancelled = !launched && exitCode == 1223;
+                if (TaskOk())
+                {
+                    var msg = uacCancelled
+                        ? "已取消提权，登录计划任务仍保留（开机自启仍为开启）"
+                        : "无法删除登录计划任务（开机自启仍为开启）";
+                    env.Log("自启关闭失败: " + msg);
+                    return new(false, Enabled: true, TaskActive: true, RunActive: RunOk(), UacCancelled: uacCancelled, msg);
+                }
+            }
+
+            if (RunOk())
+            {
+                if (!SetRun(false) || RunOk())
+                {
+                    const string msg = "无法移除 Run 自启项（开机自启仍为开启）";
+                    env.Log("自启关闭失败: " + msg);
+                    return new(false, Enabled: true, TaskActive: TaskOk(), RunActive: true, UacCancelled: false, msg);
+                }
+            }
+
+            var saved = TryMarkStateForCurrent(enabled: false);
+            if (!saved)
+                return new(false, Enabled: false, TaskActive: false, RunActive: false, UacCancelled: false, "已清理启动项，但无法保存关闭状态");
+
+            env.Log("自启：已关闭");
+            return new(true, Enabled: false, TaskActive: false, RunActive: false, UacCancelled: false, "已关闭开机自启");
         }
     }
 
@@ -294,13 +386,15 @@ internal sealed class AutostartService(IAutostartEnv env)
         catch (Exception ex) { env.Log("自启检查: " + ex.Message); }
     }
 
-    internal bool CreateTask()
+    internal bool CreateTask() => CreateTaskWithStatus().Created;
+
+    private (bool Created, bool UacCancelled) CreateTaskWithStatus()
     {
         var currentTask = ClassifyCurrentTask();
         if (currentTask is TaskTarget.OtherExisting or TaskTarget.Unknown)
         {
             env.Log($"自启计划任务: 已有其他有效或未知归属任务 ({currentTask})，保留现状");
-            return false;
+            return (false, false);
         }
 
         var user = env.UserName;
@@ -328,14 +422,16 @@ internal sealed class AutostartService(IAutostartEnv env)
             </Task>
             """;
         var file = env.TaskXmlTempPath;
+        var uacCancelled = false;
         try
         {
             env.WriteUnicodeBomFile(file, xml);
-            env.RunElevatedSchtasks($"/create /tn \\{TaskName} /xml \"{file}\" /f");
+            var (launched, exitCode) = env.RunElevatedSchtasksWithResult($"/create /tn \\{TaskName} /xml \"{file}\" /f");
+            uacCancelled = !launched && exitCode == 1223;
         }
         catch (Exception ex) { env.Log("自启计划任务: " + ex.Message); }
         finally { try { env.DeleteFile(file); } catch { } }
-        return TaskOk();
+        return (TaskOk(), uacCancelled);
     }
 }
 
@@ -357,7 +453,9 @@ public static class Autostart
 
     public static bool CanUpgradeToTask() => Default.CanUpgradeToTask();
 
-    public static void Set(bool on) => Default.Set(on);
+    internal static bool IsExplicitlyDisabledForCurrent() => Default.IsExplicitlyDisabledForCurrent();
+
+    internal static AutostartChangeResult Set(bool on) => Default.Set(on);
 
     /// <summary>
     /// 默认打开；用户在托盘里关掉过就尊重他的选择。启动时从不弹 UAC，只在托盘里切换时弹。

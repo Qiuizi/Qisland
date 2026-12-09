@@ -75,6 +75,7 @@ CloseApplicationsFilter={#AppExe}
 RestartApplications=no
 ShowLanguageDialog=auto
 SetupLogging=yes
+UninstallLogMode=overwrite
 
 [Languages]
 #ifdef HaveChinese
@@ -92,6 +93,7 @@ english.AppRunningUninstall=Qisland is running. Click OK to close it and continu
 english.AskDeleteData=Also delete your Qisland settings and data?%n%n%1%n%nChoose No to keep them (recommended if you may reinstall later).
 english.SnapshotFailed=Cannot verify or back up the existing Qisland uninstaller before upgrading (%1). Setup stopped without modifying any files or uninstall entries.
 english.RollbackVerifyFailed=Upgrade did not complete and restoring the previous uninstaller was incomplete (%1). Recovery files were preserved in:%n%2
+english.RollbackPreserveFailed=Upgrade did not complete, restoring the previous uninstaller was incomplete (%1), and exporting verified recovery files also failed (%2). Please reinstall Qisland from the official release page.
 #ifdef HaveChinese
 chinesesimplified.GroupExtras=附加选项：
 chinesesimplified.TaskDesktop=创建桌面快捷方式(&D)
@@ -101,7 +103,8 @@ chinesesimplified.AppRunning=Qisland 正在运行，需要先关闭它才能继�
 chinesesimplified.AppRunningUninstall=Qisland 正在运行。点「确定」关闭它并继续卸载。
 chinesesimplified.AskDeleteData=要一并删除 Qisland 的设置和数据吗？%n%n%1%n%n选「否」会保留它们（以后重装还能接着用，推荐）。
 chinesesimplified.SnapshotFailed=升级前无法核验或完整备份现有 Qisland 卸载入口与日志（%1）。已立即停止安装，原有文件与卸载入口保持不变。
-chinesesimplified.RollbackVerifyFailed=覆盖安装未完成，且恢复原有卸载入口时部分校验未通过（%1）。恢复材料已保留在：%n%2
+chinesesimplified.RollbackVerifyFailed=覆盖安装未完成，且恢复原有卸载入口时部分校验未通过（%1）。恢复材料已完整保留并校验通过：%n%2
+chinesesimplified.RollbackPreserveFailed=覆盖安装未完成，恢复原有卸载入口时部分校验未通过（%1），且恢复材料导出或校验也未成功（%2）。请保留现场后从官方发布页重新安装。
 #endif
 
 [Tasks]
@@ -120,7 +123,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Qisland"; ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: autostart; Check: ShouldWriteRunAutostart
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent; Check: DidSetupSucceed
 Filename: "{app}\{#AppExe}"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate
 
 [Code]
@@ -130,6 +133,9 @@ const
   TH32CS_SNAPPROCESS = $00000002;
   PROCESS_QUERY_LIMITED_INFORMATION = $1000;
   INVALID_HANDLE_VALUE_U32 = $FFFFFFFF;
+  INVALID_FILE_ATTRIBUTES_U32 = $FFFFFFFF;
+  FILE_SHARE_ALL = $00000007;
+  FILE_FLAG_BACKUP_SEMANTICS = $02000000;
   InstallManifestName = 'qisland-files.json';
   AutostartStateName = 'autostart.state';
 
@@ -151,6 +157,7 @@ type
     FullPath: String;
     Sha256: String;
   end;
+  TManifestEntryList = array of TManifestEntry;
 
   TRegBackupItem = record
     Name: String;
@@ -158,10 +165,11 @@ type
     StrVal: String;
     DWordVal: DWORD;
   end;
+  TRegBackupItemList = array of TRegBackupItem;
 
 var
   UninstallManifestValid: Boolean;
-  UninstallManifestEntries: array of TManifestEntry;
+  UninstallManifestEntries: TManifestEntryList;
   UninstallAppDir: String;
   PreInstallWasExisting: Boolean;
   PreInstallEvaluated: Boolean;
@@ -172,6 +180,10 @@ var
   PreRollbackValid: Boolean;
   PreRollbackRoot: Integer;
   PreRollbackAppDir: String;
+  PreRollbackRecoveryDir: String;
+  PreRollbackPhase: String;
+  PreRollbackHadExe: Boolean;
+  PreRollbackHadDat: Boolean;
   PreRollbackExe: String;
   PreRollbackDat: String;
   PreRollbackMsg: String;
@@ -192,8 +204,9 @@ var
   PreRollbackCodeCnt: Integer;
   PreRollbackHasLegacy: Boolean;
   PreRollbackFileCands: TArrayOfString;
-  PreRollbackRegItems: array of TRegBackupItem;
+  PreRollbackRegItems: TRegBackupItemList;
   SetupSucceededAll: Boolean;
+  UniqueStageCounter: Integer;
 
 function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
   external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
@@ -217,6 +230,10 @@ function CreateFileW(lpFileName: String; dwDesiredAccess, dwShareMode, lpSecurit
   external 'CreateFileW@kernel32.dll stdcall';
 function WriteFileBytes(hFile: THandle; var lpBuffer: Byte; nNumberOfBytesToWrite: DWORD; var lpNumberOfBytesWritten: DWORD; lpOverlapped: DWORD): BOOL;
   external 'WriteFile@kernel32.dll stdcall';
+function GetFileAttributesW(lpFileName: String): DWORD;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+function GetFinalPathNameByHandleW(hFile: THandle; lpszFilePath: String; cchFilePath, dwFlags: DWORD): DWORD;
+  external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
 
 function DataDir(): String;
 begin
@@ -561,9 +578,14 @@ begin
   end;
 end;
 
+function DidSetupSucceed(): Boolean;
+begin
+  Result := SetupSucceededAll;
+end;
+
 function ShouldRelaunchAfterSilentUpdate(): Boolean;
 begin
-  Result := ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1';
+  Result := SetupSucceededAll and (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1');
 end;
 
 function ReadUtf8FileText(const Path: String; var Text: String): Boolean;
@@ -1179,20 +1201,18 @@ begin
   end;
 end;
 
-procedure LoadUninstallManifest();
+function LoadUninstallManifestFromFile(const ManifestPath, AppDir: String; var EntriesOut: TManifestEntryList): Boolean;
 var
-  ManifestPath, AppRootPrefix, JsonText, Key, Val, FormatVal: String;
+  AppRootPrefix, JsonText, Key, Val, FormatVal: String;
   RawBytes: AnsiString;
   P, N, Count, WideLen: Integer;
   FileSize: Int64;
   Entry: TManifestEntry;
   HaveFiles: Boolean;
 begin
-  UninstallManifestValid := False;
-  SetArrayLength(UninstallManifestEntries, 0);
-  UninstallAppDir := NormalizeFullPath(ExpandConstant('{app}'));
-  if UninstallAppDir = '' then Exit;
-  ManifestPath := AddBackslash(UninstallAppDir) + InstallManifestName;
+  Result := False;
+  SetArrayLength(EntriesOut, 0);
+  if (AppDir = '') or (ManifestPath = '') then Exit;
   if not FileExists(ManifestPath) then Exit;
   if not FileSize64(ManifestPath, FileSize) then Exit;
   if (FileSize <= 0) or (FileSize > 4 * 1024 * 1024) then Exit;
@@ -1207,7 +1227,7 @@ begin
   if Ord(JsonText[1]) = $FEFF then
     JsonText := Copy(JsonText, 2, N - 1);
 
-  AppRootPrefix := AddBackslash(UninstallAppDir);
+  AppRootPrefix := AddBackslash(AppDir);
   FormatVal := '';
   HaveFiles := False;
   Count := 0;
@@ -1224,19 +1244,35 @@ begin
       P := P + 1;
       Break;
     end;
-    if not ParseJsonString(JsonText, P, Key) then Exit;
+    if not ParseJsonString(JsonText, P, Key) then
+    begin
+      SetArrayLength(EntriesOut, 0);
+      Exit;
+    end;
     SkipJsonWs(JsonText, P);
-    if (P > N) or (JsonText[P] <> ':') then Exit;
+    if (P > N) or (JsonText[P] <> ':') then
+    begin
+      SetArrayLength(EntriesOut, 0);
+      Exit;
+    end;
     P := P + 1;
     if Key = 'format' then
     begin
-      if not ParseJsonString(JsonText, P, Val) then Exit;
+      if not ParseJsonString(JsonText, P, Val) then
+      begin
+        SetArrayLength(EntriesOut, 0);
+        Exit;
+      end;
       FormatVal := Val;
     end
     else if Key = 'files' then
     begin
       SkipJsonWs(JsonText, P);
-      if (P > N) or (JsonText[P] <> '[') then Exit;
+      if (P > N) or (JsonText[P] <> '[') then
+      begin
+        SetArrayLength(EntriesOut, 0);
+        Exit;
+      end;
       P := P + 1;
       HaveFiles := True;
       SkipJsonWs(JsonText, P);
@@ -1250,13 +1286,13 @@ begin
         begin
           if not ParseManifestFileObject(JsonText, P, AppRootPrefix, Entry) then
           begin
-            SetArrayLength(UninstallManifestEntries, 0);
+            SetArrayLength(EntriesOut, 0);
             Exit;
           end;
           if CompareText(ExtractFileName(Entry.FullPath), InstallManifestName) <> 0 then
           begin
-            SetArrayLength(UninstallManifestEntries, Count + 1);
-            UninstallManifestEntries[Count] := Entry;
+            SetArrayLength(EntriesOut, Count + 1);
+            EntriesOut[Count] := Entry;
             Count := Count + 1;
           end;
           SkipJsonWs(JsonText, P);
@@ -1270,7 +1306,7 @@ begin
             P := P + 1;
             Break;
           end;
-          SetArrayLength(UninstallManifestEntries, 0);
+          SetArrayLength(EntriesOut, 0);
           Exit;
         end;
       end;
@@ -1279,7 +1315,7 @@ begin
     begin
       if not SkipJsonValue(JsonText, P) then
       begin
-        SetArrayLength(UninstallManifestEntries, 0);
+        SetArrayLength(EntriesOut, 0);
         Exit;
       end;
     end;
@@ -1294,14 +1330,26 @@ begin
       P := P + 1;
       Break;
     end;
-    SetArrayLength(UninstallManifestEntries, 0);
+    SetArrayLength(EntriesOut, 0);
     Exit;
   end;
 
   if (FormatVal = 'qisland-files/1') and HaveFiles then
-    UninstallManifestValid := True
+    Result := True
   else
-    SetArrayLength(UninstallManifestEntries, 0);
+    SetArrayLength(EntriesOut, 0);
+end;
+
+procedure LoadUninstallManifest();
+var
+  ManifestPath: String;
+begin
+  UninstallManifestValid := False;
+  SetArrayLength(UninstallManifestEntries, 0);
+  UninstallAppDir := NormalizeFullPath(ExpandConstant('{app}'));
+  if UninstallAppDir = '' then Exit;
+  ManifestPath := AddBackslash(UninstallAppDir) + InstallManifestName;
+  UninstallManifestValid := LoadUninstallManifestFromFile(ManifestPath, UninstallAppDir, UninstallManifestEntries);
 end;
 
 function JsonEscapeStr(const S: String): String;
@@ -1595,25 +1643,303 @@ begin
   Result := True;
 end;
 
+function IsSilentCmdArgs(const Cmd, ExpectedExe: String): Boolean;
+var
+  ExePart, UpperRest: String;
+  P, EndQ: Integer;
+begin
+  Result := False;
+  ExePart := ExtractExeFromCommand(Cmd);
+  if (ExePart = '') or (not IsSameExePath(ExePart, ExpectedExe)) then Exit;
+  UpperRest := Uppercase(Trim(Cmd));
+  if (Length(UpperRest) > 0) and (UpperRest[1] = '"') then
+  begin
+    EndQ := 0;
+    for P := 2 to Length(UpperRest) do
+      if UpperRest[P] = '"' then begin EndQ := P; Break; end;
+    if EndQ > 0 then
+      UpperRest := ' ' + Trim(Copy(UpperRest, EndQ + 1, Length(UpperRest) - EndQ)) + ' ';
+  end
+  else
+  begin
+    P := Pos('.EXE', UpperRest);
+    if P > 0 then
+      UpperRest := ' ' + Trim(Copy(UpperRest, P + 4, Length(UpperRest) - (P + 3))) + ' ';
+  end;
+  Result := (Pos(' /SILENT ', UpperRest) > 0)
+    or (Pos(' /VERYSILENT ', UpperRest) > 0)
+    or (Pos(' -SILENT ', UpperRest) > 0)
+    or (Pos(' -VERYSILENT ', UpperRest) > 0);
+end;
+
+function CreateUniqueStagingPath(const Dir, Prefix, Ext: String): String;
+var
+  DirBackslash, Stamp, Cand: String;
+  I, RandPart: Integer;
+begin
+  Result := '';
+  if Dir = '' then Exit;
+  DirBackslash := AddBackslash(Dir);
+  Stamp := GetDateTimeString('yyyymmddhhnnss', '-', '-');
+  RandPart := Random(1000000);
+  for I := 0 to 999 do
+  begin
+    UniqueStageCounter := UniqueStageCounter + 1;
+    Cand := DirBackslash + Prefix + Stamp + '-' + IntToStr(RandPart) + '-' + IntToStr(UniqueStageCounter) + Ext;
+    if (not FileExists(Cand)) and (not DirExists(Cand)) then
+    begin
+      Result := Cand;
+      Exit;
+    end;
+  end;
+end;
+
+function TrySafeSha256(const FilePath: String; var ShaOut: String): Boolean;
+begin
+  Result := False;
+  ShaOut := '';
+  if (FilePath = '') or (not FileExists(FilePath)) then Exit;
+  try
+    ShaOut := Lowercase(GetSHA256OfFile(FilePath));
+    Result := IsValidSha256Hex(ShaOut);
+  except
+    ShaOut := '';
+    Result := False;
+  end;
+end;
+
+function IsReparsePointPath(const P: String): Boolean;
+var
+  Attr: DWORD;
+begin
+  Result := False;
+  if P = '' then Exit;
+  Attr := GetFileAttributesW(P);
+  if Attr = INVALID_FILE_ATTRIBUTES_U32 then Exit;
+  Result := (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+end;
+
+function HasReparsePointInSubpath(const RootNorm, FullPath: String): Boolean;
+var
+  RootPrefix, CurPath, RelPart: String;
+  P, SlashPos: Integer;
+begin
+  Result := True;
+  if (RootNorm = '') or (FullPath = '') then Exit;
+  if IsReparsePointPath(RootNorm) then Exit;
+  RootPrefix := AddBackslash(RootNorm);
+  if (Length(FullPath) <= Length(RootPrefix))
+    or (CompareText(Copy(FullPath, 1, Length(RootPrefix)), RootPrefix) <> 0) then Exit;
+  RelPart := Copy(FullPath, Length(RootPrefix) + 1, Length(FullPath) - Length(RootPrefix));
+  CurPath := RootNorm;
+  P := 1;
+  while P <= Length(RelPart) do
+  begin
+    SlashPos := Pos('\', Copy(RelPart, P, Length(RelPart) - P + 1));
+    if SlashPos = 0 then
+    begin
+      CurPath := AddBackslash(CurPath) + Copy(RelPart, P, Length(RelPart) - P + 1);
+      if IsReparsePointPath(CurPath) then Exit;
+      Break;
+    end;
+    CurPath := AddBackslash(CurPath) + Copy(RelPart, P, SlashPos - 1);
+    if IsReparsePointPath(CurPath) then Exit;
+    P := P + SlashPos;
+  end;
+  Result := False;
+end;
+
+function StripExtendedWinPathPrefix(const S: String): String;
+begin
+  Result := S;
+  if CompareText(Copy(Result, 1, 8), '\\?\UNC\') = 0 then
+    Result := '\\' + Copy(Result, 9, Length(Result) - 8)
+  else if Copy(Result, 1, 4) = '\\?\' then
+    Result := Copy(Result, 5, Length(Result) - 4);
+end;
+
+function GetFinalRealPath(const Path: String; IsDir: Boolean; var RealPath: String): Boolean;
+var
+  Flags, N: DWORD;
+  H: THandle;
+  Buf: String;
+begin
+  Result := False;
+  RealPath := '';
+  if Path = '' then Exit;
+  if IsDir then Flags := FILE_FLAG_BACKUP_SEMANTICS else Flags := $80;
+  H := CreateFileW(Path, $00000080, FILE_SHARE_ALL, 0, 3, Flags, 0);
+  if (H = 0) or (H = INVALID_HANDLE_VALUE_U32) or (H = THandle(-1)) then Exit;
+  try
+    SetLength(Buf, 2048);
+    N := GetFinalPathNameByHandleW(H, Buf, 2048, 0);
+    if (N > 0) and (N < 2048) then
+    begin
+      RealPath := NormalizeFullPath(StripExtendedWinPathPrefix(Copy(Buf, 1, N)));
+      Result := RealPath <> '';
+    end;
+  finally
+    CloseHandle(H);
+  end;
+end;
+
+function VerifyFinalPathInsideAppDir(const AppDir, TargetPath: String): Boolean;
+var
+  RealApp, RealTarget, RealAppPrefix: String;
+begin
+  Result := False;
+  if HasReparsePointInSubpath(AppDir, TargetPath) then Exit;
+  if not GetFinalRealPath(AppDir, True, RealApp) then Exit;
+  if not GetFinalRealPath(TargetPath, False, RealTarget) then Exit;
+  RealAppPrefix := AddBackslash(RealApp);
+  Result := (Length(RealTarget) > Length(RealAppPrefix))
+    and (CompareText(Copy(RealTarget, 1, Length(RealAppPrefix)), RealAppPrefix) = 0);
+end;
+
+function EscapeLineField(const S: String): String;
+var
+  I: Integer;
+  Ch: Char;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if Ch = '\' then Result := Result + '\\'
+    else if Ch = #13 then Result := Result + '\r'
+    else if Ch = #10 then Result := Result + '\n'
+    else Result := Result + Ch;
+  end;
+end;
+
+function UnescapeLineField(const S: String): String;
+var
+  I, N: Integer;
+  Ch, NextCh: Char;
+begin
+  Result := '';
+  I := 1;
+  N := Length(S);
+  while I <= N do
+  begin
+    Ch := S[I];
+    if (Ch = '\') and (I < N) then
+    begin
+      NextCh := S[I + 1];
+      if NextCh = '\' then begin Result := Result + '\'; I := I + 2; Continue; end;
+      if NextCh = 'r' then begin Result := Result + #13; I := I + 2; Continue; end;
+      if NextCh = 'n' then begin Result := Result + #10; I := I + 2; Continue; end;
+    end;
+    Result := Result + Ch;
+    I := I + 1;
+  end;
+end;
+
+function SaveAndVerifyUtf8Lines(const FilePath: String; const Lines: TArrayOfString): Boolean;
+var
+  Expected, Actual: String;
+  I: Integer;
+begin
+  Result := False;
+  if FilePath = '' then Exit;
+  if not SaveStringsToUTF8File(FilePath, Lines, False) then Exit;
+  if not ReadUtf8FileText(FilePath, Actual) then Exit;
+  Expected := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    Expected := Expected + Lines[I] + #13#10;
+  StringChangeEx(Expected, #13#10, #10, True);
+  StringChangeEx(Actual, #13#10, #10, True);
+  Result := Expected = Actual;
+end;
+
+function SaveUtf8LinesAtomic(const Dir, TargetPath: String; const Lines: TArrayOfString): Boolean;
+var
+  TmpPath, BakPath: String;
+begin
+  Result := False;
+  TmpPath := CreateUniqueStagingPath(Dir, '.qisland-state-tmp-', '.tmp');
+  if TmpPath = '' then Exit;
+  if not SaveAndVerifyUtf8Lines(TmpPath, Lines) then
+  begin
+    DeleteFile(TmpPath);
+    Exit;
+  end;
+  BakPath := '';
+  if FileExists(TargetPath) then
+  begin
+    BakPath := CreateUniqueStagingPath(Dir, '.qisland-state-bak-', '.bak');
+    if BakPath = '' then begin DeleteFile(TmpPath); Exit; end;
+    if not RenameFile(TargetPath, BakPath) then begin DeleteFile(TmpPath); Exit; end;
+  end;
+  if RenameFile(TmpPath, TargetPath) then
+  begin
+    if (BakPath <> '') and FileExists(BakPath) then DeleteFile(BakPath);
+    Result := True;
+  end
+  else
+  begin
+    DeleteFile(TmpPath);
+    if (BakPath <> '') and FileExists(BakPath) and (not FileExists(TargetPath)) then
+      RenameFile(BakPath, TargetPath);
+  end;
+end;
+
 function FindExistingQislandUninstallerCandidateInRoot(const AppNorm: String; RegRoot: Integer; var UninsExe, UninsDat, UninsMsg: String): Boolean;
 var
-  Loc, AppPathVal, UninsStr, ExeNorm, BaseNoExt: String;
+  Loc, AppPathVal, UninsStr, QuietStr, CleanDirVal, ExeNorm, QuietNorm, BaseNoExt: String;
+  HaveAnyOwnedHint: Boolean;
 begin
   Result := False;
   UninsExe := '';
   UninsDat := '';
   UninsMsg := '';
   if AppNorm = '' then Exit;
-  if not RegQueryStringValue(RegRoot, UninstallRegSubkey, 'UninstallString', UninsStr) then Exit;
-  ExeNorm := NormalizeFullPath(ExtractExeFromCommand(UninsStr));
-  if ExeNorm = '' then Exit;
-  if not IsSameExePath(AddBackslash(ExtractFileDir(ExeNorm)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
-  if not IsUninstallerExeName(ExtractFileName(ExeNorm)) then Exit;
+  if not RegKeyExists(RegRoot, UninstallRegSubkey) then Exit;
 
   if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'InstallLocation', Loc) and (Trim(Loc) <> '') then
     if not IsSameExePath(AddBackslash(Loc) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
   if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'Inno Setup: App Path', AppPathVal) and (Trim(AppPathVal) <> '') then
     if not IsSameExePath(AddBackslash(AppPathVal) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then Exit;
+
+  ExeNorm := '';
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'UninstallString', UninsStr) and (Trim(UninsStr) <> '') then
+  begin
+    ExeNorm := NormalizeFullPath(ExtractExeFromCommand(UninsStr));
+    if (ExeNorm = '')
+      or (not IsSameExePath(AddBackslash(ExtractFileDir(ExeNorm)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}'))
+      or (not IsUninstallerExeName(ExtractFileName(ExeNorm))) then
+      Exit;
+  end;
+
+  QuietNorm := '';
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QuietUninstallString', QuietStr) and (Trim(QuietStr) <> '') then
+  begin
+    QuietNorm := NormalizeFullPath(ExtractExeFromCommand(QuietStr));
+    if (QuietNorm <> '')
+      and ((not IsSameExePath(AddBackslash(ExtractFileDir(QuietNorm)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}'))
+           or (not IsUninstallerExeName(ExtractFileName(QuietNorm)))) then
+      Exit;
+  end;
+
+  HaveAnyOwnedHint := (ExeNorm <> '') or (QuietNorm <> '');
+  if not HaveAnyOwnedHint then
+  begin
+    if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'InstallLocation', Loc) and (Trim(Loc) <> '') then
+      HaveAnyOwnedHint := IsSameExePath(AddBackslash(Loc) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}');
+    if (not HaveAnyOwnedHint) and RegQueryStringValue(RegRoot, UninstallRegSubkey, 'Inno Setup: App Path', AppPathVal) and (Trim(AppPathVal) <> '') then
+      HaveAnyOwnedHint := IsSameExePath(AddBackslash(AppPathVal) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}');
+    if (not HaveAnyOwnedHint) and RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerDir', CleanDirVal) and (Trim(CleanDirVal) <> '') then
+      HaveAnyOwnedHint := IsSameExePath(AddBackslash(CleanDirVal) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}');
+  end;
+  if not HaveAnyOwnedHint then Exit;
+
+  if ExeNorm = '' then
+  begin
+    if QuietNorm <> '' then
+      ExeNorm := QuietNorm
+    else
+      ExeNorm := AddBackslash(AppNorm) + 'unins000.exe';
+  end;
 
   BaseNoExt := Copy(ExeNorm, 1, Length(ExeNorm) - 4);
   UninsExe := ExeNorm;
@@ -1642,6 +1968,7 @@ end;
 
 function ResolveOwnedQislandUninstallerInRoot(const AppNorm: String; RegRoot: Integer; var UninsExe, UninsDat, UninsMsg: String): Boolean;
 var
+  UninsStr: String;
   RawOut, StreamOut: AnsiString;
   NumRecs, CodeCnt: Integer;
   HasLegacy: Boolean;
@@ -1649,6 +1976,8 @@ var
 begin
   Result := False;
   if not FindExistingQislandUninstallerCandidateInRoot(AppNorm, RegRoot, UninsExe, UninsDat, UninsMsg) then Exit;
+  if not RegQueryStringValue(RegRoot, UninstallRegSubkey, 'UninstallString', UninsStr) then Exit;
+  if not IsSameExePath(ExtractExeFromCommand(UninsStr), UninsExe) then Exit;
   if (not FileExists(UninsExe)) or (not FileExists(UninsDat)) then Exit;
   if not ParseAndVerifyDatLog(UninsDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then Exit;
   Result := True;
@@ -1672,12 +2001,86 @@ begin
   Result := False;
 end;
 
+function WriteManifestEntriesAtomic(const AppNorm: String; const Entries: TManifestEntryList; const VersionTag: String): Boolean;
+var
+  AppRootPrefix, ManifestPath, TmpPath, BakPath, RelOut: String;
+  I, MatchLen: Integer;
+  JsonLines: TArrayOfString;
+  VerifyEntries: TManifestEntryList;
+begin
+  Result := False;
+  AppRootPrefix := AddBackslash(AppNorm);
+  ManifestPath := AppRootPrefix + InstallManifestName;
+  MatchLen := GetArrayLength(Entries);
+
+  SetArrayLength(JsonLines, MatchLen + 6);
+  JsonLines[0] := '{';
+  JsonLines[1] := '  "format": "qisland-files/1",';
+  JsonLines[2] := '  "version": "' + JsonEscapeStr(VersionTag) + '",';
+  JsonLines[3] := '  "files": [';
+  for I := 0 to MatchLen - 1 do
+  begin
+    RelOut := Copy(Entries[I].FullPath, Length(AppRootPrefix) + 1, Length(Entries[I].FullPath) - Length(AppRootPrefix));
+    if I < MatchLen - 1 then
+      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + Entries[I].Sha256 + '"},'
+    else
+      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + Entries[I].Sha256 + '"}';
+  end;
+  JsonLines[4 + MatchLen] := '  ]';
+  JsonLines[5 + MatchLen] := '}';
+
+  TmpPath := CreateUniqueStagingPath(AppNorm, '.qisland-manifest-tmp-', '.json');
+  if TmpPath = '' then Exit;
+  if (not SaveAndVerifyUtf8Lines(TmpPath, JsonLines))
+    or (not LoadUninstallManifestFromFile(TmpPath, AppNorm, VerifyEntries)) then
+  begin
+    DeleteFile(TmpPath);
+    Exit;
+  end;
+
+  BakPath := '';
+  if FileExists(ManifestPath) then
+  begin
+    BakPath := CreateUniqueStagingPath(AppNorm, '.qisland-manifest-bak-', '.bak');
+    if BakPath = '' then
+    begin
+      DeleteFile(TmpPath);
+      Exit;
+    end;
+    if not RenameFile(ManifestPath, BakPath) then
+    begin
+      DeleteFile(TmpPath);
+      Exit;
+    end;
+  end;
+
+  if RenameFile(TmpPath, ManifestPath) then
+  begin
+    if LoadUninstallManifestFromFile(ManifestPath, AppNorm, VerifyEntries) then
+    begin
+      if (BakPath <> '') and FileExists(BakPath) then DeleteFile(BakPath);
+      Result := True;
+    end
+    else
+    begin
+      DeleteFile(ManifestPath);
+      if (BakPath <> '') and FileExists(BakPath) then
+        RenameFile(BakPath, ManifestPath);
+    end;
+  end
+  else
+  begin
+    DeleteFile(TmpPath);
+    if (BakPath <> '') and FileExists(BakPath) and (not FileExists(ManifestPath)) then
+      RenameFile(BakPath, ManifestPath);
+  end;
+end;
+
 function EnsureManifestFromCandidates(const AppNorm: String; const FileCandidates: TArrayOfString): Boolean;
 var
-  AppRootPrefix, ManifestPath, TmpPath, BakPath, CandFull, RelCand, ResolvedFull, Sha, BaseName, RelOut: String;
+  AppRootPrefix, ManifestPath, CandFull, RelCand, ResolvedFull, Sha, BaseName: String;
   I, ExistingCount, MatchLen: Integer;
   AddedNew: Boolean;
-  JsonLines: TArrayOfString;
 begin
   Result := False;
   AppRootPrefix := AddBackslash(AppNorm);
@@ -1702,10 +2105,10 @@ begin
       begin
         BaseName := Lowercase(ExtractFileName(ResolvedFull));
         if IsUninstallerSidecarFile(BaseName) or (BaseName = InstallManifestName) then Continue;
+        if HasReparsePointInSubpath(AppNorm, ResolvedFull) then Continue;
         if FileExists(ResolvedFull) and (not ContainsManifestEntry(ResolvedFull)) then
         begin
-          Sha := Lowercase(GetSHA256OfFile(ResolvedFull));
-          if IsValidSha256Hex(Sha) then
+          if TrySafeSha256(ResolvedFull, Sha) then
           begin
             AppendManifestEntry(ResolvedFull, Sha);
             AddedNew := True;
@@ -1730,56 +2133,7 @@ begin
     Exit;
   end;
 
-  SetArrayLength(JsonLines, MatchLen + 6);
-  JsonLines[0] := '{';
-  JsonLines[1] := '  "format": "qisland-files/1",';
-  JsonLines[2] := '  "version": "5.2.0-migrated",';
-  JsonLines[3] := '  "files": [';
-  for I := 0 to MatchLen - 1 do
-  begin
-    RelOut := Copy(UninstallManifestEntries[I].FullPath, Length(AppRootPrefix) + 1, Length(UninstallManifestEntries[I].FullPath) - Length(AppRootPrefix));
-    if I < MatchLen - 1 then
-      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"},'
-    else
-      JsonLines[4 + I] := '    {"path": "' + JsonEscapeStr(RelOut) + '", "sha256": "' + UninstallManifestEntries[I].Sha256 + '"}';
-  end;
-  JsonLines[4 + MatchLen] := '  ]';
-  JsonLines[5 + MatchLen] := '}';
-
-  TmpPath := ManifestPath + '.tmp';
-  BakPath := ManifestPath + '.bak';
-  if FileExists(TmpPath) then DeleteFile(TmpPath);
-  if FileExists(BakPath) then DeleteFile(BakPath);
-  if not SaveStringsToUTF8File(TmpPath, JsonLines, False) then
-  begin
-    DeleteFile(TmpPath);
-    SetArrayLength(UninstallManifestEntries, 0);
-    UninstallManifestValid := False;
-    Exit;
-  end;
-
-  if FileExists(ManifestPath) then
-  begin
-    if not RenameFile(ManifestPath, BakPath) then
-    begin
-      DeleteFile(TmpPath);
-      SetArrayLength(UninstallManifestEntries, 0);
-      UninstallManifestValid := False;
-      Exit;
-    end;
-  end;
-  if RenameFile(TmpPath, ManifestPath) then
-  begin
-    if FileExists(BakPath) then DeleteFile(BakPath);
-    LoadUninstallManifest();
-    Result := UninstallManifestValid;
-  end
-  else
-  begin
-    DeleteFile(TmpPath);
-    if FileExists(BakPath) and (not FileExists(ManifestPath)) then
-      RenameFile(BakPath, ManifestPath);
-  end;
+  Result := WriteManifestEntriesAtomic(AppNorm, UninstallManifestEntries, '5.2.0-migrated');
   SetArrayLength(UninstallManifestEntries, 0);
   UninstallManifestValid := False;
 end;
@@ -1791,9 +2145,8 @@ var
 begin
   Result := False;
   if TotalLen <= 0 then Exit;
-  if FileExists(FilePath) then
-    if not DeleteFile(FilePath) then Exit;
-  H := CreateFileW(FilePath, $40000000, 0, 0, 2, $80, 0);
+  if FileExists(FilePath) or DirExists(FilePath) then Exit;
+  H := CreateFileW(FilePath, $40000000, 0, 0, 1, $80, 0);
   if (H = 0) or (H = INVALID_HANDLE_VALUE_U32) or (H = THandle(-1)) then Exit;
   try
     if WriteFileBytes(H, Data[0], DWORD(TotalLen), Written, 0) then
@@ -1930,12 +2283,29 @@ begin
   RegDeleteValue(RegRoot, UninstallRegSubkey, 'QislandUninstallerClean');
 end;
 
-function CleanupOrphanedOwnedUninstallers(const AppNorm, KeepDatPath: String): Boolean;
+function IsExeReferencedInRootEntrypoints(const ExePath: String; RegRoot: Integer): Boolean;
+var
+  UninsStr, QuietStr: String;
+begin
+  Result := False;
+  if ExePath = '' then Exit;
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'UninstallString', UninsStr) then
+    if IsSameExePath(ExtractExeFromCommand(UninsStr), ExePath) then begin Result := True; Exit; end;
+  if RegQueryStringValue(RegRoot, UninstallRegSubkey, 'QuietUninstallString', QuietStr) then
+    if IsSameExePath(ExtractExeFromCommand(QuietStr), ExePath) then begin Result := True; Exit; end;
+end;
+
+function IsExeReferencedByAnyEntrypoint(const ExePath: String): Boolean;
+begin
+  Result := IsExeReferencedInRootEntrypoints(ExePath, HKCU) or IsExeReferencedInRootEntrypoints(ExePath, HKLM);
+end;
+
+function CleanupOrphanedOwnedUninstallers(const AppNorm, KeepExePath, KeepDatPath, KnownPriorExe: String): Boolean;
 var
   I, NumRecs, CodeCnt: Integer;
   NumStr, CandDat, CandExe, CandMsg: String;
   RawOut, StreamOut: AnsiString;
-  HasLegacy: Boolean;
+  HasLegacy, OwnedOrphan: Boolean;
   Cands: TArrayOfString;
 begin
   Result := True;
@@ -1943,18 +2313,50 @@ begin
   begin
     NumStr := IntToStr(I);
     while Length(NumStr) < 3 do NumStr := '0' + NumStr;
+    CandExe := AddBackslash(AppNorm) + 'unins' + NumStr + '.exe';
     CandDat := AddBackslash(AppNorm) + 'unins' + NumStr + '.dat';
-    if not FileExists(CandDat) then Continue;
-    if IsSameExePath(CandDat, KeepDatPath) then Continue;
-    if ParseAndVerifyDatLog(CandDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands) then
+    CandMsg := AddBackslash(AppNorm) + 'unins' + NumStr + '.msg';
+    if (not FileExists(CandDat)) and (not FileExists(CandExe)) and (not FileExists(CandMsg)) then Continue;
+    if IsSameExePath(CandDat, KeepDatPath) or IsSameExePath(CandExe, KeepExePath) then Continue;
+    if IsExeReferencedByAnyEntrypoint(CandExe) then Continue;
+
+    OwnedOrphan := False;
+    if FileExists(CandDat) then
+      OwnedOrphan := ParseAndVerifyDatLog(CandDat, RawOut, StreamOut, NumRecs, CodeCnt, HasLegacy, Cands)
+    else if (KnownPriorExe <> '') and IsSameExePath(CandExe, KnownPriorExe) then
+      OwnedOrphan := True;
+
+    if OwnedOrphan then
     begin
-      CandExe := AddBackslash(AppNorm) + 'unins' + NumStr + '.exe';
-      CandMsg := AddBackslash(AppNorm) + 'unins' + NumStr + '.msg';
-      if not DeleteFile(CandDat) then Result := False;
+      if FileExists(CandDat) and (not DeleteFile(CandDat)) then Result := False;
       if FileExists(CandExe) and (not DeleteFile(CandExe)) then Result := False;
       if FileExists(CandMsg) and (not DeleteFile(CandMsg)) then Result := False;
     end;
   end;
+end;
+
+function GetPersistentRecoveryDir(const AppNorm: String): String;
+var
+  Key: String;
+begin
+  Result := '';
+  if AppNorm = '' then Exit;
+  Key := Copy(Lowercase(GetSHA256OfString('{#AppIdGuid}|' + Uppercase(AppNorm))), 1, 16);
+  Result := AddBackslash(DataDir()) + 'install-recovery\' + Key;
+end;
+
+procedure CleanupPersistentRecoveryDir(const RecDir: String);
+var
+  JournalPath: String;
+begin
+  if RecDir = '' then Exit;
+  JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
+  if (PreRollbackBakExe <> '') and FileExists(PreRollbackBakExe) then DeleteFile(PreRollbackBakExe);
+  if (PreRollbackBakDat <> '') and FileExists(PreRollbackBakDat) then DeleteFile(PreRollbackBakDat);
+  if (PreRollbackBakMsg <> '') and FileExists(PreRollbackBakMsg) then DeleteFile(PreRollbackBakMsg);
+  if (PreRollbackBakManifest <> '') and FileExists(PreRollbackBakManifest) then DeleteFile(PreRollbackBakManifest);
+  if FileExists(JournalPath) then DeleteFile(JournalPath);
+  if DirExists(RecDir) then RemoveDir(RecDir);
 end;
 
 procedure ResetPreRollbackSnapshot();
@@ -1962,6 +2364,10 @@ begin
   PreRollbackValid := False;
   PreRollbackRoot := HKCU;
   PreRollbackAppDir := '';
+  PreRollbackRecoveryDir := '';
+  PreRollbackPhase := '';
+  PreRollbackHadExe := False;
+  PreRollbackHadDat := False;
   PreRollbackExe := '';
   PreRollbackDat := '';
   PreRollbackMsg := '';
@@ -1985,7 +2391,7 @@ begin
   SetArrayLength(PreRollbackRegItems, 0);
 end;
 
-function RegHasCleanOneInBackup(const Items: array of TRegBackupItem): Boolean;
+function RegHasCleanOneInBackup(const Items: TRegBackupItemList): Boolean;
 var
   I: Integer;
 begin
@@ -2002,36 +2408,290 @@ begin
   end;
 end;
 
-procedure CleanupPreRollbackBakFiles(const BakDir: String);
-begin
-  if (PreRollbackBakExe <> '') and FileExists(PreRollbackBakExe) then DeleteFile(PreRollbackBakExe);
-  if (PreRollbackBakDat <> '') and FileExists(PreRollbackBakDat) then DeleteFile(PreRollbackBakDat);
-  if (PreRollbackBakMsg <> '') and FileExists(PreRollbackBakMsg) then DeleteFile(PreRollbackBakMsg);
-  if (PreRollbackBakManifest <> '') and FileExists(PreRollbackBakManifest) then DeleteFile(PreRollbackBakManifest);
-  if (BakDir <> '') and DirExists(BakDir) then RemoveDir(BakDir);
-end;
-
-function TrySafeSha256(const FilePath: String; var ShaOut: String): Boolean;
+function WritePersistentRecoveryJournal(const RecDir, PhaseVal, FailedList: String): Boolean;
+var
+  Lines: TArrayOfString;
+  RootName, JournalPath: String;
+  I, BaseIdx: Integer;
 begin
   Result := False;
-  ShaOut := '';
-  if (FilePath = '') or (not FileExists(FilePath)) then Exit;
-  try
-    ShaOut := Lowercase(GetSHA256OfFile(FilePath));
-    Result := IsValidSha256Hex(ShaOut);
-  except
-    ShaOut := '';
-    Result := False;
+  if RecDir = '' then Exit;
+  if not ForceDirectories(RecDir) then Exit;
+  if PreRollbackRoot = HKLM then RootName := 'HKLM' else RootName := 'HKCU';
+  BaseIdx := 22;
+  SetArrayLength(Lines, BaseIdx + GetArrayLength(PreRollbackRegItems));
+  Lines[0] := 'Format=qisland-recovery/1';
+  Lines[1] := 'AppId=' + '{#AppIdGuid}';
+  Lines[2] := 'AppDir=' + EscapeLineField(PreRollbackAppDir);
+  Lines[3] := 'Phase=' + EscapeLineField(PhaseVal);
+  Lines[4] := 'RegRoot=' + RootName;
+  Lines[5] := 'ExePath=' + EscapeLineField(PreRollbackExe);
+  Lines[6] := 'DatPath=' + EscapeLineField(PreRollbackDat);
+  Lines[7] := 'MsgPath=' + EscapeLineField(PreRollbackMsg);
+  if PreRollbackHadExe then Lines[8] := 'HadExe=1' else Lines[8] := 'HadExe=0';
+  Lines[9] := 'ExeSha256=' + PreRollbackExeSha256;
+  Lines[10] := 'BakExeName=' + EscapeLineField(ExtractFileName(PreRollbackBakExe));
+  if PreRollbackHadDat then Lines[11] := 'HadDat=1' else Lines[11] := 'HadDat=0';
+  Lines[12] := 'DatSha256=' + PreRollbackDatSha256;
+  Lines[13] := 'BakDatName=' + EscapeLineField(ExtractFileName(PreRollbackBakDat));
+  if PreRollbackHadMsg then Lines[14] := 'HadMsg=1' else Lines[14] := 'HadMsg=0';
+  Lines[15] := 'MsgSha256=' + PreRollbackMsgSha256;
+  Lines[16] := 'BakMsgName=' + EscapeLineField(ExtractFileName(PreRollbackBakMsg));
+  if PreRollbackHadManifest then Lines[17] := 'HadManifest=1' else Lines[17] := 'HadManifest=0';
+  Lines[18] := 'ManifestSha256=' + PreRollbackManifestSha256;
+  Lines[19] := 'BakManifestName=' + EscapeLineField(ExtractFileName(PreRollbackBakManifest));
+  if PreRollbackHadCleanOne then Lines[20] := 'HadCleanOne=1' else Lines[20] := 'HadCleanOne=0';
+  Lines[21] := 'FailedItems=' + EscapeLineField(FailedList);
+  for I := 0 to GetArrayLength(PreRollbackRegItems) - 1 do
+  begin
+    if PreRollbackRegItems[I].IsDWord then
+      Lines[BaseIdx + I] := 'RegItem=DWORD|' + EscapeLineField(PreRollbackRegItems[I].Name) + '|' + IntToStr(PreRollbackRegItems[I].DWordVal)
+    else
+      Lines[BaseIdx + I] := 'RegItem=SZ|' + EscapeLineField(PreRollbackRegItems[I].Name) + '|' + EscapeLineField(PreRollbackRegItems[I].StrVal);
   end;
+  JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
+  if SaveUtf8LinesAtomic(RecDir, JournalPath, Lines) then
+  begin
+    PreRollbackPhase := PhaseVal;
+    Result := True;
+  end;
+end;
+
+function LoadPersistentRecoverySnapshot(const RecDir, ExpectedAppNorm: String; var PhaseOut, ErrDetail: String): Boolean;
+var
+  JournalPath, Content, Line, Key, Val, Rest, KindStr, NameStr, ValStr: String;
+  BakExeName, BakDatName, BakMsgName, BakManifestName, RootName, AppIdRead, ActualSha: String;
+  Lines: TArrayOfString;
+  I, EqPos, Pipe1, Pipe2, RegCnt, DVal: Integer;
+  VerifyRaw, VerifyStream: AnsiString;
+  VerifyNum, VerifyCode: Integer;
+  VerifyLegacy: Boolean;
+  VerifyCands: TArrayOfString;
+begin
+  Result := False;
+  PhaseOut := '';
+  ErrDetail := '';
+  ResetPreRollbackSnapshot();
+  JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
+  if not FileExists(JournalPath) then
+  begin
+    ErrDetail := 'missing recovery journal';
+    Exit;
+  end;
+  if not ReadUtf8FileText(JournalPath, Content) then
+  begin
+    ErrDetail := 'cannot read recovery journal';
+    Exit;
+  end;
+  SplitNonEmptyLines(Content, Lines);
+  if GetArrayLength(Lines) < 22 then
+  begin
+    ErrDetail := 'truncated recovery journal';
+    Exit;
+  end;
+
+  AppIdRead := '';
+  RootName := '';
+  BakExeName := '';
+  BakDatName := '';
+  BakMsgName := '';
+  BakManifestName := '';
+  RegCnt := 0;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[I];
+    EqPos := Pos('=', Line);
+    if EqPos <= 1 then Continue;
+    Key := Copy(Line, 1, EqPos - 1);
+    Val := Copy(Line, EqPos + 1, Length(Line) - EqPos);
+    if Key = 'Format' then begin if Val <> 'qisland-recovery/1' then begin ErrDetail := 'unknown recovery journal format'; Exit; end; end
+    else if Key = 'AppId' then AppIdRead := Val
+    else if Key = 'AppDir' then PreRollbackAppDir := UnescapeLineField(Val)
+    else if Key = 'Phase' then PhaseOut := UnescapeLineField(Val)
+    else if Key = 'RegRoot' then RootName := Val
+    else if Key = 'ExePath' then PreRollbackExe := UnescapeLineField(Val)
+    else if Key = 'DatPath' then PreRollbackDat := UnescapeLineField(Val)
+    else if Key = 'MsgPath' then PreRollbackMsg := UnescapeLineField(Val)
+    else if Key = 'HadExe' then PreRollbackHadExe := (Val = '1')
+    else if Key = 'ExeSha256' then PreRollbackExeSha256 := Val
+    else if Key = 'BakExeName' then BakExeName := UnescapeLineField(Val)
+    else if Key = 'HadDat' then PreRollbackHadDat := (Val = '1')
+    else if Key = 'DatSha256' then PreRollbackDatSha256 := Val
+    else if Key = 'BakDatName' then BakDatName := UnescapeLineField(Val)
+    else if Key = 'HadMsg' then PreRollbackHadMsg := (Val = '1')
+    else if Key = 'MsgSha256' then PreRollbackMsgSha256 := Val
+    else if Key = 'BakMsgName' then BakMsgName := UnescapeLineField(Val)
+    else if Key = 'HadManifest' then PreRollbackHadManifest := (Val = '1')
+    else if Key = 'ManifestSha256' then PreRollbackManifestSha256 := Val
+    else if Key = 'BakManifestName' then BakManifestName := UnescapeLineField(Val)
+    else if Key = 'HadCleanOne' then PreRollbackHadCleanOne := (Val = '1')
+    else if Key = 'RegItem' then
+    begin
+      Pipe1 := Pos('|', Val);
+      if Pipe1 <= 1 then begin ErrDetail := 'invalid reg item in recovery journal'; Exit; end;
+      KindStr := Copy(Val, 1, Pipe1 - 1);
+      Rest := Copy(Val, Pipe1 + 1, Length(Val) - Pipe1);
+      Pipe2 := Pos('|', Rest);
+      if Pipe2 <= 1 then begin ErrDetail := 'invalid reg item name in recovery journal'; Exit; end;
+      NameStr := UnescapeLineField(Copy(Rest, 1, Pipe2 - 1));
+      ValStr := Copy(Rest, Pipe2 + 1, Length(Rest) - Pipe2);
+      SetArrayLength(PreRollbackRegItems, RegCnt + 1);
+      PreRollbackRegItems[RegCnt].Name := NameStr;
+      if KindStr = 'DWORD' then
+      begin
+        DVal := StrToIntDef(ValStr, -1);
+        if (DVal < 0) and (ValStr <> IntToStr(DVal)) then begin ErrDetail := 'invalid dword in recovery journal'; Exit; end;
+        PreRollbackRegItems[RegCnt].IsDWord := True;
+        PreRollbackRegItems[RegCnt].DWordVal := DWORD(DVal);
+      end
+      else
+      begin
+        PreRollbackRegItems[RegCnt].IsDWord := False;
+        PreRollbackRegItems[RegCnt].StrVal := UnescapeLineField(ValStr);
+      end;
+      RegCnt := RegCnt + 1;
+    end;
+  end;
+
+  if (CompareText(AppIdRead, '{#AppIdGuid}') <> 0)
+    or (not IsSameExePath(AddBackslash(PreRollbackAppDir) + '{#AppExe}', AddBackslash(ExpectedAppNorm) + '{#AppExe}'))
+    or (RegCnt = 0)
+    or (PreRollbackExe = '')
+    or (PreRollbackDat = '') then
+  begin
+    ErrDetail := 'recovery journal ownership mismatch';
+    Exit;
+  end;
+  if RootName = 'HKLM' then PreRollbackRoot := HKLM else PreRollbackRoot := HKCU;
+
+  if PreRollbackHadExe then
+  begin
+    if BakExeName = '' then begin ErrDetail := 'missing backed up exe name'; Exit; end;
+    PreRollbackBakExe := AddBackslash(RecDir) + BakExeName;
+    if (not TrySafeSha256(PreRollbackBakExe, ActualSha)) or (ActualSha <> PreRollbackExeSha256) then
+    begin
+      ErrDetail := 'backed up uninstaller exe failed verification';
+      Exit;
+    end;
+  end;
+  if PreRollbackHadDat then
+  begin
+    if BakDatName = '' then begin ErrDetail := 'missing backed up dat name'; Exit; end;
+    PreRollbackBakDat := AddBackslash(RecDir) + BakDatName;
+    if (not TrySafeSha256(PreRollbackBakDat, ActualSha)) or (ActualSha <> PreRollbackDatSha256)
+      or (not ParseAndVerifyDatLog(PreRollbackBakDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands)) then
+    begin
+      ErrDetail := 'backed up uninstall log failed verification';
+      Exit;
+    end;
+  end;
+  if PreRollbackHadMsg then
+  begin
+    if BakMsgName = '' then begin ErrDetail := 'missing backed up msg name'; Exit; end;
+    PreRollbackBakMsg := AddBackslash(RecDir) + BakMsgName;
+    if (not TrySafeSha256(PreRollbackBakMsg, ActualSha)) or (ActualSha <> PreRollbackMsgSha256) then
+    begin
+      ErrDetail := 'backed up msg file failed verification';
+      Exit;
+    end;
+  end;
+  if PreRollbackHadManifest then
+  begin
+    if BakManifestName = '' then begin ErrDetail := 'missing backed up manifest name'; Exit; end;
+    PreRollbackBakManifest := AddBackslash(RecDir) + BakManifestName;
+    if (not TrySafeSha256(PreRollbackBakManifest, ActualSha)) or (ActualSha <> PreRollbackManifestSha256) then
+    begin
+      ErrDetail := 'backed up manifest failed verification';
+      Exit;
+    end;
+  end;
+
+  { Unused locals check avoidance }
+  VerifyRaw := PreRollbackParsedRaw;
+  VerifyStream := PreRollbackParsedStream;
+  VerifyNum := PreRollbackNumRecs;
+  VerifyCode := PreRollbackCodeCnt;
+  VerifyLegacy := PreRollbackHasLegacy;
+  VerifyCands := PreRollbackFileCands;
+
+  PreRollbackRecoveryDir := RecDir;
+  PreRollbackPhase := PhaseOut;
+  PreRollbackValid := True;
+  Result := True;
+end;
+
+function CheckExistingTargetFilesReadable(const AppNorm, ExePath, DatPath: String; var ErrDetail: String): Boolean;
+var
+  DummySha, ManifestPath, RegExe, RegDat, UninsStr, QuietStr: String;
+  RootToCheck: Integer;
+begin
+  Result := False;
+  ErrDetail := '';
+  if (ExePath <> '') and FileExists(ExePath) then
+    if not TrySafeSha256(ExePath, DummySha) then
+    begin
+      ErrDetail := 'existing uninstaller exe is locked or unreadable: ' + ExtractFileName(ExePath);
+      Exit;
+    end;
+  if (DatPath <> '') and FileExists(DatPath) then
+    if not TrySafeSha256(DatPath, DummySha) then
+    begin
+      ErrDetail := 'existing uninstall log is locked or unreadable: ' + ExtractFileName(DatPath);
+      Exit;
+    end;
+  ManifestPath := AddBackslash(AppNorm) + InstallManifestName;
+  if FileExists(ManifestPath) then
+    if not TrySafeSha256(ManifestPath, DummySha) then
+    begin
+      ErrDetail := 'existing manifest is locked or unreadable: ' + InstallManifestName;
+      Exit;
+    end;
+
+  for RootToCheck := 0 to 1 do
+  begin
+    if RootToCheck = 0 then
+    begin
+      if RegQueryStringValue(HKCU, UninstallRegSubkey, 'UninstallString', UninsStr) then
+      begin
+        RegExe := NormalizeFullPath(ExtractExeFromCommand(UninsStr));
+        if (RegExe <> '') and IsSameExePath(AddBackslash(ExtractFileDir(RegExe)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then
+        begin
+          if FileExists(RegExe) and (not TrySafeSha256(RegExe, DummySha)) then begin ErrDetail := 'active uninstaller exe locked: ' + ExtractFileName(RegExe); Exit; end;
+          RegDat := Copy(RegExe, 1, Length(RegExe) - 4) + '.dat';
+          if FileExists(RegDat) and (not TrySafeSha256(RegDat, DummySha)) then begin ErrDetail := 'active uninstall log locked: ' + ExtractFileName(RegDat); Exit; end;
+        end;
+      end;
+      if RegQueryStringValue(HKCU, UninstallRegSubkey, 'QuietUninstallString', QuietStr) then
+      begin
+        RegExe := NormalizeFullPath(ExtractExeFromCommand(QuietStr));
+        if (RegExe <> '') and IsSameExePath(AddBackslash(ExtractFileDir(RegExe)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then
+          if FileExists(RegExe) and (not TrySafeSha256(RegExe, DummySha)) then begin ErrDetail := 'active quiet uninstaller exe locked: ' + ExtractFileName(RegExe); Exit; end;
+      end;
+    end
+    else
+    begin
+      if RegQueryStringValue(HKLM, UninstallRegSubkey, 'UninstallString', UninsStr) then
+      begin
+        RegExe := NormalizeFullPath(ExtractExeFromCommand(UninsStr));
+        if (RegExe <> '') and IsSameExePath(AddBackslash(ExtractFileDir(RegExe)) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}') then
+        begin
+          if FileExists(RegExe) and (not TrySafeSha256(RegExe, DummySha)) then begin ErrDetail := 'active HKLM uninstaller exe locked: ' + ExtractFileName(RegExe); Exit; end;
+          RegDat := Copy(RegExe, 1, Length(RegExe) - 4) + '.dat';
+          if FileExists(RegDat) and (not TrySafeSha256(RegDat, DummySha)) then begin ErrDetail := 'active HKLM uninstall log locked: ' + ExtractFileName(RegDat); Exit; end;
+        end;
+      end;
+    end;
+  end;
+  Result := True;
 end;
 
 function SnapshotPreInstallState(const AppNorm: String; OldRoot: Integer; const OldExe, OldDat, OldMsg: String; var ErrDetail: String): Boolean;
 var
   Names, VerifyCands: TArrayOfString;
   I, Count, VerifyNum, VerifyCode: Integer;
-  S, BakDir, ManifestPath, OrigSha, VerifySha, UninsStrVal, QuietStrVal: String;
+  S, RecDir, ManifestPath, OrigSha, VerifySha, UninsStrVal, QuietStrVal: String;
   D: Cardinal;
-  SawUnins, HadQuietName, SawQuiet, VerifyLegacy: Boolean;
+  SawUnins, HadQuietName, SawQuiet, VerifyLegacy, ExeExists, DatExists: Boolean;
   VerifyRaw, VerifyStream: AnsiString;
 begin
   Result := False;
@@ -2042,20 +2702,16 @@ begin
     ErrDetail := 'invalid pre-install path arguments';
     Exit;
   end;
-  if not FileExists(OldExe) then
+
+  ExeExists := FileExists(OldExe);
+  DatExists := FileExists(OldDat);
+  if DatExists then
   begin
-    ErrDetail := 'missing uninstaller executable: ' + ExtractFileName(OldExe);
-    Exit;
-  end;
-  if not FileExists(OldDat) then
-  begin
-    ErrDetail := 'missing uninstall log: ' + ExtractFileName(OldDat);
-    Exit;
-  end;
-  if not ParseAndVerifyDatLog(OldDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands) then
-  begin
-    ErrDetail := 'cannot read or verify uninstall log: ' + ExtractFileName(OldDat);
-    Exit;
+    if not ParseAndVerifyDatLog(OldDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands) then
+    begin
+      ErrDetail := 'cannot read or verify uninstall log: ' + ExtractFileName(OldDat);
+      Exit;
+    end;
   end;
 
   if not RegGetValueNames(OldRoot, UninstallRegSubkey, Names) then
@@ -2101,63 +2757,79 @@ begin
     end;
   end;
 
-  if (Count = 0) or (not SawUnins) or (not IsSameExePath(ExtractExeFromCommand(UninsStrVal), OldExe)) then
+  if Count = 0 then
   begin
-    ErrDetail := 'cannot snapshot UninstallString registry value';
+    ErrDetail := 'cannot snapshot uninstall registry values';
     Exit;
   end;
-  if HadQuietName and ((not SawQuiet) or (not IsSameExePath(ExtractExeFromCommand(QuietStrVal), OldExe))) then
+  if ExeExists and DatExists then
   begin
-    ErrDetail := 'cannot snapshot QuietUninstallString registry value';
+    if (not SawUnins) or (not IsSameExePath(ExtractExeFromCommand(UninsStrVal), OldExe)) then
+    begin
+      ErrDetail := 'cannot snapshot UninstallString registry value';
+      Exit;
+    end;
+    if HadQuietName and ((not SawQuiet) or (not IsSameExePath(ExtractExeFromCommand(QuietStrVal), OldExe))) then
+    begin
+      ErrDetail := 'cannot snapshot QuietUninstallString registry value';
+      Exit;
+    end;
+  end;
+
+  RecDir := GetPersistentRecoveryDir(AppNorm);
+  if (RecDir = '') or (not ForceDirectories(RecDir)) then
+  begin
+    ErrDetail := 'cannot create persistent recovery directory';
     Exit;
   end;
 
-  BakDir := AddBackslash(ExpandConstant('{tmp}')) + 'qisland-unins-bak';
-  if not ForceDirectories(BakDir) then
+  if ExeExists then
   begin
-    ErrDetail := 'cannot create backup directory in temp';
-    Exit;
+    PreRollbackHadExe := True;
+    PreRollbackBakExe := AddBackslash(RecDir) + ExtractFileName(OldExe);
+    if (not CopyFile(OldExe, PreRollbackBakExe, False))
+      or (not TrySafeSha256(OldExe, OrigSha))
+      or (not TrySafeSha256(PreRollbackBakExe, PreRollbackExeSha256))
+      or (PreRollbackExeSha256 <> OrigSha) then
+    begin
+      ErrDetail := 'cannot back up or verify uninstaller exe: ' + ExtractFileName(OldExe);
+      CleanupPersistentRecoveryDir(RecDir);
+      Exit;
+    end;
   end;
 
-  PreRollbackBakExe := AddBackslash(BakDir) + ExtractFileName(OldExe);
-  if (not CopyFile(OldExe, PreRollbackBakExe, False))
-    or (not TrySafeSha256(OldExe, OrigSha))
-    or (not TrySafeSha256(PreRollbackBakExe, PreRollbackExeSha256))
-    or (PreRollbackExeSha256 <> OrigSha) then
+  if DatExists then
   begin
-    ErrDetail := 'cannot back up or verify uninstaller exe: ' + ExtractFileName(OldExe);
-    CleanupPreRollbackBakFiles(BakDir);
-    Exit;
-  end;
-
-  PreRollbackBakDat := AddBackslash(BakDir) + ExtractFileName(OldDat);
-  if (not CopyFile(OldDat, PreRollbackBakDat, False))
-    or (not TrySafeSha256(OldDat, OrigSha))
-    or (not TrySafeSha256(PreRollbackBakDat, PreRollbackDatSha256))
-    or (PreRollbackDatSha256 <> OrigSha) then
-  begin
-    ErrDetail := 'cannot back up or verify uninstall log: ' + ExtractFileName(OldDat);
-    CleanupPreRollbackBakFiles(BakDir);
-    Exit;
-  end;
-  if not ParseAndVerifyDatLog(PreRollbackBakDat, VerifyRaw, VerifyStream, VerifyNum, VerifyCode, VerifyLegacy, VerifyCands) then
-  begin
-    ErrDetail := 'backup verify failed for ' + ExtractFileName(OldDat);
-    CleanupPreRollbackBakFiles(BakDir);
-    Exit;
+    PreRollbackHadDat := True;
+    PreRollbackBakDat := AddBackslash(RecDir) + ExtractFileName(OldDat);
+    if (not CopyFile(OldDat, PreRollbackBakDat, False))
+      or (not TrySafeSha256(OldDat, OrigSha))
+      or (not TrySafeSha256(PreRollbackBakDat, PreRollbackDatSha256))
+      or (PreRollbackDatSha256 <> OrigSha) then
+    begin
+      ErrDetail := 'cannot back up or verify uninstall log: ' + ExtractFileName(OldDat);
+      CleanupPersistentRecoveryDir(RecDir);
+      Exit;
+    end;
+    if not ParseAndVerifyDatLog(PreRollbackBakDat, VerifyRaw, VerifyStream, VerifyNum, VerifyCode, VerifyLegacy, VerifyCands) then
+    begin
+      ErrDetail := 'backup verify failed for ' + ExtractFileName(OldDat);
+      CleanupPersistentRecoveryDir(RecDir);
+      Exit;
+    end;
   end;
 
   if (OldMsg <> '') and FileExists(OldMsg) then
   begin
     PreRollbackHadMsg := True;
-    PreRollbackBakMsg := AddBackslash(BakDir) + ExtractFileName(OldMsg);
+    PreRollbackBakMsg := AddBackslash(RecDir) + ExtractFileName(OldMsg);
     if (not CopyFile(OldMsg, PreRollbackBakMsg, False))
       or (not TrySafeSha256(OldMsg, OrigSha))
       or (not TrySafeSha256(PreRollbackBakMsg, VerifySha))
       or (VerifySha <> OrigSha) then
     begin
       ErrDetail := 'cannot back up or verify message file: ' + ExtractFileName(OldMsg);
-      CleanupPreRollbackBakFiles(BakDir);
+      CleanupPersistentRecoveryDir(RecDir);
       Exit;
     end;
     PreRollbackMsgSha256 := VerifySha;
@@ -2167,14 +2839,14 @@ begin
   if FileExists(ManifestPath) then
   begin
     PreRollbackHadManifest := True;
-    PreRollbackBakManifest := AddBackslash(BakDir) + InstallManifestName;
+    PreRollbackBakManifest := AddBackslash(RecDir) + InstallManifestName;
     if (not CopyFile(ManifestPath, PreRollbackBakManifest, False))
       or (not TrySafeSha256(ManifestPath, OrigSha))
       or (not TrySafeSha256(PreRollbackBakManifest, VerifySha))
       or (VerifySha <> OrigSha) then
     begin
       ErrDetail := 'cannot back up or verify manifest: ' + InstallManifestName;
-      CleanupPreRollbackBakFiles(BakDir);
+      CleanupPersistentRecoveryDir(RecDir);
       Exit;
     end;
     PreRollbackManifestSha256 := VerifySha;
@@ -2182,17 +2854,26 @@ begin
 
   PreRollbackRoot := OldRoot;
   PreRollbackAppDir := AppNorm;
+  PreRollbackRecoveryDir := RecDir;
   PreRollbackExe := OldExe;
   PreRollbackDat := OldDat;
   PreRollbackMsg := OldMsg;
   PreRollbackHadCleanOne := RegHasCleanOneInBackup(PreRollbackRegItems);
+
+  if not WritePersistentRecoveryJournal(RecDir, 'snapshot', '') then
+  begin
+    ErrDetail := 'cannot persist or verify recovery journal';
+    CleanupPersistentRecoveryDir(RecDir);
+    Exit;
+  end;
+
   PreRollbackValid := True;
   Result := True;
 end;
 
 function PrepareRollbackSnapshotAndVerify(var ErrMsg: String): Boolean;
 var
-  AppNorm, OldExe, OldDat, OldMsg, ErrDetail: String;
+  AppNorm, OldExe, OldDat, OldMsg, ErrDetail, RecDir, JournalPath, PersistedPhase: String;
   OldRoot: Integer;
 begin
   Result := True;
@@ -2202,7 +2883,53 @@ begin
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   if AppNorm = '' then Exit;
 
-  if not FindExistingQislandUninstallerCandidate(AppNorm, OldRoot, OldExe, OldDat, OldMsg) then Exit;
+  RecDir := GetPersistentRecoveryDir(AppNorm);
+  JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
+  if (RecDir <> '') and FileExists(JournalPath) then
+  begin
+    if LoadPersistentRecoverySnapshot(RecDir, AppNorm, PersistedPhase, ErrDetail) then
+    begin
+      if (PersistedPhase = 'installing') or (PersistedPhase = 'postinstall') or (PersistedPhase = 'rolledback-incomplete') then
+      begin
+        if not CheckExistingTargetFilesReadable(AppNorm, PreRollbackExe, PreRollbackDat, ErrDetail) then
+        begin
+          ResetPreRollbackSnapshot();
+          ErrMsg := FmtMessage(CustomMessage('SnapshotFailed'), [ErrDetail]);
+          Log('Pending recovery takeover blocked by locked/unreadable file: ' + ErrDetail);
+          Result := False;
+          Exit;
+        end;
+        if PreRollbackHadExe and (not FileExists(PreRollbackExe)) and FileExists(PreRollbackBakExe) then
+          CopyFile(PreRollbackBakExe, PreRollbackExe, False);
+        if PreRollbackHadDat and FileExists(PreRollbackBakDat) then
+          if (not FileExists(PreRollbackDat)) or (not ParseAndVerifyDatLog(PreRollbackDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands)) then
+          begin
+            Log('Restoring corrupted or missing live uninstall log from persisted recovery snapshot before re-install: ' + PreRollbackDat);
+            CopyFile(PreRollbackBakDat, PreRollbackDat, False);
+          end;
+        PreInstallOwnedUninstaller := True;
+        Log('Adopted persisted recovery snapshot (phase=' + PersistedPhase + ', exe=' + PreRollbackExe + ', hadExe=' + IntToStr(Integer(PreRollbackHadExe)) + ', hadDat=' + IntToStr(Integer(PreRollbackHadDat)) + ')');
+        Exit;
+      end;
+      { Stale snapshot-only journal from an aborted pre-install run: verify live installation fresh below }
+      ResetPreRollbackSnapshot();
+    end
+    else
+    begin
+      { Persisted journal exists but cannot be read/verified: do NOT destroy it or proceed blindly }
+      ResetPreRollbackSnapshot();
+      ErrMsg := FmtMessage(CustomMessage('SnapshotFailed'), ['pending recovery state unreadable: ' + ErrDetail]);
+      Log('Existing recovery journal unreadable/corrupt (stopping before file copy): ' + ErrDetail);
+      Result := False;
+      Exit;
+    end;
+  end;
+
+  if not FindExistingQislandUninstallerCandidate(AppNorm, OldRoot, OldExe, OldDat, OldMsg) then
+  begin
+    if (RecDir <> '') and FileExists(JournalPath) then CleanupPersistentRecoveryDir(RecDir);
+    Exit;
+  end;
   PreInstallOwnedUninstaller := True;
 
   if not SnapshotPreInstallState(AppNorm, OldRoot, OldExe, OldDat, OldMsg, ErrDetail) then
@@ -2214,14 +2941,15 @@ begin
   end
   else
   begin
-    Log('Pre-install snapshot verified: exe=' + PreRollbackExe + ', dat=' + PreRollbackDat);
+    Log('Pre-install snapshot verified: exe=' + PreRollbackExe + ', dat=' + PreRollbackDat + ', hadExe=' + IntToStr(Integer(PreRollbackHadExe)) + ', hadDat=' + IntToStr(Integer(PreRollbackHadDat)));
   end;
 end;
 
 { 确认归属并已在 PrepareToInstall 保存完整回滚快照后，在此阶段仅补充迁移结构化文件记录 }
 procedure MigrateLegacyUninstallLog();
 var
-  AppNorm: String;
+  AppNorm, ManifestPath: String;
+  VerifyEntries: TManifestEntryList;
 begin
   LegacyLogResetOk := True;
   ManifestMigrationOk := True;
@@ -2235,34 +2963,63 @@ begin
     Exit;
   end;
 
-  if PreRollbackHasLegacy or (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, PreRollbackRoot)) then
-    ManifestMigrationOk := EnsureManifestFromCandidates(AppNorm, PreRollbackFileCands);
+  if PreRollbackHadDat then
+  begin
+    if PreRollbackHasLegacy or (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, PreRollbackRoot)) then
+      ManifestMigrationOk := EnsureManifestFromCandidates(AppNorm, PreRollbackFileCands);
+  end
+  else
+  begin
+    { Permanent missing .dat: preserve existing manifest if present and valid; never invent unverified entries }
+    ManifestPath := AddBackslash(AppNorm) + InstallManifestName;
+    if FileExists(ManifestPath) then
+      ManifestMigrationOk := LoadUninstallManifestFromFile(ManifestPath, AppNorm, VerifyEntries);
+  end;
 end;
 
 procedure CleanupFailedStagedUninstaller(const TmpDatPath, NewExe, NewDat, NewMsg: String);
+var
+  KeepNewFiles: Boolean;
 begin
-  if FileExists(TmpDatPath) then DeleteFile(TmpDatPath);
+  if (TmpDatPath <> '') and FileExists(TmpDatPath) then DeleteFile(TmpDatPath);
+  KeepNewFiles := (NewExe <> '') and IsExeReferencedByAnyEntrypoint(NewExe);
+  if KeepNewFiles then
+  begin
+    Log('Skipped deleting staged uninstaller files because an active registry entrypoint still references ' + NewExe);
+    Exit;
+  end;
   if (NewDat <> '') and FileExists(NewDat) then DeleteFile(NewDat);
   if (NewExe <> '') and FileExists(NewExe) then DeleteFile(NewExe);
   if (NewMsg <> '') and FileExists(NewMsg) then DeleteFile(NewMsg);
 end;
 
-procedure WriteUninstallerRecord();
+function WriteAndVerifyRegString(RegRoot: Integer; const ValueName, ValueData: String): Boolean;
+var
+  ReadBack: String;
+begin
+  Result := RegWriteStringValue(RegRoot, UninstallRegSubkey, ValueName, ValueData)
+    and RegQueryStringValue(RegRoot, UninstallRegSubkey, ValueName, ReadBack)
+    and (ReadBack = ValueData);
+end;
+
+function WriteUninstallerRecord(): Boolean;
 var
   AppNorm, ActExe, ActDat, ActMsg, NewExe, NewDat, NewMsg, TmpDatPath: String;
-  OrigUninsStr, OrigQuietStr, VerifyUninsStr, VerifyQuietStr, VerifyDatPath: String;
+  OrigUninsStr, OrigQuietStr, VerifyUninsStr, VerifyQuietStr, VerifyDatPath, ReadVer, ReadDir, ReadClean: String;
   ActRoot, NumRecs, CodeCnt, VerifyNumRecs, VerifyCodeCnt: Integer;
   RawOut, StreamOut, VerifyRaw, VerifyStream: AnsiString;
-  HasLegacy, VerifyHasLegacy, HadUnins, HadQuiet, QuietOk, NeedsSwitch, OrphanCleanOk: Boolean;
+  HasLegacy, VerifyHasLegacy, HadUnins, HadQuiet, QuietOk, NeedsSwitch, OrphanCleanOk, CleanRegOk: Boolean;
   Cands, VerifyCands: TArrayOfString;
 begin
+  Result := False;
+  LegacyLogResetOk := False;
   AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
   if AppNorm = '' then Exit;
 
   if not ResolveOwnedQislandUninstaller(AppNorm, ActRoot, ActExe, ActDat, ActMsg) then
   begin
-    ClearUninstallerRecordInRoot(HKCU);
-    ClearUninstallerRecordInRoot(HKLM);
+    { Ownership could not be confirmed: do NOT blindly delete HKCU/HKLM clean flags }
+    Log('WriteUninstallerRecord: could not resolve owned uninstaller for ' + AppNorm);
     Exit;
   end;
 
@@ -2284,14 +3041,18 @@ begin
   NeedsSwitch := HasLegacy or ((CodeCnt > 1) and (not IsCurrentCleanUninstallerRecordedInRoot(AppNorm, ActRoot)));
   if NeedsSwitch then
   begin
-    LegacyLogResetOk := False;
     if not FindNextFreeUninstallerSlot(AppNorm, NewExe, NewDat, NewMsg) then
     begin
       ClearUninstallerRecordInRoot(ActRoot);
       Exit;
     end;
 
-    TmpDatPath := AddBackslash(AppNorm) + 'qisland-unins-staged.tmp';
+    TmpDatPath := CreateUniqueStagingPath(AppNorm, '.qisland-unins-staged-', '.tmp');
+    if TmpDatPath = '' then
+    begin
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
     if not BuildAndWriteSanitizedDat(RawOut, StreamOut, NumRecs, CodeCnt, TmpDatPath) then
     begin
       CleanupFailedStagedUninstaller(TmpDatPath, '', '', '');
@@ -2331,43 +3092,62 @@ begin
 
     HadUnins := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
     HadQuiet := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
-    if (not RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', '"' + NewExe + '"'))
-      or (HadQuiet and (not RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', '"' + NewExe + '" /SILENT'))) then
+    if (not WriteAndVerifyRegString(ActRoot, 'UninstallString', '"' + NewExe + '"'))
+      or (not WriteAndVerifyRegString(ActRoot, 'QuietUninstallString', '"' + NewExe + '" /SILENT')) then
     begin
-      if HadUnins then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
-      if HadQuiet then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
+      if HadUnins then WriteAndVerifyRegString(ActRoot, 'UninstallString', OrigUninsStr);
+      if HadQuiet then WriteAndVerifyRegString(ActRoot, 'QuietUninstallString', OrigQuietStr)
+      else RegDeleteValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString');
       CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
       ClearUninstallerRecordInRoot(ActRoot);
       Exit;
     end;
 
-    QuietOk := (not HadQuiet)
-      or (RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr)
-          and IsSameExePath(ExtractExeFromCommand(VerifyQuietStr), NewExe));
+    QuietOk := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr)
+      and IsSilentCmdArgs(VerifyQuietStr, NewExe);
     if (not RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', VerifyUninsStr))
       or (not IsSameExePath(ExtractExeFromCommand(VerifyUninsStr), NewExe))
       or (not QuietOk) then
     begin
-      if HadUnins then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', OrigUninsStr);
-      if HadQuiet then RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', OrigQuietStr);
+      if HadUnins then WriteAndVerifyRegString(ActRoot, 'UninstallString', OrigUninsStr);
+      if HadQuiet then WriteAndVerifyRegString(ActRoot, 'QuietUninstallString', OrigQuietStr)
+      else RegDeleteValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString');
       CleanupFailedStagedUninstaller(TmpDatPath, NewExe, NewDat, NewMsg);
       ClearUninstallerRecordInRoot(ActRoot);
       Exit;
     end;
 
-    if FileExists(ActDat) then DeleteFile(ActDat);
-    if FileExists(ActExe) then DeleteFile(ActExe);
-    if FileExists(ActMsg) then DeleteFile(ActMsg);
+    if not IsExeReferencedByAnyEntrypoint(ActExe) then
+    begin
+      if FileExists(ActDat) then DeleteFile(ActDat);
+      if FileExists(ActExe) then DeleteFile(ActExe);
+      if FileExists(ActMsg) then DeleteFile(ActMsg);
+    end;
     ActExe := NewExe;
     ActDat := NewDat;
     ActMsg := NewMsg;
+  end
+  else
+  begin
+    { Ensure QuietUninstallString exists, matches ActExe, and has silent flag }
+    if (not RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr))
+      or (not IsSilentCmdArgs(VerifyQuietStr, ActExe)) then
+    begin
+      if not WriteAndVerifyRegString(ActRoot, 'QuietUninstallString', '"' + ActExe + '" /SILENT') then
+      begin
+        ClearUninstallerRecordInRoot(ActRoot);
+        Exit;
+      end;
+    end;
   end;
 
-  OrphanCleanOk := CleanupOrphanedOwnedUninstallers(AppNorm, ActDat);
-  HadQuiet := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr);
-  QuietOk := (not HadQuiet) or IsSameExePath(ExtractExeFromCommand(VerifyQuietStr), ActExe);
+  OrphanCleanOk := CleanupOrphanedOwnedUninstallers(AppNorm, ActExe, ActDat, PreRollbackExe);
+  QuietOk := RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QuietUninstallString', VerifyQuietStr)
+    and IsSilentCmdArgs(VerifyQuietStr, ActExe);
   LegacyLogResetOk := ResolveOwnedQislandUninstallerInRoot(AppNorm, ActRoot, NewExe, VerifyDatPath, NewMsg)
     and IsSameExePath(NewExe, ActExe)
+    and RegQueryStringValue(ActRoot, UninstallRegSubkey, 'UninstallString', VerifyUninsStr)
+    and IsSameExePath(ExtractExeFromCommand(VerifyUninsStr), ActExe)
     and QuietOk
     and ParseAndVerifyDatLog(VerifyDatPath, VerifyRaw, VerifyStream, VerifyNumRecs, VerifyCodeCnt, VerifyHasLegacy, VerifyCands)
     and (not VerifyHasLegacy)
@@ -2376,9 +3156,22 @@ begin
 
   if LegacyLogResetOk then
   begin
-    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerVersion', '{#AppVersion}');
-    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerDir', AppNorm);
-    RegWriteStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerClean', '1');
+    CleanRegOk := WriteAndVerifyRegString(ActRoot, 'QislandUninstallerVersion', '{#AppVersion}')
+      and WriteAndVerifyRegString(ActRoot, 'QislandUninstallerDir', AppNorm)
+      and WriteAndVerifyRegString(ActRoot, 'QislandUninstallerClean', '1')
+      and RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerVersion', ReadVer)
+      and (ReadVer = '{#AppVersion}')
+      and RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerDir', ReadDir)
+      and IsSameExePath(AddBackslash(ReadDir) + '{#AppExe}', AddBackslash(AppNorm) + '{#AppExe}')
+      and RegQueryStringValue(ActRoot, UninstallRegSubkey, 'QislandUninstallerClean', ReadClean)
+      and (ReadClean = '1');
+    if not CleanRegOk then
+    begin
+      LegacyLogResetOk := False;
+      ClearUninstallerRecordInRoot(ActRoot);
+      Exit;
+    end;
+    Result := True;
   end
   else
     ClearUninstallerRecordInRoot(ActRoot);
@@ -2411,10 +3204,38 @@ begin
   Result := True;
 end;
 
+function VerifyAndCopyRecoveryFile(const SrcPath, DstPath, ExpectedSha: String; CheckDat: Boolean): Boolean;
+var
+  ActualSha: String;
+  VRaw, VStream: AnsiString;
+  VNum, VCode: Integer;
+  VLegacy: Boolean;
+  VCands: TArrayOfString;
+begin
+  Result := False;
+  if (SrcPath = '') or (DstPath = '') or (not FileExists(SrcPath)) then Exit;
+  if not CopyFile(SrcPath, DstPath, False) then Exit;
+  if (not TrySafeSha256(DstPath, ActualSha)) or (ActualSha <> ExpectedSha) then Exit;
+  if CheckDat then
+    if not ParseAndVerifyDatLog(DstPath, VRaw, VStream, VNum, VCode, VLegacy, VCands) then Exit;
+  Result := True;
+end;
+
+procedure CleanupFailedPreserveDir(const CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath: String);
+begin
+  if (DstExe <> '') and FileExists(DstExe) then DeleteFile(DstExe);
+  if (DstDat <> '') and FileExists(DstDat) then DeleteFile(DstDat);
+  if (DstMsg <> '') and FileExists(DstMsg) then DeleteFile(DstMsg);
+  if (DstManifest <> '') and FileExists(DstManifest) then DeleteFile(DstManifest);
+  if (InfoPath <> '') and FileExists(InfoPath) then DeleteFile(InfoPath);
+  if (CandDir <> '') and DirExists(CandDir) then RemoveDir(CandDir);
+end;
+
 function PreserveIncompleteRollbackMaterials(const FailedList: String): String;
 var
   BaseDir, CandDir, InfoPath, RootName: String;
-  Suffix, I: Integer;
+  DstExe, DstDat, DstMsg, DstManifest: String;
+  Suffix, I, BaseIdx: Integer;
   Lines: TArrayOfString;
 begin
   Result := '';
@@ -2426,78 +3247,176 @@ begin
     CandDir := BaseDir + '-' + IntToStr(Suffix);
     Suffix := Suffix + 1;
   end;
-  if not ForceDirectories(CandDir) then Exit;
+  if DirExists(CandDir) or (not ForceDirectories(CandDir)) then Exit;
 
-  if (PreRollbackBakExe <> '') and FileExists(PreRollbackBakExe) then
-    CopyFile(PreRollbackBakExe, AddBackslash(CandDir) + ExtractFileName(PreRollbackBakExe), False);
-  if (PreRollbackBakDat <> '') and FileExists(PreRollbackBakDat) then
-    CopyFile(PreRollbackBakDat, AddBackslash(CandDir) + ExtractFileName(PreRollbackBakDat), False);
-  if PreRollbackHadMsg and (PreRollbackBakMsg <> '') and FileExists(PreRollbackBakMsg) then
-    CopyFile(PreRollbackBakMsg, AddBackslash(CandDir) + ExtractFileName(PreRollbackBakMsg), False);
-  if PreRollbackHadManifest and (PreRollbackBakManifest <> '') and FileExists(PreRollbackBakManifest) then
-    CopyFile(PreRollbackBakManifest, AddBackslash(CandDir) + ExtractFileName(PreRollbackBakManifest), False);
+  DstExe := '';
+  DstDat := '';
+  DstMsg := '';
+  DstManifest := '';
+  InfoPath := AddBackslash(CandDir) + 'recovery-info.txt';
+
+  if PreRollbackHadExe then
+  begin
+    DstExe := AddBackslash(CandDir) + ExtractFileName(PreRollbackBakExe);
+    if not VerifyAndCopyRecoveryFile(PreRollbackBakExe, DstExe, PreRollbackExeSha256, False) then
+    begin
+      CleanupFailedPreserveDir(CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath);
+      Exit;
+    end;
+  end;
+
+  if PreRollbackHadDat then
+  begin
+    DstDat := AddBackslash(CandDir) + ExtractFileName(PreRollbackBakDat);
+    if not VerifyAndCopyRecoveryFile(PreRollbackBakDat, DstDat, PreRollbackDatSha256, True) then
+    begin
+      CleanupFailedPreserveDir(CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath);
+      Exit;
+    end;
+  end;
+
+  if PreRollbackHadMsg then
+  begin
+    DstMsg := AddBackslash(CandDir) + ExtractFileName(PreRollbackBakMsg);
+    if not VerifyAndCopyRecoveryFile(PreRollbackBakMsg, DstMsg, PreRollbackMsgSha256, False) then
+    begin
+      CleanupFailedPreserveDir(CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath);
+      Exit;
+    end;
+  end;
+
+  if PreRollbackHadManifest then
+  begin
+    DstManifest := AddBackslash(CandDir) + ExtractFileName(PreRollbackBakManifest);
+    if not VerifyAndCopyRecoveryFile(PreRollbackBakManifest, DstManifest, PreRollbackManifestSha256, False) then
+    begin
+      CleanupFailedPreserveDir(CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath);
+      Exit;
+    end;
+  end;
 
   if PreRollbackRoot = HKLM then RootName := 'HKLM' else RootName := 'HKCU';
-  SetArrayLength(Lines, 4 + GetArrayLength(PreRollbackRegItems));
-  Lines[0] := 'AppDir=' + PreRollbackAppDir;
+  BaseIdx := 8;
+  SetArrayLength(Lines, BaseIdx + GetArrayLength(PreRollbackRegItems));
+  Lines[0] := 'AppDir=' + EscapeLineField(PreRollbackAppDir);
   Lines[1] := 'RegRoot=' + RootName;
   Lines[2] := 'RegSubkey=' + UninstallRegSubkey;
-  Lines[3] := 'FailedItems=' + FailedList;
+  if PreRollbackHadExe then Lines[3] := 'HadExe=1' else Lines[3] := 'HadExe=0';
+  if PreRollbackHadDat then Lines[4] := 'HadDat=1' else Lines[4] := 'HadDat=0';
+  if PreRollbackHadMsg then Lines[5] := 'HadMsg=1' else Lines[5] := 'HadMsg=0';
+  if PreRollbackHadManifest then Lines[6] := 'HadManifest=1' else Lines[6] := 'HadManifest=0';
+  Lines[7] := 'FailedItems=' + EscapeLineField(FailedList);
   for I := 0 to GetArrayLength(PreRollbackRegItems) - 1 do
   begin
     if PreRollbackRegItems[I].IsDWord then
-      Lines[4 + I] := 'DWORD|' + PreRollbackRegItems[I].Name + '=' + IntToStr(PreRollbackRegItems[I].DWordVal)
+      Lines[BaseIdx + I] := 'DWORD|' + EscapeLineField(PreRollbackRegItems[I].Name) + '=' + IntToStr(PreRollbackRegItems[I].DWordVal)
     else
-      Lines[4 + I] := 'SZ|' + PreRollbackRegItems[I].Name + '=' + PreRollbackRegItems[I].StrVal;
+      Lines[BaseIdx + I] := 'SZ|' + EscapeLineField(PreRollbackRegItems[I].Name) + '=' + EscapeLineField(PreRollbackRegItems[I].StrVal);
   end;
-  InfoPath := AddBackslash(CandDir) + 'recovery-info.txt';
-  SaveStringsToUTF8File(InfoPath, Lines, False);
+  if not SaveAndVerifyUtf8Lines(InfoPath, Lines) then
+  begin
+    CleanupFailedPreserveDir(CandDir, DstExe, DstDat, DstMsg, DstManifest, InfoPath);
+    Exit;
+  end;
   Result := CandDir;
+end;
+
+procedure WriteSetupResultHint(const TextLine: String);
+var
+  ResultPath: String;
+begin
+  ResultPath := Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}'));
+  if ResultPath = '' then Exit;
+  ForceDirectories(ExtractFileDir(ResultPath));
+  SaveStringToFile(ResultPath, TextLine, False);
 end;
 
 procedure DeinitializeSetup();
 var
-  I, VNum, VCode: Integer;
+  I, VNum, VCode, DummyCode: Integer;
   Item: TRegBackupItem;
-  ManifestPath, ExpectedUninsStr, ExpectedQuietStr, ReadS, ReadUnins, ReadQuiet, FailedItems, PreserveDir, CurSha: String;
+  ManifestPath, ExpectedUninsStr, ExpectedQuietStr, ReadS, ReadUnins, ReadQuiet, FailedItems, PreserveDir, CurSha, AppExePath: String;
   ReadD: Cardinal;
-  ExeOk, DatOk, RegItemOk, HadQuietBackup, UninsEntryOk, QuietEntryOk, AllRecoveredOk, VLegacy: Boolean;
+  ExeOk, DatOk, RegItemOk, HadQuietBackup, UninsEntryOk, QuietEntryOk, AllRecoveredOk, VLegacy, CleanupOrphanOk: Boolean;
   VRaw, VStream: AnsiString;
   VCands: TArrayOfString;
 begin
-  if SetupSucceededAll or (not EnteredInstallStep) or (not PreInstallOwnedUninstaller) or (not PreRollbackValid) then Exit;
+  if SetupSucceededAll then
+  begin
+    WriteSetupResultHint('ok');
+    CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+    Exit;
+  end;
+
+  if not EnteredInstallStep then
+  begin
+    if PreRollbackValid and (PreRollbackPhase = 'snapshot') then
+      CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+    Exit;
+  end;
+
+  if (not PreInstallOwnedUninstaller) or (not PreRollbackValid) then
+  begin
+    WriteSetupResultHint('failed|install_did_not_complete');
+    if (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1')
+      and (Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}')) <> '') then
+    begin
+      AppExePath := ExpandConstant('{app}\{#AppExe}');
+      if FileExists(AppExePath) and (not IsAppRunning()) then
+        Exec(AppExePath, '--setup-failed', '', SW_SHOWNORMAL, ewNoWait, DummyCode);
+    end;
+    Exit;
+  end;
 
   AllRecoveredOk := True;
   FailedItems := '';
 
-  if (PreRollbackExe = '') or (PreRollbackBakExe = '') or (not FileExists(PreRollbackBakExe)) then
-    ExeOk := False
+  if PreRollbackHadExe then
+  begin
+    if (PreRollbackExe = '') or (PreRollbackBakExe = '') or (not FileExists(PreRollbackBakExe)) then
+      ExeOk := False
+    else
+    begin
+      if not (TrySafeSha256(PreRollbackExe, CurSha) and (CurSha = PreRollbackExeSha256)) then
+        CopyFile(PreRollbackBakExe, PreRollbackExe, False);
+      ExeOk := TrySafeSha256(PreRollbackExe, CurSha) and (CurSha = PreRollbackExeSha256);
+    end;
+    if not ExeOk then
+    begin
+      AllRecoveredOk := False;
+      AppendRollbackFailure(FailedItems, 'file:' + PreRollbackExe);
+    end;
+  end
   else
   begin
-    if not (TrySafeSha256(PreRollbackExe, CurSha) and (CurSha = PreRollbackExeSha256)) then
-      CopyFile(PreRollbackBakExe, PreRollbackExe, False);
-    ExeOk := TrySafeSha256(PreRollbackExe, CurSha) and (CurSha = PreRollbackExeSha256);
-  end;
-  if not ExeOk then
-  begin
-    AllRecoveredOk := False;
-    AppendRollbackFailure(FailedItems, 'file:' + PreRollbackExe);
+    ExeOk := True;
+    if (PreRollbackExe <> '') and FileExists(PreRollbackExe) and (not IsExeReferencedByAnyEntrypoint(PreRollbackExe)) then
+      DeleteFile(PreRollbackExe);
   end;
 
-  if (PreRollbackDat = '') or (PreRollbackBakDat = '') or (not FileExists(PreRollbackBakDat)) then
-    DatOk := False
+  if PreRollbackHadDat then
+  begin
+    if (PreRollbackDat = '') or (PreRollbackBakDat = '') or (not FileExists(PreRollbackBakDat)) then
+      DatOk := False
+    else
+    begin
+      if not (TrySafeSha256(PreRollbackDat, CurSha) and (CurSha = PreRollbackDatSha256)) then
+        CopyFile(PreRollbackBakDat, PreRollbackDat, False);
+      DatOk := TrySafeSha256(PreRollbackDat, CurSha)
+        and (CurSha = PreRollbackDatSha256)
+        and ParseAndVerifyDatLog(PreRollbackDat, VRaw, VStream, VNum, VCode, VLegacy, VCands);
+    end;
+    if not DatOk then
+    begin
+      AllRecoveredOk := False;
+      AppendRollbackFailure(FailedItems, 'file:' + PreRollbackDat);
+    end;
+  end
   else
   begin
-    if not (TrySafeSha256(PreRollbackDat, CurSha) and (CurSha = PreRollbackDatSha256)) then
-      CopyFile(PreRollbackBakDat, PreRollbackDat, False);
-    DatOk := TrySafeSha256(PreRollbackDat, CurSha)
-      and (CurSha = PreRollbackDatSha256)
-      and ParseAndVerifyDatLog(PreRollbackDat, VRaw, VStream, VNum, VCode, VLegacy, VCands);
-  end;
-  if not DatOk then
-  begin
-    AllRecoveredOk := False;
-    AppendRollbackFailure(FailedItems, 'file:' + PreRollbackDat);
+    DatOk := True;
+    if (PreRollbackDat <> '') and FileExists(PreRollbackDat) and (not IsExeReferencedByAnyEntrypoint(PreRollbackExe)) then
+      DeleteFile(PreRollbackDat);
   end;
 
   if PreRollbackHadMsg then
@@ -2513,7 +3432,7 @@ begin
       AppendRollbackFailure(FailedItems, 'file:' + PreRollbackMsg);
     end;
   end
-  else if (PreRollbackMsg <> '') and FileExists(PreRollbackMsg) then
+  else if (PreRollbackMsg <> '') and FileExists(PreRollbackMsg) and (not IsExeReferencedByAnyEntrypoint(PreRollbackExe)) then
     DeleteFile(PreRollbackMsg);
 
   ManifestPath := AddBackslash(PreRollbackAppDir) + InstallManifestName;
@@ -2580,6 +3499,8 @@ begin
         AppendRollbackFailure(FailedItems, 'reg:' + Item.Name);
       end;
     end;
+    if not HadQuietBackup then
+      RegDeleteValue(PreRollbackRoot, UninstallRegSubkey, 'QuietUninstallString');
     if not PreRollbackHadCleanOne then
     begin
       ClearUninstallerRecordInRoot(PreRollbackRoot);
@@ -2598,11 +3519,16 @@ begin
     AppendRollbackFailure(FailedItems, 'reg:skipped_invalid_uninstaller_pair');
   end;
 
-  UninsEntryOk := (ExpectedUninsStr <> '')
-    and RegQueryStringValue(PreRollbackRoot, UninstallRegSubkey, 'UninstallString', ReadUnins)
-    and (ReadUnins = ExpectedUninsStr)
-    and IsSameExePath(ExtractExeFromCommand(ReadUnins), PreRollbackExe)
-    and VerifyRestoredUninstallerPair(ExtractExeFromCommand(ReadUnins), PreRollbackExeSha256, PreRollbackDatSha256);
+  if ExpectedUninsStr <> '' then
+  begin
+    UninsEntryOk := RegQueryStringValue(PreRollbackRoot, UninstallRegSubkey, 'UninstallString', ReadUnins)
+      and (ReadUnins = ExpectedUninsStr);
+    if UninsEntryOk and PreRollbackHadExe and PreRollbackHadDat then
+      UninsEntryOk := IsSameExePath(ExtractExeFromCommand(ReadUnins), PreRollbackExe)
+        and VerifyRestoredUninstallerPair(ExtractExeFromCommand(ReadUnins), PreRollbackExeSha256, PreRollbackDatSha256);
+  end
+  else
+    UninsEntryOk := not RegQueryStringValue(PreRollbackRoot, UninstallRegSubkey, 'UninstallString', ReadUnins);
   if not UninsEntryOk then
   begin
     AllRecoveredOk := False;
@@ -2610,13 +3536,17 @@ begin
   end;
 
   if HadQuietBackup then
+  begin
     QuietEntryOk := RegQueryStringValue(PreRollbackRoot, UninstallRegSubkey, 'QuietUninstallString', ReadQuiet)
-      and (ReadQuiet = ExpectedQuietStr)
-      and IsSameExePath(ExtractExeFromCommand(ReadQuiet), PreRollbackExe)
-      and VerifyRestoredUninstallerPair(ExtractExeFromCommand(ReadQuiet), PreRollbackExeSha256, PreRollbackDatSha256)
+      and (ReadQuiet = ExpectedQuietStr);
+    if QuietEntryOk and PreRollbackHadExe and PreRollbackHadDat then
+      QuietEntryOk := IsSameExePath(ExtractExeFromCommand(ReadQuiet), PreRollbackExe)
+        and VerifyRestoredUninstallerPair(ExtractExeFromCommand(ReadQuiet), PreRollbackExeSha256, PreRollbackDatSha256);
+  end
   else
     QuietEntryOk := (not RegQueryStringValue(PreRollbackRoot, UninstallRegSubkey, 'QuietUninstallString', ReadQuiet))
-      or (IsSameExePath(ExtractExeFromCommand(ReadQuiet), PreRollbackExe)
+      or (PreRollbackHadExe and PreRollbackHadDat
+          and IsSameExePath(ExtractExeFromCommand(ReadQuiet), PreRollbackExe)
           and VerifyRestoredUninstallerPair(ExtractExeFromCommand(ReadQuiet), PreRollbackExeSha256, PreRollbackDatSha256));
   if not QuietEntryOk then
   begin
@@ -2624,24 +3554,65 @@ begin
     AppendRollbackFailure(FailedItems, 'entrypoint:QuietUninstallString');
   end;
 
+  { Remove any extra uninsNNN.* created during failed install ONLY after confirming active entrypoints no longer reference them }
+  if UninsEntryOk and QuietEntryOk and PreRollbackHadExe and PreRollbackHadDat then
+  begin
+    CleanupOrphanOk := CleanupOrphanedOwnedUninstallers(PreRollbackAppDir, PreRollbackExe, PreRollbackDat, '');
+    if not CleanupOrphanOk then
+      Log('DeinitializeSetup: leftover non-active uninstaller cleanup incomplete');
+  end;
+
   if AllRecoveredOk then
   begin
-    Log('Pre-install rollback verification succeeded: restored files, registry entries, and both uninstall entrypoints point to verified file pair.');
+    Log('Pre-install rollback verification succeeded: restored files, registry entries, and uninstall entrypoints.');
+    CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+    WriteSetupResultHint('rolled-back');
   end
   else
   begin
+    WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'rolledback-incomplete', FailedItems);
     PreserveDir := PreserveIncompleteRollbackMaterials(FailedItems);
-    Log('Rollback recovery INCOMPLETE. Failed: ' + FailedItems + '; Recovery materials preserved at: ' + PreserveDir);
-    SuppressibleMsgBox(FmtMessage(CustomMessage('RollbackVerifyFailed'), [FailedItems, PreserveDir]), mbCriticalError, MB_OK, IDOK);
+    if PreserveDir <> '' then
+    begin
+      Log('Rollback recovery INCOMPLETE. Failed: ' + FailedItems + '; Verified recovery materials preserved at: ' + PreserveDir);
+      WriteSetupResultHint('rollback-incomplete|' + FailedItems + '|' + PreserveDir);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('RollbackVerifyFailed'), [FailedItems, PreserveDir]), mbCriticalError, MB_OK, IDOK);
+    end
+    else
+    begin
+      Log('Rollback recovery INCOMPLETE AND recovery export failed. Failed: ' + FailedItems + '; Persisted journal: ' + PreRollbackRecoveryDir);
+      WriteSetupResultHint('rollback-incomplete|' + FailedItems);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('RollbackPreserveFailed'), [FailedItems, 'recovery export/verify failed']), mbCriticalError, MB_OK, IDOK);
+    end;
+  end;
+
+  if (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1')
+    and (Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}')) <> '') then
+  begin
+    AppExePath := ExpandConstant('{app}\{#AppExe}');
+    if FileExists(AppExePath) and (not IsAppRunning()) then
+      Exec(AppExePath, '--setup-failed', '', SW_SHOWNORMAL, ewNoWait, DummyCode);
   end;
 end;
 
+function GetCustomSetupExitCode(): Integer;
+begin
+  if EnteredInstallStep and (not SetupSucceededAll) then
+    Result := 17
+  else
+    Result := 0;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  RecWriteOk: Boolean;
 begin
   if CurStep = ssInstall then
   begin
     EnteredInstallStep := True;
     SetupSucceededAll := False;
+    if PreInstallOwnedUninstaller and PreRollbackValid then
+      WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'installing', '');
     if not PreInstallEvaluated then
     begin
       PreInstallWasExisting := IsExistingInstallation();
@@ -2651,9 +3622,21 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    if PreInstallOwnedUninstaller and PreRollbackValid then
+      WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'postinstall', '');
     ApplyAutostartChoice();
-    WriteUninstallerRecord();
-    SetupSucceededAll := True;
+    RecWriteOk := WriteUninstallerRecord();
+    if RecWriteOk then
+    begin
+      SetupSucceededAll := True;
+      WriteSetupResultHint('ok');
+      CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+    end
+    else
+    begin
+      SetupSucceededAll := False;
+      Log('WriteUninstallerRecord failed in ssPostInstall; keeping SetupSucceededAll=False for rollback and non-zero exit code');
+    end;
   end;
 end;
 
@@ -2665,6 +3648,7 @@ begin
   Dir := NormalizeFullPath(ExtractFileDir(FilePath));
   while (Length(Dir) > Length(AppNorm)) and (CompareText(Copy(Dir, 1, Length(AddBackslash(AppNorm))), AddBackslash(AppNorm)) = 0) do
   begin
+    if IsReparsePointPath(Dir) then Break;
     if not RemoveDir(Dir) then Break;
     Dir := NormalizeFullPath(ExtractFileDir(Dir));
   end;
@@ -2672,25 +3656,66 @@ end;
 
 procedure CleanManifestedUpdateFiles();
 var
-  I: Integer;
-  ManifestPath, ActualHash: String;
+  I, RemCount: Integer;
+  ManifestPath, ActualHash, EntryPath, BaseName: String;
+  RemainingEntries: TManifestEntryList;
 begin
   if not UninstallManifestValid then Exit;
+  SetArrayLength(RemainingEntries, 0);
+  RemCount := 0;
   for I := 0 to GetArrayLength(UninstallManifestEntries) - 1 do
   begin
-    if FileExists(UninstallManifestEntries[I].FullPath) then
+    EntryPath := UninstallManifestEntries[I].FullPath;
+    if not FileExists(EntryPath) then Continue;
+    BaseName := Lowercase(ExtractFileName(EntryPath));
+    if IsUninstallerSidecarFile(BaseName) or (BaseName = InstallManifestName) then Continue;
+    if HasReparsePointInSubpath(UninstallAppDir, EntryPath) then
     begin
-      ActualHash := Lowercase(GetSHA256OfFile(UninstallManifestEntries[I].FullPath));
-      if ActualHash = UninstallManifestEntries[I].Sha256 then
+      Log('CleanManifestedUpdateFiles: skipped reparse-point path: ' + EntryPath);
+      Continue;
+    end;
+    if not TrySafeSha256(EntryPath, ActualHash) then
+    begin
+      Log('CleanManifestedUpdateFiles: cannot read/hash file (kept ownership record): ' + EntryPath);
+      SetArrayLength(RemainingEntries, RemCount + 1);
+      RemainingEntries[RemCount] := UninstallManifestEntries[I];
+      RemCount := RemCount + 1;
+      Continue;
+    end;
+    if not VerifyFinalPathInsideAppDir(UninstallAppDir, EntryPath) then
+    begin
+      Log('CleanManifestedUpdateFiles: skipped unverified real path: ' + EntryPath);
+      Continue;
+    end;
+    if ActualHash = UninstallManifestEntries[I].Sha256 then
+    begin
+      if DeleteFile(EntryPath) then
+        PruneEmptyParentDirs(EntryPath, UninstallAppDir)
+      else
       begin
-        if DeleteFile(UninstallManifestEntries[I].FullPath) then
-          PruneEmptyParentDirs(UninstallManifestEntries[I].FullPath, UninstallAppDir);
+        Log('CleanManifestedUpdateFiles: DeleteFile failed (kept ownership record): ' + EntryPath);
+        SetArrayLength(RemainingEntries, RemCount + 1);
+        RemainingEntries[RemCount] := UninstallManifestEntries[I];
+        RemCount := RemCount + 1;
       end;
+    end
+    else
+    begin
+      Log('CleanManifestedUpdateFiles: SHA-256 mismatch (preserved modified file): ' + EntryPath);
     end;
   end;
+
   ManifestPath := AddBackslash(UninstallAppDir) + InstallManifestName;
-  if FileExists(ManifestPath) then DeleteFile(ManifestPath);
-  RemoveDir(UninstallAppDir);
+  if RemCount = 0 then
+  begin
+    if FileExists(ManifestPath) then DeleteFile(ManifestPath);
+    RemoveDir(UninstallAppDir);
+  end
+  else
+  begin
+    if not WriteManifestEntriesAtomic(UninstallAppDir, RemainingEntries, '5.2.1-pending-cleanup') then
+      Log('CleanManifestedUpdateFiles: failed to rewrite manifest; preserved original manifest at ' + ManifestPath);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

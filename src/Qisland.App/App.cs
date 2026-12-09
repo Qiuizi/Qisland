@@ -145,7 +145,16 @@ public sealed partial class App : Application
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnProcessExit();
         Autostart.InstallCrashRestart();
 #if !QISLAND_CRASHTEST
-        if (!args.Contains("--demo")) Autostart.EnsureDefault();
+        if (!args.Contains("--demo"))
+        {
+            if (args.Contains("--autostart") && Autostart.IsExplicitlyDisabledForCurrent())
+            {
+                Log("当前安装已关闭开机自启，忽略本次 --autostart 自动启动");
+                Shutdown();
+                return;
+            }
+            Autostart.EnsureDefault();
+        }
 #endif
         SyncSetupVersion();
         if (args.Contains("--restarted")) Log("已自动重启");
@@ -366,6 +375,7 @@ public sealed partial class App : Application
         _sys = new SystemWatch(_store);
         AttachUpdater(new Updater(_store, Http, () => Quit("更新器：覆盖前退出")));
         if (_args.Contains("--update-failed")) _upd.ReportFailedUpdate();
+        _upd.ReportPendingSetupOutcome(_args.Contains("--setup-failed"));
         _ = _upd.Loop();
         StartHealth();
         _window!.OpenRequested = a => OpenHealth(a) || OpenLogin(a) || _upd.Open(a) || _sys.Open(a) || (_calls?.Open(a) ?? false) || Launcher.Open(a);
@@ -1024,7 +1034,20 @@ public sealed partial class App : Application
         menu.Items.Add(keys);
         var auto = new System.Windows.Forms.ToolStripMenuItem("开机自启");
         // 只走 Run 键时（无别的安装占任务）点一下尝试升级成计划任务；若另一个安装占用计划任务且当前靠 Run 自启，则点击关闭当前自启
-        auto.Click += (_, _) => { if (Autostart.TaskOk() || (Autostart.Enabled && !Autostart.CanUpgradeToTask())) Autostart.Set(false); else Autostart.Set(true); };
+        auto.Click += (_, _) =>
+        {
+            var turnOn = !(Autostart.TaskOk() || (Autostart.Enabled && !Autostart.CanUpgradeToTask()));
+            var res = Autostart.Set(turnOn);
+            _refreshTray?.Invoke();
+            UpdateStateChanged?.Invoke();
+            if (!res.Ok)
+            {
+                Log($"开机自启切换失败（目标={(turnOn ? "开" : "关")}）: {res.Message}");
+                _store.Upsert(new IslandActivity("autostart", "qisland",
+                    turnOn ? "没能开启开机自启" : "没能关闭开机自启",
+                    res.Message, ActivityKind.Warning, 60, DurationSeconds: 5, ResetTtl: true, Replace: true));
+            }
+        };
         menu.Items.Add(auto);
         menu.Items.Add("编辑待办", null, (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + TodoFile.PathName + "\"") { UseShellExecute = true }));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());

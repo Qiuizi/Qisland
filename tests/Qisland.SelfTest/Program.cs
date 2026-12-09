@@ -1051,8 +1051,14 @@ void Eq<T>(T actual, T expected, string name)
             "安装器使用跨版本隔离的 autostart.state、静默覆盖保留现行自启、确认归属并备份注册表与卸载器后再迁移切换并支持回滚恢复");
         Check(Has("PrepareRollbackSnapshotAndVerify") && Has("FindExistingQislandUninstallerCandidate")
             && Has("EnteredInstallStep") && Has("PreserveIncompleteRollbackMaterials")
-            && Has("VerifyRestoredUninstallerPair") && Has("SnapshotFailed") && Has("RollbackVerifyFailed"),
-            "安装器将可核验旧安装快照作为 PrepareToInstall 覆盖前置条件，回滚后回读双卸载入口并验证文件对，不完整时保留恢复材料并报错");
+            && Has("VerifyRestoredUninstallerPair") && Has("SnapshotFailed") && Has("RollbackVerifyFailed")
+            && Has("UninstallLogMode=overwrite") && Has("GetPersistentRecoveryDir")
+            && Has("LoadPersistentRecoverySnapshot") && Has("GetCustomSetupExitCode")
+            && Has("RollbackPreserveFailed") && Has("IsSilentCmdArgs")
+            && Has("CreateUniqueStagingPath") && Has("HasReparsePointInSubpath")
+            && Has("VerifyFinalPathInsideAppDir") && Has("IsExeReferencedByAnyEntrypoint")
+            && !Has("'qisland-unins-staged.tmp'") && !Has("ManifestPath + '.tmp'") && !Has("ManifestPath + '.bak'"),
+            "安装器将可核验持久化旧安装快照作为 PrepareToInstall 覆盖前置条件，回滚后回读双卸载入口并验证文件对，不完整时保留恢复材料并报错，且绝不覆写固定名字的用户文件");
         Check(Has("Description: \"{cm:LaunchNow}\"; Flags: nowait postinstall skipifsilent")
             && Has("Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchAfterSilentUpdate"),
             "装完可勾选启动，Setup 静默升级支持重启");
@@ -1074,6 +1080,7 @@ void Eq<T>(T actual, T expected, string name)
         Check(rel.Contains("Qisland-$Version-win-x64.zip") && rel.Contains("Qisland-$Version-full-x64.zip"), "release.ps1：两个 zip 照旧");
         Check(rel.Contains("SHA256SUMS-$Version.txt") && rel.Contains("Get-FileHash -Algorithm SHA256"), "release.ps1：输出并保存 SHA-256");
         Check(rel.Contains("if ($setupExe) { $assets += $setupExe }"), "release.ps1：Setup.exe 附到 Release");
+        Check(rel.Contains("release-stage-") && rel.Contains("release-backup-") && rel.Contains("交付后哈希校验不一致"), "release.ps1：先在独立暂存目录完成全套打包与哈希校验再原子交付，失败不破坏上一套可用产物");
         Check(lib.Contains("function Find-Iscc") && lib.Contains("Inno Setup 6\\ISCC.exe") && lib.Contains("function Get-SetupFileName") && lib.Contains("function Get-NumericVersion"), "release-lib.ps1：ISCC 探测与版本号工具");
 
         // 有 PowerShell 就做真正的语法解析（PC 上一定有 powershell.exe；没有就跳过这一项，不算通过）

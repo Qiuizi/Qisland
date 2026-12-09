@@ -81,6 +81,10 @@ if ($plan -eq 'committed') {
     Write-Host "版本号已在 HEAD 提交（$expected 的 csproj 就是 $Version）：不改 csproj、不新建提交，直接从这个提交发布" -ForegroundColor Cyan
 }
 
+$runId = "{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), $PID
+$stageDir = Join-Path "publish" "release-stage-$runId"
+$backupDir = Join-Path "publish" "release-backup-$runId"
+
 try {
     # 1. 版本号写进 csproj（先写再测：下面的测试和发布都针对这个版本）
     if ($plan -eq 'write') {
@@ -133,15 +137,19 @@ try {
     }
     Write-Host "产物校验通过：Qisland.App v$($info.ProductVersion)" -ForegroundColor Green
 
-    # 4. 打包（publish\ 和 releases\ 都在 .gitignore 里）
-    New-Item -ItemType Directory -Force releases | Out-Null
-    $zip = "releases\Qisland-$Version-win-x64.zip"
-    if (Test-Path $zip) { Remove-Item $zip }
-    Compress-Archive -Path "$out\*" -DestinationPath $zip
-    Write-Host ("打包 → {0}（{1:0.0} MB）" -f $zip, ((Get-Item $zip).Length / 1MB)) -ForegroundColor Cyan
+    # 4. 在独立暂存目录打包并整套核验，通过后再交付到 releases\（publish\ 和 releases\ 都在 .gitignore 里）
+    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+    New-Item -ItemType Directory -Force $stageDir | Out-Null
+    $stageDirAbs = (Resolve-Path -LiteralPath $stageDir).Path
+
+    $zipName = "Qisland-$Version-win-x64.zip"
+    $stageZip = Join-Path $stageDirAbs $zipName
+    Compress-Archive -Path "$out\*" -DestinationPath $stageZip
+    Write-Host ("暂存打包 → {0}（{1:0.0} MB）" -f $stageZip, ((Get-Item $stageZip).Length / 1MB)) -ForegroundColor Cyan
 
     # 4.5 自带 .NET 8 运行时的包：没装运行时的电脑解压就能用
-    $zipFull = $null
+    $zipFullName = $null
+    $stageZipFull = $null
     if (-not $NoFull) {
         $outFull = "publish\Qisland-full"
         if (Test-Path $outFull) { Remove-Item $outFull -Recurse -Force }
@@ -153,15 +161,16 @@ try {
         if (Get-ChildItem -LiteralPath $outFull -Recurse -File -Filter "WinIslands.Legacy.exe" -ErrorAction SilentlyContinue) { throw "自带运行时的产物包含旧版 WinIslands.Legacy.exe" }
         $infoFull = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exeFull))
         if ($infoFull.ProductVersion -ne $declaredVersion -or $infoFull.CompanyName -ne "Qisland.App") { throw "自带运行时的产物版本 / 入口不对：$($infoFull.CompanyName) v$($infoFull.ProductVersion)" }
-        $zipFull = "releases\Qisland-$Version-full-x64.zip"
-        if ($zipFull -match 'win-x64') { throw "自带运行时的包名不能含 win-x64（旧版更新器会误拿）" }
-        if (Test-Path $zipFull) { Remove-Item $zipFull }
-        Compress-Archive -Path "$outFull\*" -DestinationPath $zipFull
-        Write-Host ("打包 → {0}（{1:0.0} MB，自带运行时）" -f $zipFull, ((Get-Item $zipFull).Length / 1MB)) -ForegroundColor Cyan
+        $zipFullName = "Qisland-$Version-full-x64.zip"
+        if ($zipFullName -match 'win-x64') { throw "自带运行时的包名不能含 win-x64（旧版更新器会误拿）" }
+        $stageZipFull = Join-Path $stageDirAbs $zipFullName
+        Compress-Archive -Path "$outFull\*" -DestinationPath $stageZipFull
+        Write-Host ("暂存打包 → {0}（{1:0.0} MB，自带运行时）" -f $stageZipFull, ((Get-Item $stageZipFull).Length / 1MB)) -ForegroundColor Cyan
     }
 
     # 4.6 Setup.exe：基于自带运行时的发布目录（和 full 包同一份文件）。缺 ISCC 时直接报错停止，除非显式传 -SkipInstaller 或 -NoFull
-    $setupExe = $null
+    $setupName = $null
+    $stageSetupExe = $null
     if ($NoFull -and -not $SkipInstaller) { Write-Host "-NoFull：没有自带运行时的发布目录，跳过 Setup.exe" -ForegroundColor Yellow }
     elseif (-not $SkipInstaller) {
         $isccExe = Find-Iscc $Iscc
@@ -169,44 +178,98 @@ try {
             throw "缺少 Inno Setup 6（ISCC.exe），无法生成 Setup.exe。装上后重跑即可（winget install --id JRSoftware.InnoSetup -e），或显式传 -SkipInstaller 跳过安装包"
         } else {
             $setupName = Get-SetupFileName $Version
-            $setupExe = Join-Path "releases" $setupName
-            if (Test-Path $setupExe) { Remove-Item $setupExe }
+            $stageSetupExe = Join-Path $stageDirAbs $setupName
             $isccArgs = @(
                 "/Q",
                 "/DAppVersion=$Version",
                 "/DAppVersionNumeric=$(Get-NumericVersion $Version)",
                 "/DSourceDir=$((Resolve-Path $outFull).Path)",
-                "/DOutputDir=$((Resolve-Path 'releases').Path)",
+                "/DOutputDir=$stageDirAbs",
                 (Join-Path $root "installer\Qisland.iss")
             )
             Write-Host "打安装包（$isccExe）…" -ForegroundColor Cyan
             & $isccExe @isccArgs
             if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败（退出码 $LASTEXITCODE）" }
-            if (-not (Test-Path -LiteralPath $setupExe)) { throw "Inno Setup 没有产出 $setupExe" }
-            $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $setupExe))
+            if (-not (Test-Path -LiteralPath $stageSetupExe)) { throw "Inno Setup 没有产出 $stageSetupExe" }
+            $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $stageSetupExe))
             # Inno Setup 会把版本字符串用空格补齐到固定长度，比较前先去掉首尾空白
             $setupVersion = ("$($setupInfo.ProductVersion)").Trim([char]0, ' ')
             if ($setupVersion -ne $Version) { throw "Setup.exe 的版本是「$setupVersion」，不是 $Version" }
-            Write-Host ("打包 → {0}（{1:0.0} MB，安装程序）" -f $setupExe, ((Get-Item $setupExe).Length / 1MB)) -ForegroundColor Cyan
+            Write-Host ("暂存打包 → {0}（{1:0.0} MB，安装程序）" -f $stageSetupExe, ((Get-Item $stageSetupExe).Length / 1MB)) -ForegroundColor Cyan
         }
     }
 
-    # 4.7 校验值：每个产物的 SHA-256，打印出来并写进 releases\SHA256SUMS-<版本>.txt（Release 页面也附上）
-    $sums = "releases\SHA256SUMS-$Version.txt"
-    $lines = foreach ($f in @($zip, $zipFull, $setupExe) | Where-Object { $_ }) {
+    # 4.7 在暂存目录核验完整产物集合与 SHA-256（缺件或零字节直接失败，不覆盖 releases\）
+    $stagedArtifacts = @($stageZip)
+    if (-not $NoFull) { $stagedArtifacts += $stageZipFull }
+    if ((-not $NoFull) -and (-not $SkipInstaller)) { $stagedArtifacts += $stageSetupExe }
+    $expectedHashes = @{}
+    $lines = foreach ($f in $stagedArtifacts) {
+        if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少预期发布产物：$f" }
+        if ((Get-Item -LiteralPath $f).Length -le 0) { throw "发布产物为空文件：$f" }
         $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
-        Write-Host "SHA-256  $h  $(Split-Path -Leaf $f)"
-        "$h  $(Split-Path -Leaf $f)"
+        $leaf = Split-Path -Leaf $f
+        $expectedHashes[$leaf] = $h
+        Write-Host "SHA-256  $h  $leaf"
+        "$h  $leaf"
     }
-    [IO.File]::WriteAllText((Join-Path $root $sums), (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+    $sumsName = "SHA256SUMS-$Version.txt"
+    $stageSums = Join-Path $stageDirAbs $sumsName
+    [IO.File]::WriteAllText($stageSums, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+
+    if ($plan -eq 'committed') {
+        # 测试、发布、打包之后再核一遍：工作区仍干净（publish\ releases\ 在 .gitignore 里）、HEAD 没变
+        Assert-ReleaseFromHead $csprojGit $Version $expected
+    }
+
+    # 4.8 全部产物与校验生成通过后，原子交付到 releases\（交付失败时自动还原上一套可用产物）
+    New-Item -ItemType Directory -Force releases | Out-Null
+    $deliverNames = @($stagedArtifacts | ForEach-Object { Split-Path -Leaf $_ }) + @($sumsName)
+    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
+    New-Item -ItemType Directory -Force $backupDir | Out-Null
+    $backedUp = @()
+    foreach ($name in $deliverNames) {
+        $dst = Join-Path "releases" $name
+        if (Test-Path -LiteralPath $dst -PathType Leaf) {
+            Copy-Item -LiteralPath $dst -Destination (Join-Path $backupDir $name) -Force
+            $backedUp += $name
+        }
+    }
+    try {
+        foreach ($name in $deliverNames) {
+            $src = Join-Path $stageDirAbs $name
+            $dst = Join-Path "releases" $name
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+        }
+        foreach ($leaf in $expectedHashes.Keys) {
+            $dst = Join-Path "releases" $leaf
+            $actualH = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
+            if ($actualH -ne $expectedHashes[$leaf]) { throw "交付后哈希校验不一致：$leaf" }
+        }
+    }
+    catch {
+        foreach ($name in $backedUp) {
+            $bak = Join-Path $backupDir $name
+            $dst = Join-Path "releases" $name
+            if (Test-Path -LiteralPath $bak -PathType Leaf) {
+                Copy-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue
+            }
+        }
+        throw
+    }
+
+    $zip = "releases\$zipName"
+    $zipFull = if ($zipFullName) { "releases\$zipFullName" } else { $null }
+    $setupExe = if ($setupName) { "releases\$setupName" } else { $null }
+    $sums = "releases\$sumsName"
 }
 catch {
     Restore-Csproj
     throw
 }
-if ($plan -eq 'committed') {
-    # 测试、发布、打包之后再核一遍：工作区仍干净（publish\ releases\ 在 .gitignore 里）、HEAD 没变
-    Assert-ReleaseFromHead $csprojGit $Version $expected
+finally {
+    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($DryRun) {
     Restore-Csproj
