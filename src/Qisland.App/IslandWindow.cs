@@ -1573,8 +1573,7 @@ public sealed partial class IslandWindow : Window
         };
         Capsule.Apply(b, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12，Ptext=10
         Theme.ChipSurface(b);
-        b.MouseEnter += (_, _) => b.Background = PressFill;
-        b.MouseLeave += (_, _) => b.Background = Theme.Fill;
+        Motion.Hover(b, Theme.Fill, PressFill);
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; act(); };
         return b;

@@ -26,6 +26,8 @@ public sealed partial class SettingsWindow : Window
     private readonly List<(Border Box, TextBlock Glyph, TextBlock Text)> _navItems = [];
     private readonly Dictionary<string, FrameworkElement> _groupAnchors = new(StringComparer.Ordinal);
     private bool _navBuilt;
+    private bool _navPainted;
+    private int _animatedCat = -1;
     private int _cat;
     private string? _pendingGroup;
     private Border? _minimalSwitch, _captureSwitch;
@@ -97,11 +99,12 @@ public sealed partial class SettingsWindow : Window
         ];
         var (page, group) = OldCategory(category);
         _cat = page; _pendingGroup = group;
+        _animatedCat = page;   // 首次构建不动画：离屏测量/快照和打开窗口时内容直接就位
         var grid = new Grid { Height = 500 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.Children.Add(_nav);
-        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
+        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, CanContentScroll = false, IsDeferredScrollingEnabled = false, Content = _body, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
         Grid.SetColumn(_scroll, 1);
         grid.Children.Add(_scroll);
         DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true, glass: true);
@@ -168,9 +171,9 @@ public sealed partial class SettingsWindow : Window
                 sp.Children.Add(t);
                 var b = new Border { Child = sp, Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
                 Capsule.Apply(b, DesignMetrics.ControlHeight.M, leadingIcon: true);   // 32 高可点行按 2.4 用真胶囊 R=16
-                b.MouseEnter += (_, _) => { if (idx != _cat) b.Background = DialogKit.Faint; };
-                b.MouseLeave += (_, _) => { if (idx != _cat) b.Background = Brushes.Transparent; };
-                b.MouseLeftButtonUp += (_, _) => { if (_cat == idx) return; _cat = idx; _pendingGroup = null; PaintNav(); Render(); _scroll.ScrollToTop(); };
+                b.MouseEnter += (_, _) => { if (idx != _cat) Motion.Tint(b, DialogKit.Faint); };
+                b.MouseLeave += (_, _) => { if (idx != _cat) Motion.Tint(b, Brushes.Transparent); };
+                b.MouseLeftButtonUp += (_, _) => { if (_cat == idx) return; _cat = idx; _pendingGroup = null; PaintNav(animate: true); Render(); _scroll.ScrollToTop(); };
                 _navItems.Add((b, glyph, t));
                 _nav.Children.Add(b);
             }
@@ -179,18 +182,20 @@ public sealed partial class SettingsWindow : Window
         PaintNav();
     }
 
-    private void PaintNav()
+    private void PaintNav(bool animate = false)
     {
         for (var i = 0; i < _navItems.Count; i++)
         {
             var sel = i == _cat;
             var (box, glyph, text) = _navItems[i];
-            box.Background = sel ? DialogKit.Accent : Brushes.Transparent;
+            // 选中胶囊只做底色过渡（220 ms Toggle 弹簧），不整体重建导航，避免切页时整窗重新测量。
+            Motion.Toggle(box, sel ? DialogKit.Accent : Brushes.Transparent, animate && _navPainted);
             glyph.Text = _cats[i].Glyph;
             glyph.Foreground = sel ? Brushes.White : DialogKit.Sub;
             text.Foreground = sel ? Brushes.White : DialogKit.Fg;
             text.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal;
         }
+        _navPainted = true;
     }
 
     private void Render()
@@ -212,6 +217,12 @@ public sealed partial class SettingsWindow : Window
             _body.Children.Add(jump);
         }
         _body.Children.Add(content);
+        // 只有切分类才做整页淡入上移；同一页的重建（开关回调、主题切换）不重复动，避免闪。
+        if (_animatedCat != _cat)
+        {
+            Motion.PageIn(content);
+            _animatedCat = _cat;
+        }
         ScrollToPendingGroup();
     }
 

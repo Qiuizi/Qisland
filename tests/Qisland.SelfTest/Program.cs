@@ -2224,8 +2224,15 @@ void Eq<T>(T actual, T expected, string name)
         var shadowInsertAt = dialogKit.IndexOf("stage.Children.Insert(", StringComparison.Ordinal);
         Check(shadowRebuildAt > shadowBuildAt && shadowInsertAt > shadowRebuildAt,
             "ApplyChrome 在主题切换时按主题浓度重建阴影并原位替换");
-        Check(dialogKit.Contains("card.RenderTransform = null;", StringComparison.Ordinal) &&
-              dialogKit.Contains("card.Opacity = 1;", StringComparison.Ordinal), "开场动画结束后清掉临时变换并固定不透明");
+        // 开场动画已移到 Design/Motion.cs 的 Motion.Sheet：DialogKit 只负责调用，终值清理在 Sheet 里。
+        var motionSrc = File.ReadAllText(Path.Combine(rootDir, "src", "Qisland.App", "Design", "Motion.cs"));
+        var sheetAt = motionSrc.IndexOf("public static void Sheet(", StringComparison.Ordinal);
+        var sheetEnd = sheetAt < 0 ? -1 : motionSrc.IndexOf("public static", sheetAt + 1, StringComparison.Ordinal);
+        var sheetBody = sheetAt >= 0 && sheetEnd > sheetAt ? motionSrc[sheetAt..sheetEnd] : "";
+        Check(dialogKitCode.Contains("Motion.Sheet(card, shadow)", StringComparison.Ordinal) &&
+              sheetBody.Contains("el.Opacity = 1;", StringComparison.Ordinal) &&
+              sheetBody.Contains("el.RenderTransform = null;", StringComparison.Ordinal),
+            "开场动画结束后清掉临时变换并固定不透明");
     }
 }
 // ───────────── 设置窗信息架构 15 → 7 + 空卡片修复（源码契约） ─────────────
@@ -2450,6 +2457,77 @@ void Eq<T>(T actual, T expected, string name)
         Check(trayXaml.Contains("TextFormattingMode=\"Ideal\"", StringComparison.Ordinal) &&
               trayXaml.Contains("TextRenderingMode=\"Grayscale\"", StringComparison.Ordinal),
             "TrayControls.xaml 统一 Ideal + Grayscale（透明背景不能用 ClearType）");
+    }
+}
+// ───────────── 动效 tokens / Motion helper 源码契约（2b-2） ─────────────
+{
+    static string? FindRepoRootMotion()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    static string StripCommentsMotion(string s) => string.Join("\n", s.Replace("\r\n", "\n").Split('\n').Select(line =>
+    {
+        if (line.TrimStart().StartsWith("//", StringComparison.Ordinal)) return "";
+        var at = line.IndexOf("//", StringComparison.Ordinal);
+        return at >= 0 ? line[..at] : line;
+    }));
+
+    var rootDir = FindRepoRootMotion();
+    Check(rootDir != null, "动效源码契约自检找到仓库根");
+    if (rootDir != null)
+    {
+        var appDir = Path.Combine(rootDir, "src", "Qisland.App");
+        string ReadMotion(string rel) => StripCommentsMotion(File.ReadAllText(Path.Combine(appDir, rel)));
+
+        Check(File.Exists(Path.Combine(appDir, "Design", "Motion.cs")),
+            "Design/Motion.cs 存在（统一动效 helper）");
+        var motion = ReadMotion("Design/Motion.cs");
+        // 稳定标识：所有一次性动画只经 Run 启动，Snap 负责 BeginAnimation(prop, null)；文件里只允许这两处直接调用。
+        Check(motion.Contains("private static void Run(DependencyObject", StringComparison.Ordinal) &&
+              motion.Contains("private static void Snap(DependencyObject", StringComparison.Ordinal) &&
+              motion.Contains("Completed +=", StringComparison.Ordinal),
+            "Motion.cs 每次动画都在 Completed 里清时钟并写回终值（Run/Snap 成对）");
+        Check(motion.Split("BeginAnimation(", StringSplitOptions.None).Length - 1 == 2,
+            "Motion.cs 只在 Run/Snap 两处直接调用 BeginAnimation，没有漏清理的动画");
+        Check(motion.Contains("DesignMetrics.Motion.PressResponse", StringComparison.Ordinal) &&
+              motion.Contains("DesignMetrics.Motion.ToggleResponse", StringComparison.Ordinal) &&
+              motion.Contains("DesignMetrics.Motion.PageMilliseconds", StringComparison.Ordinal) &&
+              motion.Contains("DesignMetrics.Motion.SheetResponse", StringComparison.Ordinal) &&
+              motion.Contains("DesignMetrics.Motion.HoverMilliseconds", StringComparison.Ordinal),
+            "Motion.cs 的时长/弹簧参数引用 DesignMetrics.Motion token，不另写数字");
+        Check(ReadMotion("DialogKit.cs").Contains("Motion.Sheet(", StringComparison.Ordinal) &&
+              ReadMotion("DialogKit.cs").Contains("Motion.Toggle(", StringComparison.Ordinal),
+            "DialogKit 的弹窗浮起和开关/分段选中走 Motion helper");
+        Check(ReadMotion("SettingsWindow.cs").Contains("Motion.PageIn(", StringComparison.Ordinal),
+            "SettingsWindow 切页走 Motion.PageIn");
+
+        // Press 的两次按下：松开拆 Transform 后要能重新挂回；回弹不能写 Opacity（否则覆盖禁用态的 0.4）。
+        var pressStart = motion.IndexOf("public static T Press", StringComparison.Ordinal);
+        var pressEnd = pressStart >= 0 ? motion.IndexOf("public static void Hover", pressStart, StringComparison.Ordinal) : -1;
+        var press = pressStart >= 0 && pressEnd > pressStart ? motion[pressStart..pressEnd] : "";
+        Check(press.Split("el.RenderTransform = st;", StringSplitOptions.None).Length - 1 >= 2,
+            "Motion.Press 拆掉 Transform 后再次按下会重新挂回（第二次按下仍有缩放）");
+        Check(press.Length > 0 && !press.Contains("Opacity", StringComparison.Ordinal),
+            "Motion.Press 不写 Opacity（松手回弹不覆盖禁用按钮的 0.4）");
+
+        // 动效层同样不做内容层位图缓存；TrayControls 同步纳入（TrayControls.xaml 无 CacheMode，这里查 .cs）。
+        foreach (var rel in new[]
+                 {
+                     "Design/Motion.cs", "DialogKit.cs", "TrayControls.xaml.cs",
+                     "SettingsWindow.cs", "SettingsWindow.Capsule.cs", "SettingsWindow.Devices.cs",
+                     "SettingsWindow.Diy.cs", "SettingsWindow.Mail.cs", "SettingsWindow.Market.cs",
+                     "SettingsWindow.Plugins.cs", "SettingsWindow.Quota.cs", "SettingsWindow.WorkBuddy.cs",
+                 })
+        {
+            var src = ReadMotion(rel);
+            var hasBitmapCache = src.Contains("new BitmapCache", StringComparison.Ordinal) ||
+                                 src.Contains("CacheMode =", StringComparison.Ordinal) ||
+                                 src.Contains("CacheMode=", StringComparison.Ordinal);
+            Check(!hasBitmapCache, $"{rel} 不含 new BitmapCache / CacheMode（内容层不做位图缓存）");
+        }
     }
 }
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");

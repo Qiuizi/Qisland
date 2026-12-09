@@ -151,36 +151,8 @@ public static class DialogKit
         head.Background = Brushes.Transparent;
         head.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == close) return; try { w.DragMove(); } catch { } };
         w.KeyDown += (_, e) => { if (e.Key == Key.Escape) w.Close(); };
-        // 打开时轻轻浮起（精简动效时直接出现）；卡片和阴影一起动
-        if (shadow != null && !IslandWindow.ReducedMotion)
-        {
-            var tt = new TranslateTransform(0, 10);
-            var stt = new TranslateTransform(0, 10);
-            card.RenderTransform = tt;
-            shadow.RenderTransform = stt;
-            card.Opacity = 0;
-            shadow.Opacity = 0;
-            w.Loaded += (_, _) =>
-            {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
-                var shadowFade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
-                var rise = SpringEase.Animation(0, 0.36, 0.80, from: 10);
-                var shadowRise = (DoubleAnimation)rise.Clone();   // 同一套参数、同一时长，卡片和阴影一起停稳
-                // 停稳后拆掉临时变换和透明度：Opacity < 1 或残留 RenderTransform 会让文字走合成层，200% 下发虚
-                rise.Completed += (_, _) =>
-                {
-                    card.BeginAnimation(UIElement.OpacityProperty, null); card.Opacity = 1;
-                    card.RenderTransform = null;
-                    shadow.BeginAnimation(UIElement.OpacityProperty, null); shadow.Opacity = 1;
-                    shadow.RenderTransform = null;
-                };
-                card.BeginAnimation(UIElement.OpacityProperty, fade);
-                shadow.BeginAnimation(UIElement.OpacityProperty, shadowFade);
-                tt.BeginAnimation(TranslateTransform.YProperty, rise);
-                stt.BeginAnimation(TranslateTransform.YProperty, shadowRise);
-            };
-        }
+        // 打开时轻轻浮起（精简动效时直接出现）；卡片和阴影一起动，参数统一走 Motion.Sheet token。
+        if (shadow != null) w.Loaded += (_, _) => Motion.Sheet(card, shadow);
     }
 
     internal static void ApplyNativeCorners(Window window)
@@ -401,10 +373,12 @@ public static class DialogKit
         t.TextWrapping = TextWrapping.NoWrap;
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
-        var b = new Border { Child = t, Cursor = Cursors.Hand, Background = primary ? Accent : Faint, Margin = new Thickness(8, 0, 0, 0) };
+        var normal = primary ? Accent : danger ? Danger : Faint;
+        var hover = primary ? BA(0xD9, 0x0A, 0x84, 0xFF) : danger ? BA(0xD9, 0xFF, 0x45, 0x3A) : Line;
+        var b = new Border { Child = t, Cursor = Cursors.Hand, Background = normal, Margin = new Thickness(8, 0, 0, 0) };
         Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
-        b.MouseEnter += (_, _) => b.Opacity = 0.85;
-        b.MouseLeave += (_, _) => b.Opacity = 1;
+        Motion.Hover(b, normal, hover);
+        Motion.Press(b);
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (b.IsEnabled) click(); };
         b.IsEnabledChanged += (_, _) => b.Opacity = b.IsEnabled ? 1 : 0.4;
         return b;
@@ -421,6 +395,10 @@ public static class DialogKit
         var tt = new TranslateTransform(on ? 16 : 0, 0);
         knobHost.RenderTransform = tt;
         var track = new Border { Width = 38, Height = 22, CornerRadius = new CornerRadius(11), Background = on ? Accent : Line, Child = knobHost, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Tag = on };
+        Motion.Press(track);
+        // 悬停只提亮轨道，不改变开关状态；读 Tag 是为了切换后悬停色跟着变。
+        track.MouseEnter += (_, _) => Motion.Tint(track, Motion.Lift((bool)track.Tag ? Accent : Line));
+        track.MouseLeave += (_, _) => Motion.Tint(track, (bool)track.Tag ? Accent : Line);
         track.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -435,16 +413,11 @@ public static class DialogKit
     {
         if (Equals(track.Tag, value)) return;
         track.Tag = value;
-        track.Background = value ? Accent : Line;
+        Motion.Toggle(track, value ? Accent : Line);
         Slide((TranslateTransform)track.Child.RenderTransform, value ? 16 : 0);
     }
 
-    private static void Slide(TranslateTransform tt, double to)
-    {
-        if (IslandWindow.ReducedMotion) { tt.BeginAnimation(TranslateTransform.XProperty, null); tt.X = to; return; }
-        // 岛体同一套解析弹簧（response 0.32、ζ 0.72）：轻微过冲再停
-        tt.BeginAnimation(TranslateTransform.XProperty, SpringEase.Animation(to, 0.32, 0.72));
-    }
+    private static void Slide(TranslateTransform tt, double to) => Motion.Toggle(tt, to);
 
     /// <summary>分段选择（单选），返回容器；选中项变蓝。外框 R=14、内块 R=12，同心。</summary>
     public static Border Segmented(string[] items, int selected, Action<int> changed)
@@ -452,13 +425,17 @@ public static class DialogKit
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
         var cells = new List<Border>();
+        var painted = false;
         void Paint(int sel)
         {
             for (var i = 0; i < cells.Count; i++)
             {
-                cells[i].Background = i == sel ? Accent : Brushes.Transparent;
-                ((TextBlock)cells[i].Child).Foreground = i == sel ? Brushes.White : Fg;
+                var on = i == sel;
+                cells[i].Tag = on;
+                Motion.Toggle(cells[i], on ? Accent : Brushes.Transparent, animate: painted);
+                ((TextBlock)cells[i].Child).Foreground = on ? Brushes.White : Fg;
             }
+            painted = true;
         }
         for (var i = 0; i < items.Length; i++)
         {
@@ -466,8 +443,11 @@ public static class DialogKit
             var t = Text(items[i], 12.5, FontWeights.SemiBold, Fg); t.TextWrapping = TextWrapping.NoWrap;
             t.VerticalAlignment = VerticalAlignment.Center;
             Align.Text(t);
-            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand };
+            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            c.MouseEnter += (_, _) => { if (c.Tag is not true) Motion.Tint(c, Faint); };
+            c.MouseLeave += (_, _) => { if (c.Tag is not true) Motion.Tint(c, Brushes.Transparent); };
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; Paint(idx); changed(idx); };
+            Motion.Press(c);
             cells.Add(c);
             sp.Children.Add(c);
         }
@@ -503,11 +483,20 @@ public static class DialogKit
         var b = new Border { Width = 32, Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(14), Background = on ? Accent : Faint, Child = t, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 6, 0), Tag = on };
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
+        void Paint(bool v)
+        {
+            b.Tag = v;
+            Motion.Toggle(b, v ? Accent : Faint);
+            t.Foreground = v ? Brushes.White : Fg;
+        }
+        b.MouseEnter += (_, _) => Motion.Tint(b, (bool)b.Tag ? BA(0xD9, 0x0A, 0x84, 0xFF) : Line);
+        b.MouseLeave += (_, _) => Motion.Tint(b, (bool)b.Tag ? Accent : Faint);
+        Motion.Press(b);
         b.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            var v = !(bool)b.Tag; b.Tag = v;
-            b.Background = v ? Accent : Faint; t.Foreground = v ? Brushes.White : Fg;
+            var v = !(bool)b.Tag;
+            Paint(v);
             changed(v);
         };
         return b;

@@ -80,8 +80,7 @@ public sealed partial class IslandWindow
         Align.Text(t);
         b.Child = t;
         Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);   // 28 高真胶囊 R=14，Ptext=11
-        b.MouseEnter += (_, _) => b.Opacity = 0.85;
-        b.MouseLeave += (_, _) => b.Opacity = 1;
+        Motion.Hover(b, bg, Motion.Lift(bg));
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; act(); };
         return Pressable(b, 0.94);

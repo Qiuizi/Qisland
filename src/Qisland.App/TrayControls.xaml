@@ -29,13 +29,59 @@
                     <ControlTemplate TargetType="ButtonBase">
                         <Grid>
                             <Border Background="{TemplateBinding Background}" CornerRadius="16"/>
-                            <Border x:Name="Feedback" CornerRadius="16" IsHitTestVisible="False"/>
+                            <!-- Feedback 只做底色，悬停/按下用 120 ms 淡入淡出（Motion.Hover token）；不动共享的冻结 Brush。 -->
+                            <Border x:Name="Feedback" CornerRadius="16" IsHitTestVisible="False" Opacity="0"/>
                             <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
                                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Feedback" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
-                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Feedback" Property="Background" Value="{DynamicResource Pressed}"/></Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource Hover}"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Feedback" Storyboard.TargetProperty="Opacity"
+                                                             To="1" Duration="0:0:0.12"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Feedback" Storyboard.TargetProperty="Opacity"
+                                                             To="0" Duration="0:0:0.12"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Feedback" Property="Background" Value="{DynamicResource Pressed}"/>
+                                <!-- 键盘（空格）按下时鼠标不在按钮上，IsMouseOver 不会亮；这里补一组 60 ms 淡入。 -->
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Feedback" Storyboard.TargetProperty="Opacity"
+                                                             To="1" Duration="0:0:0.06"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                            </Trigger>
+                            <!-- 松开键盘后鼠标仍不在按钮上时才淡回 0；鼠标点击松开后还 hover 着的，不经过这条，底色不会被提前熄灭。 -->
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsPressed" Value="False"/>
+                                    <Condition Property="IsMouseOver" Value="False"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Feedback" Property="Opacity" Value="0"/>
+                                <MultiTrigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Feedback" Storyboard.TargetProperty="Opacity"
+                                                             To="0" Duration="0:0:0.12"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </MultiTrigger.EnterActions>
+                            </MultiTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>

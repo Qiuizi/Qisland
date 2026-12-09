@@ -395,8 +395,7 @@ public sealed partial class IslandWindow
         Align.Text(tb);
         b.Child = tb;
         Capsule.Apply(b, DesignMetrics.ControlHeight.M, leadingIcon: false);   // 32 高真胶囊 R=16，Ptext=13
-        b.MouseEnter += (_, _) => b.Background = hover;
-        b.MouseLeave += (_, _) => b.Background = normal;
+        Motion.Hover(b, normal, hover);
         b.MouseLeftButtonUp += (_, e) => { click(); e.Handled = true; };
         return Pressable(b, 0.97);
     }
