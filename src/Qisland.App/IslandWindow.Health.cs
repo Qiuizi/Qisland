@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -35,7 +36,9 @@ public sealed partial class IslandWindow
         ringHost.Children.Add(ring);
         var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         var total = Txt(13, FontWeights.Bold, Theme.Primary); total.HorizontalAlignment = HorizontalAlignment.Center;
+        Align.Numeric(total);
         var unit = Txt(9, FontWeights.Medium, Theme.Tertiary); unit.Text = "ml"; unit.HorizontalAlignment = HorizontalAlignment.Center; unit.Margin = new Thickness(0, -3, 0, 0);
+        Align.Text(unit);
         center.Children.Add(total); center.Children.Add(unit);
         ringHost.Children.Add(center);
         g.Children.Add(ringHost);
@@ -52,7 +55,9 @@ public sealed partial class IslandWindow
         Border Btn(string text, Brush fg, Action act)
         {
             var t = Txt(11.5, FontWeights.SemiBold, fg); t.Text = text; t.HorizontalAlignment = HorizontalAlignment.Center;
-            var b = new Border { Background = Theme.Fill, CornerRadius = new CornerRadius(9), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 0, 5), Cursor = Cursors.Hand, Child = t };
+            Align.Text(t);
+            var b = new Border { Background = Theme.Fill, Margin = new Thickness(0, 0, 0, 5), Cursor = Cursors.Hand, Child = t };
+            Capsule.Apply(b, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12
             b.MouseLeftButtonDown += (_, e) => e.Handled = true;
             b.MouseLeftButtonUp += (_, e) => { e.Handled = true; act(); };
             Pressable(b);

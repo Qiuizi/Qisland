@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -176,6 +177,7 @@ public sealed partial class IslandWindow
         if (cities.Saved.Count > 0)
         {
             var dots = T($"{cities.Active + 2}/{cities.Saved.Count + 1}", 9.5, FontWeights.SemiBold, W3); dots.Margin = new Thickness(5, 3, 0, 0);
+            Align.Numeric(dots);
             place.Children.Add(dots);
         }
         place.ToolTip = cities.Saved.Count > 0 ? "点一下换下一个城市，右键管理城市" : "右键添加城市";
@@ -226,10 +228,14 @@ public sealed partial class IslandWindow
         foreach (var a in x.Alerts.Take(2))
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var ig = Glyph(a.Severe ? "\uE7BA" : "\uE946", 11, a.Severe ? Theme.Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0x40))) : W1); ig.Margin = new Thickness(0, 1, 6, 0);
+            var ig = Glyph(a.Severe ? "\uE7BA" : "\uE946", 11, a.Severe ? Theme.Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0x40))) : W1); ig.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(11.5, tile: false), 0);
+            Align.Icon(ig, 11.5);
             row.Children.Add(ig);
-            row.Children.Add(T(a.Title, 11.5, FontWeights.SemiBold, W1));
+            var title = T(a.Title, 11.5, FontWeights.SemiBold, W1);
+            Align.Text(title);
+            row.Children.Add(title);
             var body = T("  " + a.Body, 11, FontWeights.Medium, W2); body.TextTrimming = TextTrimming.CharacterEllipsis; body.MaxWidth = 250;
+            Align.Text(body);
             row.Children.Add(body);
             sp.Children.Add(new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 10, 0, 0), Child = row });
         }
@@ -239,16 +245,20 @@ public sealed partial class IslandWindow
         // 连着两次没刷新上（超过 40 分钟）就标出来，免得把旧数据当现在（岛仔是变灰）
         var stale = (DateTime.Now - x.Fetched).TotalMinutes > 40;
         var upd = T(stale ? $"{x.Fetched:HH:mm} 的数据 · 暂时刷新不了" : $"{x.Fetched:HH:mm} 更新 · {x.Source}", 10.5, FontWeights.Medium, W3);
+        Align.Numeric(upd);
         if (stale) upd.Opacity = 0.7; upd.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(upd);
-        var seg = new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(10), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right };
+        var seg = new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(12), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right };
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
         seg.Child = tabs;
         string[] names = ["逐时", "详情", x.Days.Count > 3 ? $"{Math.Min(7, x.Days.Count)} 天" : "三天"];
         for (var i = 0; i < names.Length; i++)
         {
             var idx = i;
-            var hit = new Border { Padding = new Thickness(11, 3, 11, 3), CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = T(names[i], 11.5, FontWeights.SemiBold, W2) };
+            var hitText = T(names[i], 11.5, FontWeights.SemiBold, W2);
+            Align.Text(hitText);
+            Align.Numeric(hitText);
+            var hit = new Border { Height = 20, Padding = new Thickness(8, 0, 8, 0), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = hitText };
             hit.MouseLeftButtonUp += (_, e) => { SetWxView(idx); e.Handled = true; };
             _wxTabs.Add(hit);
             tabs.Children.Add(hit);
@@ -303,8 +313,10 @@ public sealed partial class IslandWindow
         c.Children.Add(l);
         c.Children.Add(new WeatherIcon { Code = code, Night = night, Width = 24, Height = 24, Margin = new Thickness(0, 4, 0, 2) });
         var r = T(rain >= 30 ? $"{rain}%" : " ", 9.5, FontWeights.Bold, RainBlue); r.HorizontalAlignment = HorizontalAlignment.Center; r.Margin = new Thickness(0, -2, 0, 0);
+        Align.Numeric(r);
         c.Children.Add(r);
         var t = T(temp, 13, FontWeights.SemiBold, W1); t.HorizontalAlignment = HorizontalAlignment.Center;
+        Align.Numeric(t);
         c.Children.Add(t);
         return c;
     }
@@ -327,9 +339,12 @@ public sealed partial class IslandWindow
                     var ig = Glyph(glyph, 8.5, W3); ig.Margin = new Thickness(0, 1, 3, 0);
                     head.Children.Add(ig);
                     var l = T(label, 9, FontWeights.SemiBold, W3);
+                    Align.Text(l);
                     head.Children.Add(l);
                     c.Children.Add(head);
-                    var vt = T(value, 12, FontWeights.SemiBold, W1); vt.Margin = new Thickness(0, -1, 0, 0); c.Children.Add(vt);
+                    var vt = T(value, 12, FontWeights.SemiBold, W1); c.Children.Add(vt);
+                    Align.Text(vt);
+                    Align.Numeric(vt);
                     b.Child = c;
                     g.Children.Add(b);
                 }
@@ -358,9 +373,11 @@ public sealed partial class IslandWindow
                         c.Children.Add(l);
                         c.Children.Add(new WeatherIcon { Code = d.Code, Width = 20, Height = 20, Margin = new Thickness(0, 2, 0, 0) });
                         var r = T(d.Rain >= 30 ? $"{d.Rain}%" : " ", 9, FontWeights.Bold, RainBlue); r.HorizontalAlignment = HorizontalAlignment.Center; r.Margin = new Thickness(0, -1, 0, -1);
+                        Align.Numeric(r);
                         c.Children.Add(r);
                         var hi = T($"{d.High:0}°", 12, FontWeights.SemiBold, W1); hi.HorizontalAlignment = HorizontalAlignment.Center;
                         var lo = T($"{d.Low:0}°", 10.5, FontWeights.Medium, W3); lo.HorizontalAlignment = HorizontalAlignment.Center; lo.Margin = new Thickness(0, -2, 0, 0);
+                        Align.Numeric(lo);
                         c.Children.Add(hi); c.Children.Add(lo);
                         week.Children.Add(c);
                     }
@@ -384,7 +401,9 @@ public sealed partial class IslandWindow
                     n.VerticalAlignment = VerticalAlignment.Center;
                     var ic = new WeatherIcon { Code = d.Code, Width = 20, Height = 20 }; Grid.SetColumn(ic, 1);
                     var rain = T(d.Rain >= 30 ? $"{d.Rain}%" : "", 10.5, FontWeights.Bold, RainBlue); rain.VerticalAlignment = VerticalAlignment.Center; rain.Margin = new Thickness(4, 0, 0, 0); Grid.SetColumn(rain, 2);
+                    Align.Numeric(rain);
                     var lo = T($"{d.Low:0}°", 12.5, FontWeights.Medium, W3); lo.VerticalAlignment = VerticalAlignment.Center; lo.HorizontalAlignment = HorizontalAlignment.Right; lo.Margin = new Thickness(0, 0, 9, 0); Grid.SetColumn(lo, 3);
+                    Align.Numeric(lo);
                     var tb = new TempBar { Min = min, Max = max, Low = d.Low, High = d.High, Track = WFill, Height = 5, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(tb, 4);
                     var hi = T($"{d.High:0}°", 12.5, FontWeights.SemiBold, W1); hi.VerticalAlignment = VerticalAlignment.Center; hi.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetColumn(hi, 5);
                     r.Children.Add(n); r.Children.Add(ic); r.Children.Add(rain); r.Children.Add(lo); r.Children.Add(tb); r.Children.Add(hi);
@@ -477,6 +496,7 @@ public sealed partial class IslandWindow
             var r = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
             r.Children.Add(Glyph(glyph, 10, c));
             var t = T("", 13, FontWeights.SemiBold, Theme.Primary, display: true); t.Margin = new Thickness(5, 0, 0, 0);
+            Align.Numeric(t);
             r.Children.Add(t);
             sp.Children.Add(r);
             return t;
@@ -623,6 +643,7 @@ public sealed partial class IslandWindow
         var rest = bg ?? Brushes.Transparent;
         var b = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size / 2), Background = rest, Cursor = Cursors.Hand, ToolTip = tip, Margin = new Thickness(2, 0, 0, 0) };
         var g = Glyph(glyph, size * 0.42, fg ?? Theme.Secondary); g.HorizontalAlignment = HorizontalAlignment.Center; g.VerticalAlignment = VerticalAlignment.Center;
+        Align.Icon(g, size * 0.42 / DesignMetrics.IconScale.M);
         b.Child = g;
         b.MouseEnter += (_, _) => b.Background = Theme.Hover;
         b.MouseLeave += (_, _) => b.Background = rest;
@@ -681,6 +702,7 @@ public sealed partial class IslandWindow
         ringBox.Children.Add(ring);
         var mid = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var num = T(_timerPick.ToString(CultureInfo.InvariantCulture), 28, FontWeights.SemiBold, Theme.Primary, display: true); num.HorizontalAlignment = HorizontalAlignment.Center; num.Margin = new Thickness(0, -4, 0, -4);
+        Align.Numeric(num);
         mid.Children.Add(num);
         var play = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         play.Children.Add(Glyph("\uE768", 9, Theme.Secondary));
@@ -697,12 +719,15 @@ public sealed partial class IslandWindow
         ringBox.MouseLeftButtonUp += (_, e) => { e.Handled = true; Timer?.Start(_timerPick, rest ? "休息" : "专注"); UpdateTimerCard(); };
         g.Children.Add(ringBox);
 
-        var seg = new Border { Background = Theme.Fill, CornerRadius = new CornerRadius(10), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        var seg = new Border { Background = Theme.Fill, CornerRadius = new CornerRadius(12), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var (min, label) in new[] { (25, "25′"), (50, "50′"), (5, "休息") })
         {
             var on = min == _timerPick;
-            var b = new Border { Padding = new Thickness(10, 3, 10, 3), CornerRadius = new CornerRadius(8), Cursor = Cursors.Hand, Background = on ? Theme.Hover : Brushes.Transparent, Child = T(label, 11, FontWeights.SemiBold, on ? Theme.Primary : Theme.Tertiary) };
+            var tabText = T(label, 11, FontWeights.SemiBold, on ? Theme.Primary : Theme.Tertiary);
+            Align.Text(tabText);
+            Align.Numeric(tabText);
+            var b = new Border { Height = 20, Padding = new Thickness(8, 0, 8, 0), CornerRadius = new CornerRadius(10), Cursor = Cursors.Hand, Background = on ? Theme.Hover : Brushes.Transparent, Child = tabText };
             if (on) b.Background = Theme.SegOn;
             b.MouseLeftButtonUp += (_, e) => { e.Handled = true; _timerPick = min; UpdateTimerCard(); };
             row.Children.Add(b);

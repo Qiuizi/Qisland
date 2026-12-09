@@ -149,7 +149,10 @@ public sealed partial class SettingsWindow : Window
                 var idx = i;
                 var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 var iconSize = DesignMetrics.IconSize(13);
-                var glyph = new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, VerticalAlignment = VerticalAlignment.Center, Width = iconSize + DesignMetrics.IconTextGap(13, tile: false), TextAlignment = TextAlignment.Center };
+                // 图标列宽只占图标本身，图标与文字的间距用 Margin.Right 给；Align.Icon 以调用时的 Margin 为基准，
+                // 所以 Margin 必须在 Align.Icon 之前设好，否则补偿会被覆盖。
+                var glyph = new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, VerticalAlignment = VerticalAlignment.Center, Width = iconSize, TextAlignment = TextAlignment.Center };
+                glyph.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
                 Align.Icon(glyph, 13);
                 sp.Children.Add(glyph);
                 var t = DialogKit.Text(_cats[i].Name, 13, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;

@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -431,6 +432,7 @@ public sealed partial class IslandWindow
     {
         var b = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = Theme.Fill, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14 + top, 0, 0) };
         var g = Glyph(glyph, 15, Theme.Tertiary); g.HorizontalAlignment = HorizontalAlignment.Center; g.VerticalAlignment = VerticalAlignment.Center;
+        Align.Icon(g, 15 / DesignMetrics.IconScale.M);
         b.Child = g;
         return b;
     }

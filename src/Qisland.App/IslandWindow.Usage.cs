@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -38,8 +39,8 @@ public sealed partial class IslandWindow
             var tile = Tile(s.Tool == "claude" ? "claude-code" : s.Tool, 22, 6.5); tile.VerticalAlignment = VerticalAlignment.Center;
             name.Children.Add(tile);
             var nsp = new StackPanel { Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            var nt = Txt(12.5, FontWeights.SemiBold, Theme.Primary); nt.Text = AiUsage.Short(s.Tool); nsp.Children.Add(nt);
-            if (PlanName(s.Plan) is { Length: > 0 } plan) { var pt = Txt(10, FontWeights.Medium, Theme.Tertiary); pt.Text = plan; nsp.Children.Add(pt); }
+            var nt = Txt(12.5, FontWeights.SemiBold, Theme.Primary); nt.Text = AiUsage.Short(s.Tool); Align.Text(nt); nsp.Children.Add(nt);
+            if (PlanName(s.Plan) is { Length: > 0 } plan) { var pt = Txt(10, FontWeights.Medium, Theme.Tertiary); pt.Text = plan; Align.Text(pt); nsp.Children.Add(pt); }
             name.Children.Add(nsp);
             g.Children.Add(name);
             var cells = s.Windows.Take(3).ToList();
@@ -73,7 +74,10 @@ public sealed partial class IslandWindow
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), Background = Brushes.Transparent };
         var top = new Grid();
         var l = Txt(10.5, FontWeights.Medium, Theme.Tertiary); l.Text = w.Label; top.Children.Add(l);
+        Align.Text(l);
         var v = Txt(12, FontWeights.SemiBold, LevelBrush(w.UsedPercent)); v.Text = $"{w.UsedPercent:0}%"; v.HorizontalAlignment = HorizontalAlignment.Right; top.Children.Add(v);
+        Align.Text(v);
+        Align.Numeric(v);
         sp.Children.Add(top);
         var track = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Theme.Fill, Margin = new Thickness(0, 4, 0, 0) };
         var (a, b) = LevelGradient(w.UsedPercent);

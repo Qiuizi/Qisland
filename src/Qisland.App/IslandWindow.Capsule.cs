@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -91,6 +92,8 @@ public sealed partial class IslandWindow
         foreach (var id in new[] { "clock", "weather", "countdown", "stats", "quota" })
             if (IdleItem(id) is { Parent: Panel old } el) old.Children.Remove(el);
         _idleCountdown.FontFamily = Theme.Text;
+        Align.Text(_idleCountdown);
+        Align.Numeric(_idleCountdown);
         var layout = CapsuleStore.Current;
         foreach (var f in _idleFixed) _idleR.Children.Add(f);
         foreach (var (slot, panel) in new[] { (CapsuleSlot.Left, _idleL), (CapsuleSlot.Center, _idleC), (CapsuleSlot.Right, _idleR) })
@@ -102,9 +105,9 @@ public sealed partial class IslandWindow
                 var last = i == ids.Count - 1;
                 el.Margin = slot switch
                 {
-                    CapsuleSlot.Left => new Thickness(0, 0, last ? 0 : 8, ids[i] is "stats" or "countdown" ? 1 : 0),
-                    CapsuleSlot.Right => new Thickness(0, 0, last ? 0 : ids[i] == "quota" ? 7 : 8, ids[i] is "stats" or "countdown" ? 1 : 0),
-                    _ => new Thickness(i == 0 ? 0 : 8, 0, 0, ids[i] is "stats" or "countdown" ? 1 : 0),
+                    CapsuleSlot.Left => new Thickness(0, 0, last ? 0 : 8, 0),
+                    CapsuleSlot.Right => new Thickness(0, 0, last ? 0 : ids[i] == "quota" ? 7 : 8, 0),
+                    _ => new Thickness(i == 0 ? 0 : 8, 0, 0, 0),
                 };
                 el.VerticalAlignment = VerticalAlignment.Center;
                 panel.Children.Add(el);
@@ -123,9 +126,10 @@ public sealed partial class IslandWindow
     {
         var l = Txt(9.5, FontWeights.SemiBold, Theme.Tertiary); l.Text = label; l.VerticalAlignment = VerticalAlignment.Center;
         l.Margin = new Thickness(first ? 0 : 8, 0, 3, 0);
+        Align.Text(l);
         _idleStats.Children.Add(l);
         var v = Txt(11, FontWeights.SemiBold, Theme.Secondary); v.VerticalAlignment = VerticalAlignment.Center;
-        v.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+        Align.Numeric(v);
         v.Text = widest; v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         v.Width = Math.Ceiling(v.DesiredSize.Width); v.TextAlignment = TextAlignment.Right; v.Text = "";
         _idleStats.Children.Add(v);
@@ -232,7 +236,8 @@ public sealed partial class IslandWindow
             case "clock":
             {
                 var t = Txt(13, FontWeights.SemiBold, Theme.Primary); t.Text = _clockText;
-                t.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+                Align.Text(t);
+                Align.Numeric(t);
                 _compactClock = t;
                 width = MeasureText(string.IsNullOrEmpty(_clockText) ? "00:00" : _clockText, 13, FontWeights.SemiBold) + 1;
                 return t;
@@ -241,8 +246,11 @@ public sealed partial class IslandWindow
             {
                 if (_weather is not { } w) return null;
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
-                var g = WxGlyph(Theme.WeatherGlyph(w.Code, Theme.IsNight(DateTime.Now)), 12.5, Theme.Secondary); g.Margin = new Thickness(0, 1, 5, 0); g.VerticalAlignment = VerticalAlignment.Center;
+                var g = WxGlyph(Theme.WeatherGlyph(w.Code, Theme.IsNight(DateTime.Now)), 12.5, Theme.Secondary); g.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(12.5, tile: false), 0); g.VerticalAlignment = VerticalAlignment.Center;
+                Align.Icon(g, 12.5);
                 var tt = Txt(12.5, FontWeights.Medium, Theme.Secondary); tt.Text = $"{w.Temperature:0}°"; tt.VerticalAlignment = VerticalAlignment.Center;
+                Align.Text(tt);
+                Align.Numeric(tt);
                 sp.Children.Add(g); sp.Children.Add(tt);
                 sp.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 width = Math.Ceiling(sp.DesiredSize.Width);

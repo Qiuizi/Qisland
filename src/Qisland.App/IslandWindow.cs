@@ -10,6 +10,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using System.Windows.Threading;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -71,6 +72,9 @@ public sealed partial class IslandWindow : Window
     private readonly Border _bubble = new() { Background = Theme.Pill, Width = CompactH, Height = CompactH, CornerRadius = new CornerRadius(CompactH / 2) };
     private readonly TranslateTransform _rootShift = new();
     private readonly List<RectangleGeometry> _shadows = [];
+    private double _shadowShape;
+    private int _shadowLayerKey = -1;
+    private int _shadowAlphaKey = -1;
 
     private readonly Spring _w = new(IdleBaseW), _h = new(IdleH), _r = new(IdleH / 2);
     private readonly Spring _idleOp = new(1) { Response = 0.30, DampingRatio = 1, Epsilon = 0.004 };
@@ -122,6 +126,7 @@ public sealed partial class IslandWindow : Window
     public void SetIme(string state)
     {
         _idleIme.Text = state;
+        Align.Text(_idleIme);
         _idleIme.Foreground = state == "中" ? Theme.Secondary : Theme.Tertiary;
         _idleIme.Visibility = state.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -190,10 +195,11 @@ public sealed partial class IslandWindow : Window
         {
             var g = new RectangleGeometry();
             _shadows.Add(g);
-            var sp = new Path { Data = g, Fill = Theme.Freeze(new SolidColorBrush(Color.FromArgb(IslandShadow.Alpha(Theme.ShadowAlpha), 0, 0, 0))), IsHitTestVisible = false };
+            var sp = new Path { Data = g, IsHitTestVisible = false };
             _shadowPaths.Add(sp);
             shadowHost.Children.Add(sp);
         }
+        UpdateShadowFill();
         _root.Children.Add(shadowHost);
         _glass = new GlassBackdrop(this, GlassArea, WinW, WinH) { ShiftY = () => _rootShift.Y, Animating = () => _animating && (!_w.IsSettled || !_h.IsSettled), Slow = () => _mode != Mode.Expanded && !_animating };
         _glass.Host.Clip = _pillGeo;
@@ -237,16 +243,23 @@ public sealed partial class IslandWindow : Window
         _idle.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _idleClock.Margin = new Thickness(16, 0, 0, 0);
         _idleClock.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(_idleClock);
+        Align.Numeric(_idleClock);
         _idle.Children.Add(_idleClock);
         var wx = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 15, 0), VerticalAlignment = VerticalAlignment.Center };
         _idleIme.Margin = new Thickness(0, 0, 7, 0);
         _idleIme.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(_idleIme);
         _idleIme.Visibility = Visibility.Collapsed;
         foreach (var dot in new[] { _micDot, _camDot }) { dot.Visibility = Visibility.Collapsed; dot.Margin = new Thickness(0, 0, 6, 0); dot.VerticalAlignment = VerticalAlignment.Center; wx.Children.Add(dot); }
         wx.Children.Add(_idleIme);
-        _idleWeatherGlyph.Margin = new Thickness(0, 1, 6, 0);
+        // 天气图标与气温的间距走 token；Margin 必须在 Align.Icon 之前设好（补偿以当时的 Margin 为基准）。
+        _idleWeatherGlyph.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
+        Align.Icon(_idleWeatherGlyph, 13);
         wx.Children.Add(_idleWeatherGlyph);
         _idleTemp.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(_idleTemp);
+        Align.Numeric(_idleTemp);
         wx.Children.Add(_idleTemp);
         Grid.SetColumn(wx, 2);
         _idle.Children.Add(wx);
@@ -255,6 +268,18 @@ public sealed partial class IslandWindow : Window
         _pill.MouseLeftButtonUp += (_, e) => { if (PillJump()) { e.Handled = true; return; } _pinned = !_pinned; SetMode(_pinned ? Mode.Expanded : DesiredRestMode()); e.Handled = true; };
         _bubble.MouseLeftButtonUp += (_, e) => { _pinned = true; SetMode(Mode.Expanded); e.Handled = true; };
         _content.IsHitTestVisible = false;
+    }
+
+    /// <summary>阴影层数 / 浓度随展开进度和主题变化时，按当前实际层数重刷一次每层浓度（平时不碰）。</summary>
+    private void UpdateShadowFill()
+    {
+        var layers = IslandShadow.LayerCount(_shadowShape);
+        var alpha = IslandShadow.Alpha(Theme.ShadowAlpha, layers);
+        if (layers == _shadowLayerKey && alpha == _shadowAlphaKey) return;
+        _shadowLayerKey = layers;
+        _shadowAlphaKey = alpha;
+        var brush = Theme.Freeze(new SolidColorBrush(Color.FromArgb((byte)alpha, 0, 0, 0)));
+        foreach (var sp in _shadowPaths) { sp.Fill = brush; sp.Visibility = Visibility.Visible; }
     }
 
     private void SetupHwnd()
@@ -548,6 +573,8 @@ public sealed partial class IslandWindow : Window
             g.Rect = new Rect(sx, sy, sw, sh);
             g.RadiusX = g.RadiusY = sr;
         }
+        _shadowShape = shapeP;
+        UpdateShadowFill();
         // 内容层按「顶部居中」排版，整体平移到胶囊实际位置（侧边停靠时贴边、竖直居中）
         var cl = (WinW - w) / 2;
         _clip.Rect = new Rect(cl, TopGap, w, h);
@@ -604,12 +631,9 @@ public sealed partial class IslandWindow : Window
         _spec.Fill = Theme.Specular;
         _spec.Visibility = Theme.Specular == null ? Visibility.Collapsed : Visibility.Visible;
         _rim.StrokeThickness = Theme.IsLiquid ? 1.4 : 1;
-        for (var i = 0; i < _shadowPaths.Count; i++)
-        {
-            var a = IslandShadow.Alpha(Theme.ShadowAlpha);
-            _shadowPaths[i].Fill = Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, 0, 0, 0)));
-            _shadowPaths[i].Visibility = Visibility.Visible;
-        }
+        _shadowLayerKey = -1;
+        _shadowAlphaKey = -1;
+        UpdateShadowFill();
         _idleClock.Foreground = Theme.Primary;
         _idleTemp.Foreground = Theme.Secondary;
         _idleWeatherGlyph.Foreground = Theme.Secondary;
@@ -806,6 +830,9 @@ public sealed partial class IslandWindow : Window
             _idleTemp.Text = $"{w.Temperature:0}°";
         }
         else { _idleWeatherGlyph.Text = ""; _idleTemp.Text = DateTime.Now.ToString("ddd", new CultureInfo("zh-CN")); }
+        Align.Icon(_idleWeatherGlyph, 13);
+        Align.Text(_idleTemp);
+        Align.Numeric(_idleTemp);
     }
 
     private void RebuildCompact()
@@ -824,21 +851,26 @@ public sealed partial class IslandWindow : Window
         _compact.ColumnDefinitions.Add(new ColumnDefinition());
         _compact.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var tile = Tile(a.Source, 24, 7);
-        tile.Margin = new Thickness(PillInset, 0, 0, 0);
+        // 紧凑态同心布局：36 高胶囊内嵌 24 图标 → inset 6、内圆角 12；位图应用图标保留原形状，水平 inset 多 2（squircle 光学补偿）。
+        var tileInset = DesignMetrics.Concentric(CompactH, 24).inset;
+        var tile = Tile(a.Source, 24, 12);
+        if (tile is Image) tileInset += 2;
+        tile.Margin = new Thickness(tileInset, 0, 0, 0);
         tile.VerticalAlignment = VerticalAlignment.Center;   // 紧凑胶囊 36 高，图标默认 Stretch 会贴在格子顶部
         _compact.Children.Add(tile);
 
         var src = Theme.SourceName(a.Source);
+        var titleGap = DesignMetrics.IconTextGap(13, tile: true);
         var title = new TextBlock
         {
             FontFamily = Theme.Text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(10, 0, 10, 1),
-            HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center, // 文字在图标和右侧状态之间居中，不贴着图标
+            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(titleGap, 0, 10, 0),
+            HorizontalAlignment = HorizontalAlignment.Left, TextAlignment = TextAlignment.Left, // 从图标右侧 G 处开始左对齐，贴近两端
         };
         // 左边的图标已经说明了来源（微信、QQ、Codex…），文字只放内容本身，不再跟一个「微信」
         var text = string.IsNullOrWhiteSpace(a.Title) ? src : a.Title;
         title.Inlines.Add(new Run(text) { Foreground = Theme.Primary, FontWeight = FontWeights.SemiBold });
+        Align.Text(title);
         Grid.SetColumn(title, 1);
         _compact.Children.Add(title);
 
@@ -850,7 +882,7 @@ public sealed partial class IslandWindow : Window
 
         status.Measure(new Size(double.PositiveInfinity, CompactH));
         var textW = MeasureText(text, 13, FontWeights.SemiBold);
-        _compactW = Math.Clamp(PillInset + 24 + 10 + Math.Min(textW, 260) + 10 + status.DesiredSize.Width + PillInset + 2, 200, 400);
+        _compactW = Math.Clamp(tileInset + 24 + titleGap + Math.Min(textW, 260) + 10 + status.DesiredSize.Width + PillInset + 2, 200, 400);
         _compact.Width = _compactW;
         Place(_compact, _compactW);
         if (_mode == Mode.Compact) _w.Target = _compactW;
@@ -870,6 +902,8 @@ public sealed partial class IslandWindow : Window
         {
             var tb = Txt(12.5, FontWeights.SemiBold, Theme.Primary);
             tb.Text = $"+{ranked.Count - 1}";
+            Align.Text(tb);
+            Align.Numeric(tb);
             tb.HorizontalAlignment = HorizontalAlignment.Center;
             tb.VerticalAlignment = VerticalAlignment.Center;
             _bubble.Child = tb;
@@ -1337,7 +1371,7 @@ public sealed partial class IslandWindow : Window
         var title = new TextBlock
         {
             FontFamily = Theme.Text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(10, 0, 10, 1),
+            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(10, 0, 10, 0),
             HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center, // 文字在两侧之间居中，不贴着图标
         };
         var lyr = showTitle ? LiveLyrics : null;
@@ -1354,6 +1388,7 @@ public sealed partial class IslandWindow : Window
             title.Inlines.Add(new Run(m.Title) { Foreground = Theme.Primary, FontWeight = FontWeights.SemiBold });
             if (m.Artist.Length > 0) title.Inlines.Add(new Run("  " + m.Artist) { Foreground = Theme.Secondary, FontWeight = FontWeights.Medium });
         }
+        if (showTitle) Align.Text(title);
         // 中间槽里除了歌名，也可以放别的项（时间 / 天气 / 额度环）：和歌名排成一排居中
         var centerExtra = 0.0;
         var center = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -1498,6 +1533,8 @@ public sealed partial class IslandWindow : Window
             var time = Txt(10.5, FontWeights.Medium, Theme.Tertiary);
             time.Margin = new Thickness(8, 0, 0, 0);
             time.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(time);
+            Align.Numeric(time);
             Grid.SetColumn(time, 1);
             line.Children.Add(time);
             mid.Children.Add(line);
@@ -1528,11 +1565,13 @@ public sealed partial class IslandWindow : Window
     {
         var tb = Txt(11, FontWeights.SemiBold, Theme.Primary);
         tb.Text = text;
+        Align.Text(tb);
         var b = new Border
         {
-            Child = tb, Padding = new Thickness(8, 2, 8, 3), CornerRadius = new CornerRadius(9), Background = Theme.Fill,
+            Child = tb, Background = Theme.Fill,
             Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0), ToolTip = tip,
         };
+        Capsule.Apply(b, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12，Ptext=10
         Theme.ChipSurface(b);
         b.MouseEnter += (_, _) => b.Background = PressFill;
         b.MouseLeave += (_, _) => b.Background = Theme.Fill;
@@ -1568,6 +1607,8 @@ public sealed partial class IslandWindow : Window
         var b = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Background = Brushes.Transparent, Cursor = Cursors.Hand };
         var tb = Glyph(glyph, size, Theme.Primary);
         tb.HorizontalAlignment = HorizontalAlignment.Center;
+        // 纯图标圆钮没有相邻文字：把 size 反推成相邻文字字号，走同一套墨迹包围盒居中。
+        Align.Icon(tb, size / DesignMetrics.IconScale.M);
         b.Child = tb;
         b.MouseEnter += (_, _) => b.Background = HoverFill;
         b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
@@ -1667,12 +1708,14 @@ public sealed partial class IslandWindow : Window
     private static FrameworkElement Chip(string text, Brush color)
     {
         var tb = new TextBlock { Text = text, FontFamily = Theme.Text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = color };
+        Align.Text(tb);
         var c = ((SolidColorBrush)color).Color;
         var chip = new Border
         {
-            Child = tb, Padding = new Thickness(8, 2, 8, 3), CornerRadius = new CornerRadius(10),
+            Child = tb,
             Background = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x2E, c.R, c.G, c.B))),
         };
+        Capsule.Apply(chip, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12
         Theme.ChipSurface(chip);
         return chip;
     }
@@ -1753,6 +1796,8 @@ public sealed partial class IslandWindow : Window
             : new TextBlock { Text = glyph, FontFamily = Theme.Icons, FontSize = size * 0.5, Foreground = Brushes.White };
         tb.HorizontalAlignment = HorizontalAlignment.Center;
         tb.VerticalAlignment = VerticalAlignment.Center;
+        // 方块里的字形按墨迹包围盒居中（没有相邻文字，用自身字号反推 textSize，避免被 M 比例放大）。
+        Align.Icon(tb, (text != null ? size * 0.62 : size * 0.5) / DesignMetrics.IconScale.M, Align.IsCjk(text));
         b.Child = tb;
         return b;
     }

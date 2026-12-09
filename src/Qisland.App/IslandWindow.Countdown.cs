@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 
 namespace Qisland.App;
 
@@ -9,7 +10,7 @@ namespace Qisland.App;
 public sealed partial class IslandWindow
 {
     public Countdowns? Countdown { get; set; }
-    private readonly TextBlock _idleCountdown = new() { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 1) };
+    private readonly TextBlock _idleCountdown = new() { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0) };
 
     private static Brush CountdownBrush(int days) => days <= 2 ? Theme.Red : days <= 7 ? Theme.Orange : Theme.Secondary;
 
@@ -59,11 +60,13 @@ public sealed partial class IslandWindow
             var sp = new StackPanel();
             var name = Txt(11.5, FontWeights.Medium, Theme.Secondary);
             name.Text = it.Name;
+            Align.Text(name);
             sp.Children.Add(name);
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 0) };
             if (it.Days > 2)
             {
                 var n = new TextBlock { Text = it.Days.ToString(), FontFamily = Theme.Display, FontSize = 22, FontWeight = FontWeights.SemiBold, Foreground = CountdownBrush(it.Days) };
+                Align.Numeric(n);
                 row.Children.Add(n);
                 var unit = Txt(12, FontWeights.Medium, Theme.Secondary); unit.Text = " 天"; unit.VerticalAlignment = VerticalAlignment.Bottom; unit.Margin = new Thickness(0, 0, 0, 4);
                 row.Children.Add(unit);
@@ -71,6 +74,8 @@ public sealed partial class IslandWindow
             else
             {
                 var n = new TextBlock { Text = it.Left, FontFamily = Theme.Display, FontSize = 20, FontWeight = FontWeights.SemiBold, Foreground = CountdownBrush(it.Days) };
+                Align.Text(n);
+                Align.Numeric(n);
                 row.Children.Add(n);
             }
             sp.Children.Add(row);

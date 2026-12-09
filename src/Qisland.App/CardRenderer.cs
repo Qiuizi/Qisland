@@ -7,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -65,8 +66,9 @@ internal static class CardRenderer
         {
             Text = string.IsNullOrEmpty(icon) ? "◆" : icon, FontFamily = Emoji, FontSize = size * 0.52, FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, -size * 0.03, 0, 0),
         };
+        // 方块内的字形按墨迹包围盒居中，不再用 -size*0.03 的手写补丁。
+        Align.Icon(t, size * 0.52 / DesignMetrics.IconScale.M, Align.IsCjk(icon));
         return new Border
         {
             Width = size, Height = size, CornerRadius = new CornerRadius(size * 0.29), Background = bg, Child = t,
@@ -140,8 +142,12 @@ internal static class CardRenderer
         {
             var err = !v.Pending;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-            row.Children.Add(new TextBlock { Text = err ? "\uE7BA" : "\uE916", FontFamily = Theme.Icons, FontSize = 11, Foreground = err ? Theme.Orange : Theme.Tertiary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) });
-            row.Children.Add(T(notice, 11, FontWeights.Normal, Theme.Tertiary));
+            var noticeIcon = new TextBlock { Text = err ? "\uE7BA" : "\uE916", FontFamily = Theme.Icons, FontSize = DesignMetrics.IconSize(11), Foreground = err ? Theme.Orange : Theme.Tertiary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(11, tile: false), 0) };
+            Align.Icon(noticeIcon, 11);
+            row.Children.Add(noticeIcon);
+            var noticeText = T(notice, 11, FontWeights.Normal, Theme.Tertiary);
+            Align.Text(noticeText);
+            row.Children.Add(noticeText);
             sp.Children.Add(row);
         }
         return sp;
@@ -156,14 +162,16 @@ internal static class CardRenderer
         var tile = Tile(h.Icon, v.Accent, 20);
         tile.VerticalAlignment = VerticalAlignment.Center;
         g.Children.Add(tile);
-        var names = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        var names = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(DesignMetrics.IconTextGap(12.5, tile: true), 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         var title = T(h.Title, 12.5, FontWeights.SemiBold, Theme.Primary);
         title.MaxWidth = 210;
+        Align.Text(title);
         names.Children.Add(title);
         if (h.Subtitle.Length > 0 && h.Subtitle != "—")
         {
             var sub = T(h.Subtitle, 11, FontWeights.Medium, Theme.Tertiary);
             sub.Margin = new Thickness(7, 1, 0, 0); sub.MaxWidth = 170;
+            Align.Text(sub);
             names.Children.Add(sub);
         }
         Grid.SetColumn(names, 1);
@@ -174,6 +182,8 @@ internal static class CardRenderer
         {
             var t = T(u.ToString("HH:mm", CultureInfo.InvariantCulture), 10.5, FontWeights.Medium, Theme.Tertiary);
             t.Margin = new Thickness(0, 0, 7, 0);
+            Align.Text(t);
+            Align.Numeric(t);
             right.Children.Add(t);
         }
         var sc = StatusColor(h.Status);
@@ -196,12 +206,15 @@ internal static class CardRenderer
         var line = new StackPanel { Orientation = Orientation.Horizontal };
         var value = T(m.Value, 28, FontWeights.SemiBold, Theme.Primary, display: true);
         value.MaxWidth = 250;
+        Align.Text(value);
+        Align.Numeric(value);
         TextOptions.SetTextFormattingMode(value, TextFormattingMode.Ideal);
         line.Children.Add(value);
         if (m.Unit.Length > 0)
         {
             var unit = T(m.Unit, 12.5, FontWeights.Medium, Theme.Secondary);
             unit.VerticalAlignment = VerticalAlignment.Bottom; unit.Margin = new Thickness(5, 0, 0, 6);
+            Align.Text(unit);
             line.Children.Add(unit);
         }
         left.Children.Add(line);
@@ -209,19 +222,24 @@ internal static class CardRenderer
         {
             var label = T(m.Label, 11.5, FontWeights.Normal, Theme.Secondary);
             label.Margin = new Thickness(1, -1, 0, 0);
+            Align.Text(label);
             left.Children.Add(label);
         }
         g.Children.Add(left);
         if (m.Delta.Length > 0)
         {
             var c = ToneColor(m.Tone);
+            var delta = T((m.Tone == "green" ? "▲ " : m.Tone == "red" ? "▼ " : "") + m.Delta.TrimStart('+', '-', '−'), 11, FontWeights.SemiBold, B(c));
+            Align.Text(delta);
+            Align.Numeric(delta);
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 3, 8, 3.5), Background = B(c, 0x26),
+                Background = B(c, 0x26),
                 BorderBrush = B(c, 0x40), BorderThickness = new Thickness(0.8),
                 VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 7, 0, 0),
-                Child = T((m.Tone == "green" ? "▲ " : m.Tone == "red" ? "▼ " : "") + m.Delta.TrimStart('+', '-', '−'), 11, FontWeights.SemiBold, B(c)),
+                Child = delta,
             };
+            Capsule.Apply(pill, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12
             Grid.SetColumn(pill, 1);
             g.Children.Add(pill);
         }
@@ -232,9 +250,13 @@ internal static class CardRenderer
     {
         var sp = new StackPanel();
         var head = new Grid { Margin = new Thickness(0, 0, 0, 5) };
-        head.Children.Add(T(p.Label, 11.5, FontWeights.Normal, Theme.Secondary));
+        var label = T(p.Label, 11.5, FontWeights.Normal, Theme.Secondary);
+        Align.Text(label);
+        head.Children.Add(label);
         var right = T(p.Text, 11.5, FontWeights.SemiBold, Theme.Primary);
         right.HorizontalAlignment = HorizontalAlignment.Right;
+        Align.Text(right);
+        Align.Numeric(right);
         head.Children.Add(right);
         sp.Children.Add(head);
         var c = ToneColor(p.Tone);
@@ -260,9 +282,13 @@ internal static class CardRenderer
     {
         var sp = new StackPanel();
         var head = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-        head.Children.Add(T(s.Label, 11.5, FontWeights.Normal, Theme.Secondary));
+        var label = T(s.Label, 11.5, FontWeights.Normal, Theme.Secondary);
+        Align.Text(label);
+        head.Children.Add(label);
         var cap = T(s.Caption, 11.5, FontWeights.SemiBold, Theme.Primary);
         cap.HorizontalAlignment = HorizontalAlignment.Right;
+        Align.Text(cap);
+        Align.Numeric(cap);
         head.Children.Add(cap);
         sp.Children.Add(head);
         sp.Children.Add(new CardSpark { Points = s.Points, Color = ToneColor(s.Tone), Height = 40 });
@@ -276,13 +302,16 @@ internal static class CardRenderer
         {
             var neutral = x.Tone is "neutral" or "";
             var c = ToneColor(x.Tone);
+            var text = T(x.Text, 11, FontWeights.Medium, neutral ? Theme.Secondary : B(c));
+            text.MaxWidth = 200;
+            Align.Text(text);
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 3, 8, 3.5), Margin = new Thickness(0, 0, 6, 6),
+                Margin = new Thickness(0, 0, 6, 6),
                 Background = neutral ? Theme.Fill : B(c, 0x22),
-                Child = T(x.Text, 11, FontWeights.Medium, neutral ? Theme.Secondary : B(c)),
+                Child = text,
             };
-            ((TextBlock)pill.Child).MaxWidth = 200;
+            Capsule.Apply(pill, DesignMetrics.ControlHeight.XS, leadingIcon: false);   // 24 高真胶囊 R=12
             wp.Children.Add(pill);
         }
         return wp;
@@ -297,19 +326,22 @@ internal static class CardRenderer
             if (x.Icon.Length > 0)
             {
                 var ic = T(x.Icon, 12, FontWeights.SemiBold, Theme.Secondary);
-                ic.FontFamily = Emoji; ic.Margin = new Thickness(0, 0, 5, 0); ic.VerticalAlignment = VerticalAlignment.Center;
+                ic.FontFamily = Emoji; ic.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(11.5, tile: false), 0); ic.VerticalAlignment = VerticalAlignment.Center;
+                Align.Icon(ic, 11.5);
                 row.Children.Add(ic);
             }
             var label = T(x.Label, 11.5, FontWeights.Medium, Theme.Primary);
             label.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(label);
             row.Children.Add(label);
             var enabled = x.Kind == "refresh" || x.Url != null;
             var btn = new Border
             {
-                Height = 30, CornerRadius = new CornerRadius(10), Margin = new Thickness(3, 0, 3, 0), Background = Theme.Fill, Child = row,
+                Margin = new Thickness(3, 0, 3, 0), Background = Theme.Fill, Child = row,
                 Cursor = enabled ? Cursors.Hand : Cursors.Arrow, Opacity = enabled ? 1 : 0.45,
                 ToolTip = x.Kind == "refresh" ? "立即刷新这张卡片" : x.Url ?? "链接参数不完整",
             };
+            Capsule.Apply(btn, DesignMetrics.ControlHeight.M, leadingIcon: x.Icon.Length > 0);   // 32 高真胶囊 R=16
             if (enabled)
             {
                 btn.MouseEnter += (_, _) => btn.Background = Theme.Hover;

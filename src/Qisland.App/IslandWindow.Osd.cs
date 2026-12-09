@@ -4,6 +4,8 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Qisland.App.Design;
+using Qisland.Core;
 
 namespace Qisland.App;
 
@@ -85,6 +87,7 @@ public sealed partial class IslandWindow
         _osdGlyph = Glyph("", 15, Theme.Primary);
         _osdGlyph.Width = 22; _osdGlyph.TextAlignment = TextAlignment.Center;
         _osdGlyph.Margin = new Thickness(14, 0, 0, 0);
+        Align.Icon(_osdGlyph, 15 / DesignMetrics.IconScale.M);
         _compact.Children.Add(_osdGlyph);
 
         var track = new Border { Height = 5, Width = OsdTrack, CornerRadius = new CornerRadius(2.5), Background = Theme.Fill, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, ClipToBounds = true };
@@ -95,8 +98,9 @@ public sealed partial class IslandWindow
 
         _osdPct = Txt(12, FontWeights.SemiBold, Theme.Secondary);
         _osdPct.Width = 30; _osdPct.TextAlignment = TextAlignment.Right; _osdPct.VerticalAlignment = VerticalAlignment.Center;
-        _osdPct.Margin = new Thickness(0, 0, 16, 1);
+        _osdPct.Margin = new Thickness(0, 0, 16, 0);
         _osdPct.FontFeatures();
+        Align.Numeric(_osdPct);
         Grid.SetColumn(_osdPct, 2);
         _compact.Children.Add(_osdPct);
 
@@ -119,20 +123,24 @@ public sealed partial class IslandWindow
         // 「开」时键帽用主色填满，上面的字按主色深浅取黑 / 白（浅色、液态玻璃的主色是深色，原来写死黑字会看不清）
         var onInk = Theme.Primary is SolidColorBrush pb && (0.299 * pb.Color.R + 0.587 * pb.Color.G + 0.114 * pb.Color.B) < 128
             ? Theme.Freeze(new SolidColorBrush(Colors.White)) : Theme.Freeze(new SolidColorBrush(Colors.Black));
+        var keyGlyph = through
+            ? new TextBlock { Text = _lockOn ? "\uE72E" : "\uE785", FontFamily = DialogKit.Icons, FontSize = 12, Foreground = _lockOn ? onInk : Theme.Secondary, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            : new TextBlock { Text = caps ? "A" : "1", FontFamily = Theme.Text, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = _lockOn ? onInk : Theme.Secondary, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        if (through) Align.Icon(keyGlyph, 13); else Align.Text(keyGlyph);
         var key = new Border
         {
             Width = 24, Height = 22, CornerRadius = new CornerRadius(6), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
             Background = _lockOn ? Theme.Primary : Theme.Fill,
-            Child = through
-                ? new TextBlock { Text = _lockOn ? "\uE72E" : "\uE785", FontFamily = DialogKit.Icons, FontSize = 12, Foreground = _lockOn ? onInk : Theme.Secondary, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-                : new TextBlock { Text = caps ? "A" : "1", FontFamily = Theme.Text, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = _lockOn ? onInk : Theme.Secondary, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = keyGlyph,
         };
         _compact.Children.Add(key);
         var t = Txt(13, FontWeights.SemiBold, Theme.Primary);
-        t.Text = _lockName; t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(10, 0, 10, 1);
+        t.Text = _lockName; t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(10, 0, 10, 0);
+        Align.Text(t);
         Grid.SetColumn(t, 1); _compact.Children.Add(t);
         var st = Txt(12, FontWeights.SemiBold, _lockOn ? Theme.Primary : Theme.Tertiary);
-        st.Text = through ? (_lockOn ? "已锁定" : "已解除") : _lockOn ? "开" : "关"; st.VerticalAlignment = VerticalAlignment.Center; st.Margin = new Thickness(0, 0, 18, 1);
+        st.Text = through ? (_lockOn ? "已锁定" : "已解除") : _lockOn ? "开" : "关"; st.VerticalAlignment = VerticalAlignment.Center; st.Margin = new Thickness(0, 0, 18, 0);
+        Align.Text(st);
         Grid.SetColumn(st, 2); _compact.Children.Add(st);
         _compactW = through ? 216 : 200;
         _compact.Width = _compactW;
@@ -147,7 +155,9 @@ public sealed partial class IslandWindow
         var pct = (int)Math.Round(lv * 100);
         _osdGlyph.Text = _osd == OsdKind.Brightness ? "\uE706"
             : _osdMuted || pct == 0 ? "\uE74F" : pct < 34 ? "\uE993" : pct < 67 ? "\uE994" : "\uE995";
+        Align.Icon(_osdGlyph, 15 / DesignMetrics.IconScale.M);
         _osdPct.Text = _osdMuted ? "静音" : pct.ToString();
+        Align.Text(_osdPct);
         var target = _osdMuted ? 0 : OsdTrack * lv;
         _osdFill.Opacity = _osdMuted ? 0.4 : 1;
         if (!animate) { _osdFill.BeginAnimation(WidthProperty, null); _osdFill.Width = target; return; }

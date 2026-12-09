@@ -2351,6 +2351,54 @@ void Eq<T>(T actual, T expected, string name)
           DesignMetrics.Motion.IslandDampingRatio == 0.72,
         "动效 tokens 与文档第 6 节一致");
 }
+// ───────────── 岛 / 卡片渲染源码契约（2a-3） ─────────────
+{
+    static string? FindRepoRootRender()
+    {
+        for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+            if (File.Exists(Path.Combine(d, "Qisland.sln"))) return d;
+        return File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "Qisland.sln")) ? Directory.GetCurrentDirectory() : null;
+    }
+
+    static string StripCommentsRender(string s) => string.Join("\n", s.Replace("\r\n", "\n").Split('\n').Select(line =>
+    {
+        if (line.TrimStart().StartsWith("//", StringComparison.Ordinal)) return "";
+        var at = line.IndexOf("//", StringComparison.Ordinal);
+        return at >= 0 ? line[..at] : line;
+    }));
+
+    var rootDir = FindRepoRootRender();
+    Check(rootDir != null, "岛 / 卡片源码契约自检找到仓库根");
+    if (rootDir != null)
+    {
+        var appDir = Path.Combine(rootDir, "src", "Qisland.App");
+        var sourceFiles = Directory.GetFiles(appDir, "*.*", SearchOption.AllDirectories)
+            .Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+            .Where(f => !f.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(p => p is "bin" or "obj"))
+            .ToList();
+        var appCode = string.Join("\n", sourceFiles.Select(f => StripCommentsRender(File.ReadAllText(f))));
+        Check(!appCode.Contains("DropShadowEffect", StringComparison.Ordinal),
+            "App 源码（去注释后，含 .xaml）不再出现 DropShadowEffect");
+
+        string ReadSource(string rel) => StripCommentsRender(File.ReadAllText(Path.Combine(appDir, rel)));
+        bool UsesTokens(string src) =>
+            src.Contains("DesignMetrics", StringComparison.Ordinal) ||
+            src.Contains("Capsule.", StringComparison.Ordinal) ||
+            src.Contains("Align.", StringComparison.Ordinal) ||
+            src.Contains("Elevation.", StringComparison.Ordinal);
+
+        Check(UsesTokens(ReadSource("DialogKit.cs")), "DialogKit 引用 DesignMetrics / Capsule / Align / Elevation");
+        Check(UsesTokens(ReadSource("SettingsWindow.cs")), "SettingsWindow 引用 DesignMetrics / Capsule / Align / Elevation");
+        Check(UsesTokens(ReadSource("IslandWindow.cs")), "IslandWindow 引用 DesignMetrics / Capsule / Align / Elevation");
+        Check(UsesTokens(ReadSource("CardRenderer.cs")), "CardRenderer 引用 DesignMetrics / Capsule / Align / Elevation");
+        Check(UsesTokens(ReadSource("TrayControls.xaml.cs")), "TrayControls.xaml.cs 引用 DesignMetrics / Capsule / Align / Elevation");
+
+        Check(!ReadSource("IslandWindow.cs").Contains("new Thickness(10, 0, 10, 1)", StringComparison.Ordinal),
+            "IslandWindow 不再含紧凑态 Margin(10,0,10,1) 补丁");
+        Check(!ReadSource("SettingsWindow.Plugins.cs").Contains("new Thickness(0, 1, 5, 0)", StringComparison.Ordinal),
+            "SettingsWindow.Plugins 不再含图标 Margin(0,1,5,0) 补丁");
+    }
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");

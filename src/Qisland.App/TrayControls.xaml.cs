@@ -6,12 +6,15 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Qisland.Core;
 using Forms = System.Windows.Forms;
 
 namespace Qisland.App;
 
 internal partial class TrayControls : Window
 {
+    // XAML 的 Action 样式写死 32 高 / R16；这里与 DesignMetrics 的同一个 token 对齐（XAML 不能直接调用 C#）。
+    internal static double ActionHeight => DesignMetrics.ControlHeight.M;
     private readonly App _app;
     private string? _moreTag;
 

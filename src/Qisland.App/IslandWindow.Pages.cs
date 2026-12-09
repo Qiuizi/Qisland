@@ -8,6 +8,8 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using Qisland.App.Design;
+using Qisland.Core;
 
 namespace Qisland.App;
 
@@ -387,9 +389,12 @@ public sealed partial class IslandWindow
         var c = ((SolidColorBrush)accent).Color;
         var normal = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x26, c.R, c.G, c.B)));
         var hover = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x40, c.R, c.G, c.B)));
-        var b = new Border { CornerRadius = new CornerRadius(11), Background = normal, Height = 30, Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand };
+        var b = new Border { Background = normal, Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand };
         Theme.ChipSurface(b);
-        b.Child = new TextBlock { Text = text, FontFamily = Theme.Text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var tb = new TextBlock { Text = text, FontFamily = Theme.Text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Align.Text(tb);
+        b.Child = tb;
+        Capsule.Apply(b, DesignMetrics.ControlHeight.M, leadingIcon: false);   // 32 高真胶囊 R=16，Ptext=13
         b.MouseEnter += (_, _) => b.Background = hover;
         b.MouseLeave += (_, _) => b.Background = normal;
         b.MouseLeftButtonUp += (_, e) => { click(); e.Handled = true; };

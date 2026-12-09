@@ -1,3 +1,4 @@
+using Qisland.App.Design;
 using Qisland.Core;
 using System.Windows;
 using System.Windows.Controls;
@@ -74,8 +75,11 @@ public sealed partial class IslandWindow
 
     private static Border Pill(string text, Brush bg, Brush fg, Action act)
     {
-        var b = new Border { CornerRadius = new CornerRadius(13), Background = bg, Padding = new Thickness(11, 5, 11, 6), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand };
-        var t = Txt(12, FontWeights.SemiBold, fg); t.Text = text; b.Child = t;
+        var b = new Border { Background = bg, Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand };
+        var t = Txt(12, FontWeights.SemiBold, fg); t.Text = text;
+        Align.Text(t);
+        b.Child = t;
+        Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);   // 28 高真胶囊 R=14，Ptext=11
         b.MouseEnter += (_, _) => b.Opacity = 0.85;
         b.MouseLeave += (_, _) => b.Opacity = 1;
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;

@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -44,15 +45,18 @@ public sealed partial class IslandWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var ic = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = Theme.Fill, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
             var gl = Glyph(DeviceGlyph(d.Kind), 11, Theme.Secondary); gl.HorizontalAlignment = HorizontalAlignment.Center; gl.VerticalAlignment = VerticalAlignment.Center;
+            Align.Icon(gl, 12.5);
             ic.Child = gl;
             row.Children.Add(ic);
             var nm = Txt(12.5, FontWeights.SemiBold, Theme.Primary); nm.Text = Peripherals.ShortName(d.Name); nm.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(nm);
             Grid.SetColumn(nm, 1); row.Children.Add(nm);
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             right.Children.Add(BatteryPip(d.Battery));
             var pct = Txt(12, FontWeights.SemiBold, d.Battery <= Peripherals.VeryLow ? Theme.Red : d.Battery <= Peripherals.Low ? Theme.Orange : Theme.Secondary);
             pct.Text = Peripherals.Percent(d.Battery); pct.Width = 36; pct.TextAlignment = TextAlignment.Right; pct.VerticalAlignment = VerticalAlignment.Center;
-            pct.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            Align.Text(pct);
+            Align.Numeric(pct);
             right.Children.Add(pct);
             Grid.SetColumn(right, 2); row.Children.Add(right);
             sp.Children.Add(row);

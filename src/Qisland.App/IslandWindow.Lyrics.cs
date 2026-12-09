@@ -1,3 +1,4 @@
+using Qisland.App.Design;
 using Qisland.Core;
 using System.Windows;
 using System.Windows.Controls;
@@ -106,6 +107,7 @@ public sealed partial class IslandWindow
     {
         if (tb == null || tb.Text == text) return;
         tb.Text = text;
+        Align.Text(tb);
         tb.ToolTip = text;
         var a = new DoubleAnimation(0.15, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         tb.BeginAnimation(UIElement.OpacityProperty, a);

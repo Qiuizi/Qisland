@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -246,6 +247,7 @@ public sealed partial class IslandWindow
         g.Children.Add(tx);
         var ago = Txt(11.5, FontWeights.Normal, Theme.Tertiary);
         ago.Text = c.Pinned ? "" : Ago(c.At); ago.VerticalAlignment = VerticalAlignment.Center; ago.Margin = new Thickness(10, 0, 8, 0);
+        Align.Numeric(ago);
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         right.Children.Add(ago);
         if (c.Image == null && c.Files == null && ClipPins.CanPin(c.Text))
