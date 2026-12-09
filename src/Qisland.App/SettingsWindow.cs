@@ -23,8 +23,8 @@ public sealed partial class SettingsWindow : Window
     private readonly StackPanel _nav = new() { Width = 150 };
     private readonly StackPanel _body = new();
     private readonly ScrollViewer _scroll;
-    private readonly List<(string Name, string Glyph, Action<StackPanel> Build)> _cats;
-    private readonly List<(Border Box, TextBlock Glyph, TextBlock Text)> _navItems = [];
+    private readonly List<(string Name, FluentIcon Icon, Action<StackPanel> Build)> _cats;
+    private readonly List<(Border Box, FrameworkElement Icon, Border Bar, TextBlock Text)> _navItems = [];
     private readonly Dictionary<string, FrameworkElement> _groupAnchors = new(StringComparer.Ordinal);
     private bool _navBuilt;
     private bool _navPainted;
@@ -91,13 +91,13 @@ public sealed partial class SettingsWindow : Window
         _app = app; _tray = tray;
         _cats =
         [
-            ("外观", "\uE771", p => { Group(p, "外观与停靠", Look); Group(p, "布局与 DIY", Diy); }),
-            ("提示与显示", "\uEA8F", p => { Group(p, "岛上提示", q => Mirror(q, "岛上提示", header: false)); Group(p, "隐藏与穿透", HideAndThrough); Group(p, "设备与状态", DevicesStatus); }),
-            ("日程与生活", "\uE787", p => { Group(p, "日历与待办", CalendarTodo); Group(p, "课程与作业", q => { Mirror(q, "导入课表"); Mirror(q, "作业 DDL"); }); Group(p, "天气", q => Weather(q, mirrorHeader: false)); Group(p, "健康", Health); }),
-            ("AI 与效率", "\uE8C1", p => { Group(p, "翻译、AI 与快捷键", Ai); Group(p, "AI 额度", AiQuota); Group(p, "邮箱验证码", MailOtpPage); }),
-            ("插件", "\uEA86", p => Group(p, "插件", PluginsPage, header: false)),
-            ("接入其他软件", "\uE71B", p => Group(p, "接入其他软件", q => { Mirror(q, "Codex"); WorkBuddyCheckinSection(q); Mirror(q, "接入其他 AI 工具"); Mirror(q, "对其他软件的改动"); }, header: false)),
-            ("通用", "\uE713", p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); }),
+            ("外观", FluentIcon.PaintBrush, p => { Group(p, "外观与停靠", Look); Group(p, "布局与 DIY", Diy); }),
+            ("提示与显示", FluentIcon.Alert, p => { Group(p, "岛上提示", q => Mirror(q, "岛上提示", header: false)); Group(p, "隐藏与穿透", HideAndThrough); Group(p, "设备与状态", DevicesStatus); }),
+            ("日程与生活", FluentIcon.Calendar, p => { Group(p, "日历与待办", CalendarTodo); Group(p, "课程与作业", q => { Mirror(q, "导入课表"); Mirror(q, "作业 DDL"); }); Group(p, "天气", q => Weather(q, mirrorHeader: false)); Group(p, "健康", Health); }),
+            ("AI 与效率", FluentIcon.Sparkle, p => { Group(p, "翻译、AI 与快捷键", Ai); Group(p, "AI 额度", AiQuota); Group(p, "邮箱验证码", MailOtpPage); }),
+            ("插件", FluentIcon.PuzzlePiece, p => Group(p, "插件", PluginsPage, header: false)),
+            ("接入其他软件", FluentIcon.PlugConnected, p => Group(p, "接入其他软件", q => { Mirror(q, "Codex"); WorkBuddyCheckinSection(q); Mirror(q, "接入其他 AI 工具"); Mirror(q, "对其他软件的改动"); }, header: false)),
+            ("通用", FluentIcon.Settings, p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); }),
         ];
         var (page, group) = OldCategory(category);
         _cat = page; _pendingGroup = group;
@@ -106,7 +106,7 @@ public sealed partial class SettingsWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.Children.Add(_nav);
-        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, CanContentScroll = false, IsDeferredScrollingEnabled = false, Content = _body, Margin = new Thickness(18, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
+        _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, CanContentScroll = false, IsDeferredScrollingEnabled = false, Content = _body, Margin = new Thickness(24, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
         Grid.SetColumn(_scroll, 1);
         grid.Children.Add(_scroll);
         DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true, glass: true);
@@ -159,24 +159,33 @@ public sealed partial class SettingsWindow : Window
             {
                 var idx = i;
                 var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var iconSize = DesignMetrics.IconSize(13);
-                // 图标列宽只占图标本身，图标与文字的间距用 Margin.Right 给；Align.Icon 以调用时的 Margin 为基准，
-                // 所以 Margin 必须在 Align.Icon 之前设好，否则补偿会被覆盖。
-                var glyph = new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, VerticalAlignment = VerticalAlignment.Center, Width = iconSize, TextAlignment = TextAlignment.Center };
-                glyph.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
-                Align.Icon(glyph, 13);
-                sp.Children.Add(glyph);
+                // 图标固定 16：Fluent 路径自带 20×20 的留白，缩到 16 后与文字同一视觉高度；间距按字形公式。
+                var icon = FluentIcons.Create(_cats[i].Icon, 16, DialogKit.Sub);
+                icon.VerticalAlignment = VerticalAlignment.Center;
+                icon.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
+                sp.Children.Add(icon);
                 var t = DialogKit.Text(_cats[i].Name, 13, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;
-                // Capsule.Apply 固定了 32 高；横向 StackPanel 里的文字默认 Stretch 会从顶部开始画，必须显式居中。
+                // Capsule.Rect 固定了 32 高；横向 StackPanel 里的文字默认 Stretch 会从顶部开始画，必须显式居中。
                 t.VerticalAlignment = VerticalAlignment.Center;
                 Align.Text(t);
                 sp.Children.Add(t);
-                var b = new Border { Child = sp, Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
-                Capsule.Apply(b, DesignMetrics.ControlHeight.M, leadingIcon: true);   // 32 高可点行按 2.4 用真胶囊 R=16
-                b.MouseEnter += (_, _) => { if (idx != _cat) Motion.Tint(b, DialogKit.Faint); };
+                // 选中指示条：3×16 胶囊，叠在项的左内缘（负 Margin 抵掉 Padding），不占文字位置。
+                var bar = new Border
+                {
+                    Width = 3, Height = 16, CornerRadius = new CornerRadius(1.5), Background = DialogKit.Accent,
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(-DesignMetrics.CapsulePadding(DesignMetrics.ControlHeight.M, true), 0, 0, 0),
+                    IsHitTestVisible = false, Opacity = 0,
+                };
+                var g = new Grid();
+                g.Children.Add(sp);
+                g.Children.Add(bar);
+                var b = new Border { Child = g, Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+                Capsule.Rect(b, DesignMetrics.ControlHeight.M, leadingIcon: true);
+                b.MouseEnter += (_, _) => { if (idx != _cat) Motion.Tint(b, DialogKit.SubtleHover); };
                 b.MouseLeave += (_, _) => { if (idx != _cat) Motion.Tint(b, Brushes.Transparent); };
                 b.MouseLeftButtonUp += (_, _) => { if (_cat == idx) return; _cat = idx; _pendingGroup = null; PaintNav(animate: true); Render(); _scroll.ScrollToTop(); };
-                _navItems.Add((b, glyph, t));
+                _navItems.Add((b, icon, bar, t));
                 _nav.Children.Add(b);
             }
             _navBuilt = true;
@@ -189,12 +198,14 @@ public sealed partial class SettingsWindow : Window
         for (var i = 0; i < _navItems.Count; i++)
         {
             var sel = i == _cat;
-            var (box, glyph, text) = _navItems[i];
-            // 选中胶囊只做底色过渡（220 ms Toggle 弹簧），不整体重建导航，避免切页时整窗重新测量。
-            Motion.Toggle(box, sel ? DialogKit.Accent : Brushes.Transparent, animate && _navPainted);
-            glyph.Text = _cats[i].Glyph;
-            glyph.Foreground = sel ? Brushes.White : DialogKit.Sub;
-            text.Foreground = sel ? Brushes.White : DialogKit.Fg;
+            var (box, icon, bar, text) = _navItems[i];
+            // 选中底色只做中性底过渡（220 ms Toggle 弹簧），不整体重建导航，避免切页时整窗重新测量。
+            Motion.Toggle(box, sel ? DialogKit.SubtleSelected : Brushes.Transparent, animate && _navPainted);
+            bar.Background = DialogKit.Accent;
+            bar.Opacity = sel ? 1 : 0;
+            FluentIcons.SetIcon(icon, _cats[i].Icon, sel);
+            FluentIcons.SetFill(icon, sel ? DialogKit.Fg : DialogKit.Sub);
+            text.Foreground = DialogKit.Fg;
             text.FontWeight = FontWeights.Normal;
         }
         _navPainted = true;
@@ -476,22 +487,19 @@ public sealed partial class SettingsWindow : Window
     {
         var slot = new Grid { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         if (!on) return slot;
-        slot.Children.Add(new TextBlock
-        {
-            Text = char.ConvertFromUtf32(0xE73E), FontFamily = DialogKit.Icons, FontSize = 12, Foreground = DialogKit.Accent,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-        });
+        var check = FluentIcons.Create(FluentIcon.Checkmark, 16, DialogKit.Accent);
+        check.HorizontalAlignment = HorizontalAlignment.Center;
+        check.VerticalAlignment = VerticalAlignment.Center;
+        slot.Children.Add(check);
         return slot;
     }
 
     private static FrameworkElement Chevron()
     {
-        var t = new TextBlock
-        {
-            Text = char.ConvertFromUtf32(0xE76C), FontFamily = DialogKit.Icons, FontSize = 12, Foreground = DialogKit.Tertiary,
-            Margin = new Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
-        };
-        return t;
+        var icon = FluentIcons.Create(FluentIcon.ChevronRight, 12, DialogKit.Tertiary);
+        icon.Margin = new Thickness(8, 0, 2, 0);
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        return icon;
     }
 
     // ───────────── 各页 ─────────────
@@ -614,10 +622,12 @@ public sealed partial class SettingsWindow : Window
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
         var t = DialogKit.Text(name, 12.5, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap; t.VerticalAlignment = VerticalAlignment.Center;
         sp.Children.Add(t);
-        var x = new TextBlock { Text = "\uE711", FontFamily = DialogKit.Icons, FontSize = 8.5, Foreground = DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0) };
+        var x = FluentIcons.Create(FluentIcon.Dismiss, 10, DialogKit.Sub);
+        x.VerticalAlignment = VerticalAlignment.Center;
+        x.Margin = new Thickness(8, 1, 0, 0);
         var xHit = new Border { Child = x, Background = Brushes.Transparent, Cursor = Cursors.Hand, Padding = new Thickness(2, 4, 2, 4), ToolTip = "移出名单" };
-        xHit.MouseEnter += (_, _) => x.Foreground = DialogKit.Danger;
-        xHit.MouseLeave += (_, _) => x.Foreground = DialogKit.Sub;
+        xHit.MouseEnter += (_, _) => FluentIcons.SetFill(x, DialogKit.Danger);
+        xHit.MouseLeave += (_, _) => FluentIcons.SetFill(x, DialogKit.Sub);
         xHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; remove(); };
         sp.Children.Add(xHit);
         return new Border
@@ -678,9 +688,11 @@ public sealed partial class SettingsWindow : Window
             val.Text = Math.Abs(v) < 0.05 ? "0.0 秒" : $"{v:+0.0;-0.0} 秒";
             val.Foreground = Math.Abs(v) < 0.05 ? DialogKit.Sub : DialogKit.Fg;
         }
-        Border Round(string glyph, string tip, double step)
+        Border Round(FluentIcon icon, string tip, double step)
         {
-            var g = new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, FontSize = 10, Foreground = DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var g = FluentIcons.Create(icon, 12, DialogKit.Fg);
+            g.HorizontalAlignment = HorizontalAlignment.Center;
+            g.VerticalAlignment = VerticalAlignment.Center;
             var b = new Border
             {
                 Width = 28, Height = 28, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Child = g, Cursor = Cursors.Hand, ToolTip = tip,
@@ -697,9 +709,9 @@ public sealed partial class SettingsWindow : Window
             return b;
         }
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        sp.Children.Add(Round("\uE738", "推后 0.1 秒", -0.1));
+        sp.Children.Add(Round(FluentIcon.Subtract, "推后 0.1 秒", -0.1));
         sp.Children.Add(val);
-        sp.Children.Add(Round("\uE710", "提前 0.1 秒", 0.1));
+        sp.Children.Add(Round(FluentIcon.Add, "提前 0.1 秒", 0.1));
         Paint();
         return sp;
     }

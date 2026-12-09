@@ -2266,9 +2266,17 @@ void Eq<T>(T actual, T expected, string name)
         var catsAt = settings.IndexOf("_cats =", StringComparison.Ordinal);
         var catsEnd = catsAt >= 0 ? settings.IndexOf("];", catsAt, StringComparison.Ordinal) : -1;
         var catItems = catsAt >= 0 && catsEnd > catsAt
-            ? Regex.Matches(settings[catsAt..catsEnd], "\\(\\s*\"[^\"]*\"\\s*,\\s*\"[^\"]*\"\\s*,").Count
+            ? Regex.Matches(settings[catsAt..catsEnd], "\\(\\s*\"[^\"]*\"\\s*,\\s*FluentIcon\\.\\w+\\s*,").Count
             : 0;
         Check(catItems is >= 6 and <= 8, $"设置导航项 6–8 个（实际 {catItems}）");
+
+        var fluentIconsFile = Path.Combine(appDir, "Design", "FluentIcons.cs");
+        Check(File.Exists(fluentIconsFile), "Design/FluentIcons.cs 存在");
+        Check(File.Exists(fluentIconsFile) && File.ReadAllText(fluentIconsFile).Contains("MIT", StringComparison.Ordinal),
+            "Design/FluentIcons.cs 文件头标注 MIT 许可证");
+        var thirdParty = Path.Combine(rootDir, "THIRD_PARTY.md");
+        Check(File.Exists(thirdParty) && File.ReadAllText(thirdParty).Contains("fluentui-system-icons", StringComparison.Ordinal),
+            "THIRD_PARTY.md 登记 Fluent System Icons");
 
         var mirrorAt = settings.IndexOf("private void Mirror(", StringComparison.Ordinal);
         var mirrorEnd = mirrorAt >= 0 ? settings.IndexOf("private int MirrorItems(", mirrorAt, StringComparison.Ordinal) : -1;
@@ -2308,6 +2316,13 @@ void Eq<T>(T actual, T expected, string name)
               settings[navAt..navEnd].Contains("t.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
             "设置导航项文字显式 VerticalAlignment.Center（固定在 32 高胶囊内居中）");
 
+        var paintAt = settings.IndexOf("private void PaintNav(", StringComparison.Ordinal);
+        var paintEnd = paintAt >= 0 ? settings.IndexOf("private void Render(", paintAt, StringComparison.Ordinal) : -1;
+        var paintBody = paintAt >= 0 && paintEnd > paintAt ? settings[paintAt..paintEnd] : "";
+        Check(paintBody.Length > 0 && paintBody.Contains("DialogKit.SubtleSelected", StringComparison.Ordinal) &&
+              !paintBody.Contains("sel ? DialogKit.Accent", StringComparison.Ordinal),
+            "PaintNav 选中态用 SubtleSelected，不再整块强调色");
+
         // 质感重设计第 2 步（设置页表面）：跳转条退场、卡片统一 CardFill + CardStroke、行间自动分隔线。
         Check(!settings.Contains("DialogKit.JumpBar", StringComparison.Ordinal),
             "设置页不再调用 DialogKit.JumpBar（分组标题本身即导航）");
@@ -2343,8 +2358,8 @@ void Eq<T>(T actual, T expected, string name)
               !allSettings.Contains("\"✓ 当前\"", StringComparison.Ordinal),
             "SettingsWindow*.cs 去注释后不再含『选这个』/『✓ 当前』");
         var radioMarkBody = Slice(settings, "private static FrameworkElement RadioMark(", "private static FrameworkElement Chevron(");
-        Check(radioMarkBody.Contains("0xE73E", StringComparison.Ordinal),
-            "单选组右侧用 Fluent CheckMark 字形，集中在 RadioMark 方法里");
+        Check(radioMarkBody.Contains("FluentIcon.Checkmark", StringComparison.Ordinal),
+            "单选组右侧用 Fluent Checkmark 路径图标，集中在 RadioMark 方法里");
     }
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────

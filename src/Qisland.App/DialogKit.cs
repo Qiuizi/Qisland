@@ -4,6 +4,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 using Qisland.App.Design;
 using Qisland.Core;
 
@@ -165,8 +166,9 @@ public static class DialogKit
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         var titleText = Text(title, 17, FontWeights.Bold, Fg);
         head.Children.Add(titleText);
-        var closeGlyph = new TextBlock { Text = "\uE711", FontFamily = Icons, Foreground = Sub, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        Align.Icon(closeGlyph, 13);
+        var closeGlyph = FluentIcons.Create(FluentIcon.Dismiss, 12, Sub);
+        closeGlyph.HorizontalAlignment = HorizontalAlignment.Center;
+        closeGlyph.VerticalAlignment = VerticalAlignment.Center;
         var close = new Border { Child = closeGlyph, Width = 28, Height = 28, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = "关闭" };
         Motion.Hover(close, Brushes.Transparent, SubtleHover);
         close.MouseLeftButtonDown += (_, e) => e.Handled = true;
@@ -215,7 +217,7 @@ public static class DialogKit
             card.Background = glassActive ? Glass.Tint(Dark) : Surface;
             card.BorderBrush = glassActive ? Glass.Hairline(Dark) : Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
             titleText.Foreground = Fg;
-            closeGlyph.Foreground = Sub;
+            FluentIcons.SetFill(closeGlyph, Sub);
             ApplyWindowResources(w);
             // 深浅主题的阴影浓度不同：主题切换时重建阴影层，替换 stage 里的旧层（卡片仍是最后一个子元素）
             if (stage != null && shadow != null)
@@ -410,15 +412,24 @@ public static class DialogKit
         box.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         box.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
         box.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
-        var arrow = new FrameworkElementFactory(typeof(TextBlock));
-        arrow.SetValue(TextBlock.TextProperty, "\uE70D");
-        arrow.SetValue(TextBlock.FontFamilyProperty, Icons);
-        arrow.SetValue(TextBlock.FontSizeProperty, 9.5);
-        arrow.SetValue(TextBlock.ForegroundProperty, Sub);
-        arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
-        arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 1, 9, 0));
-        box.AppendChild(arrow);
+        // 模板里没有 FluentIcons.Create，按同样的 20×20 viewBox 搭 Viewbox + Canvas + Path（Geometry 已冻结）。
+        var arrowBox = new FrameworkElementFactory(typeof(Viewbox));
+        arrowBox.SetValue(Viewbox.StretchProperty, Stretch.Uniform);
+        arrowBox.SetValue(FrameworkElement.WidthProperty, 12.0);
+        arrowBox.SetValue(FrameworkElement.HeightProperty, 12.0);
+        arrowBox.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
+        arrowBox.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        arrowBox.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 9, 0));
+        var arrowCanvas = new FrameworkElementFactory(typeof(Canvas));
+        arrowCanvas.SetValue(FrameworkElement.WidthProperty, 20.0);
+        arrowCanvas.SetValue(FrameworkElement.HeightProperty, 20.0);
+        var arrow = new FrameworkElementFactory(typeof(Path));
+        arrow.SetValue(Path.DataProperty, FluentIcons.GeometryOf(FluentIcon.ChevronDown));
+        arrow.SetValue(Shape.FillProperty, Sub);
+        arrow.SetValue(UIElement.SnapsToDevicePixelsProperty, true);
+        arrowCanvas.AppendChild(arrow);
+        arrowBox.AppendChild(arrowCanvas);
+        box.AppendChild(arrowBox);
         toggleTpl.VisualTree = box;
         toggle.SetValue(Control.TemplateProperty, toggleTpl);
         root.AppendChild(toggle);

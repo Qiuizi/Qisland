@@ -24,6 +24,7 @@ Qisland 派生自 [WinIslands](https://github.com/JudeKwong/WinIslands) 3.1.2（
 
 ## 图标与资源
 - 应用图标（`src/Qisland.App/Assets/qisland.ico`）、官网标志与截图：Qisland 原创（MIT）。旧版 WinIslands 工程里的 `winislands.ico` 只留给 `src/WinIslands` 旧工程用。
+- [Fluent System Icons](https://github.com/microsoft/fluentui-system-icons)：设置窗与托盘面板的界面图标，MIT；许可证原文见 `src/Qisland.App/Assets/FluentIcons/LICENSE`。
 
 ## 未使用
 - 无遥测 / 广告 / 商业组件。
