@@ -20,18 +20,18 @@ public sealed partial class SettingsWindow
     private string? _mkBusy;
     private string _mkNewSource = "";
 
-    private static readonly Color VerifiedColor = Color.FromRgb(0x0A, 0x84, 0xFF);
+    private static Color VerifiedColor => AccentColor;
     private static readonly Color OkColor = Color.FromRgb(0x30, 0xD1, 0x58);
     private static readonly Color ThemeColor = Color.FromRgb(0xBF, 0x5A, 0xF2);
     private static readonly Color RevokedColor = Color.FromRgb(0xFF, 0x45, 0x3A);
 
-    private static string CategoryAccent(string c) => c switch { "productivity" => "#30D158", "dev" => "#0A84FF", "info" => "#5E5CE6", "theme" => "#BF5AF2", _ => "#8E8E93" };
+    private static string CategoryAccent(string c) => c switch { "productivity" => "#30D158", "dev" => AccentHex, "info" => "#5E5CE6", "theme" => "#BF5AF2", _ => "#8E8E93" };
 
     internal static Border RevokedBanner(string reason)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
         sp.Children.Add(new TextBlock { Text = "\uE7BA", FontFamily = DialogKit.Icons, FontSize = 12, Foreground = Br(RevokedColor), Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Top });
-        var t = DialogKit.Text("已被撤销，已自动停用：" + reason, 11.5, FontWeights.SemiBold, Br(RevokedColor));
+        var t = DialogKit.Text("已被撤销，已自动停用：" + reason, 11.5, FontWeights.Normal, Br(RevokedColor));
         t.MaxWidth = 430;
         sp.Children.Add(t);
         return new Border { Child = sp, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 7, 10, 8), Margin = new Thickness(0, 8, 0, 2), Background = Br(RevokedColor, 0x18), BorderBrush = Br(RevokedColor, 0x44), BorderThickness = new Thickness(1) };
@@ -57,7 +57,7 @@ public sealed partial class SettingsWindow
             if (item.CompanionNote.Length > 0) b.ToolTip = item.CompanionNote;
             return b;
         }
-        return Chip("\uE73E", "安装即可用", Br(ReadableAccent(OkColor)), Br(OkColor, 0x1A));
+        return Chip(FluentIcon.Checkmark, "安装即可用", Br(ReadableAccent(OkColor)), Br(OkColor, 0x1A));
     }
 
     private static Border ThemeBadge()
@@ -98,7 +98,7 @@ public sealed partial class SettingsWindow
         };
         head.Children.Add(glyph);
         var hs = new StackPanel();
-        hs.Children.Add(DialogKit.Text(online ? "官方索引 · Ed25519 已验签" : "内置离线目录", 13.5, FontWeights.SemiBold, DialogKit.Fg));
+        hs.Children.Add(DialogKit.Text(online ? "官方索引 · Ed25519 已验签" : "内置离线目录", 13.5, FontWeights.Normal, DialogKit.Fg));
         var total = market.Listings.Count;
         var sub = online
             ? $"{total} 项 · 索引更新于 {official!.Registry!.UpdatedAt.ToLocalTime():yyyy-MM-dd HH:mm}" + (market.LastRefresh is { } lr ? $"\n上次检查 {lr.ToLocalTime():MM-dd HH:mm}" : "")
@@ -128,13 +128,13 @@ public sealed partial class SettingsWindow
         btns.Children.Add(DialogKit.Button("投稿状态", () => PluginExportWindow.OpenBrowser($"https://github.com/{MarketLinks.DefaultRepo}/issues?q=is%3Aissue")));
         Grid.SetColumn(btns, 2);
         head.Children.Add(btns);
-        p.Children.Add(new Border { Child = head, CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 12, 8, 12), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.Faint, BorderBrush = Br(VerifiedColor, 0x30), BorderThickness = new Thickness(1) });
+        p.Children.Add(new Border { Child = head, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 12, 8, 12), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.CardFill, BorderBrush = DialogKit.CardStroke, BorderThickness = new Thickness(1) });
 
         if (_mkSources) p.Children.Add(SourcesPanel(market));
         if (_plMsg is { Length: > 0 } msg0)
         {
             var m = DialogKit.Text(msg0, 12, FontWeights.Normal, _plMsgBad ? DialogKit.Danger : DialogKit.Fg);
-            p.Children.Add(new Border { Child = m, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8), Background = _plMsgBad ? Br(RevokedColor, 0x1C) : DialogKit.Faint });
+            p.Children.Add(new Border { Child = m, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 0, 0, 8), Background = _plMsgBad ? Br(RevokedColor, 0x1C) : DialogKit.ControlFill });
         }
 
         // ── 分类 + 搜索 ──
@@ -172,7 +172,7 @@ public sealed partial class SettingsWindow
         };
         tb.TextChanged += (_, _) => { ghost.Visibility = tb.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; changed(tb.Text); };
         g.Children.Add(tb); g.Children.Add(icon); g.Children.Add(ghost);
-        return new Border { Child = g, CornerRadius = new CornerRadius(9), Background = DialogKit.Faint, BorderBrush = DialogKit.Line, BorderThickness = new Thickness(1), Height = 30, VerticalAlignment = VerticalAlignment.Center };
+        return new Border { Child = g, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Background = DialogKit.ControlFill, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1), Height = 30, VerticalAlignment = VerticalAlignment.Center };
     }
 
     private void FillMarket(StackPanel list, MarketService market, PluginHost host)
@@ -216,7 +216,7 @@ public sealed partial class SettingsWindow
 
         var info = new StackPanel();
         var nameLine = new StackPanel { Orientation = Orientation.Horizontal };
-        var name = DialogKit.Text(item.Name, 13.5, FontWeights.SemiBold, DialogKit.Fg); name.TextWrapping = TextWrapping.NoWrap;
+        var name = DialogKit.Text(item.Name, 13.5, FontWeights.Normal, DialogKit.Fg); name.TextWrapping = TextWrapping.NoWrap;
         nameLine.Children.Add(name);
         var ver = DialogKit.Text("v" + item.Version + (item.Author.Length > 0 ? " · " + item.Author : ""), 11, FontWeights.Normal, DialogKit.Sub);
         ver.Margin = new Thickness(8, 2, 0, 0); ver.TextWrapping = TextWrapping.NoWrap;
@@ -254,7 +254,7 @@ public sealed partial class SettingsWindow
         };
         if (stateText.Length > 0)
         {
-            var s = DialogKit.Text(stateText, 11, FontWeights.SemiBold, Br(stateColor)); s.TextWrapping = TextWrapping.NoWrap; s.VerticalAlignment = VerticalAlignment.Center;
+            var s = DialogKit.Text(stateText, 11, FontWeights.Normal, Br(stateColor)); s.TextWrapping = TextWrapping.NoWrap; s.VerticalAlignment = VerticalAlignment.Center;
             Align.Text(s);
             var sb = new Border { Child = s, Background = Br(stateColor, 0x1E), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 1, 0, 0) };
             Capsule.Apply(sb, DesignMetrics.ControlHeight.XS, leadingIcon: false);
@@ -355,8 +355,8 @@ public sealed partial class SettingsWindow
 
         var border = st.State == MarketState.Revoked ? Br(RevokedColor, 0x40)
             : item.Tier == PluginTier.Process ? Br(L3Color, 0x40)
-            : st.Active ? Br(item.Kind == MarketKind.Theme ? ThemeColor : L2Color, 0x40) : DialogKit.Line;
-        return new Border { Child = box, CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 12, 14, 10), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.Faint, BorderBrush = border, BorderThickness = new Thickness(1) };
+            : st.Active ? Br(item.Kind == MarketKind.Theme ? ThemeColor : L2Color, 0x40) : DialogKit.ControlStroke;
+        return new Border { Child = box, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 12, 14, 10), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.CardFill, BorderBrush = border, BorderThickness = new Thickness(1) };
     }
 
     /// <summary>主题包的小色块：底色渐变 + 强调色圆点，一眼看出是什么色调。</summary>
@@ -365,7 +365,7 @@ public sealed partial class SettingsWindow
         static Color C(Argb? a, Color fb) => a is { } v ? Color.FromArgb(0xFF, v.R, v.G, v.B) : fb;
         var bg = C(pack.Background, Color.FromRgb(0x1C, 0x1C, 0x1E));
         var end = C(pack.BackgroundEnd ?? pack.Background, bg);
-        var accent = C(pack.Accent, Color.FromRgb(0x0A, 0x84, 0xFF));
+        var accent = C(pack.Accent, AccentColor);
         var dot = new Border { Width = size * 0.36, Height = size * 0.36, CornerRadius = new CornerRadius(size), Background = new SolidColorBrush(accent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         return new Border
         {
@@ -385,7 +385,7 @@ public sealed partial class SettingsWindow
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var left = new StackPanel();
             var nl = new WrapPanel();
-            var n = DialogKit.Text(name, 12.5, FontWeights.SemiBold, DialogKit.Fg); n.Margin = new Thickness(0, 1, 8, 0);
+            var n = DialogKit.Text(name, 12.5, FontWeights.Normal, DialogKit.Fg); n.Margin = new Thickness(0, 1, 8, 0);
             nl.Children.Add(n); nl.Children.Add(chip);
             left.Children.Add(nl);
             var u = Mono(url); u.FontSize = 11; u.Foreground = DialogKit.Sub; u.TextTrimming = TextTrimming.CharacterEllipsis; u.TextWrapping = TextWrapping.NoWrap;
@@ -441,7 +441,7 @@ public sealed partial class SettingsWindow
         var warn = Small("第三方源由别人维护，Qisland 只能核对文件和它自己索引里写的 SHA-256 一致，确认不了发布者是谁。它的插件照样分 L2 / L3、照样逐项确认权限，官方撤销名单对它同样生效。");
         warn.FontSize = 11; warn.LineHeight = 16; warn.Margin = new Thickness(0, 8, 0, 0);
         sp.Children.Add(warn);
-        return new Border { Child = sp, CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 2, 14, 12), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.Faint, BorderBrush = DialogKit.Line, BorderThickness = new Thickness(1) };
+        return new Border { Child = sp, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 2, 14, 12), Margin = new Thickness(0, 0, 0, 8), Background = DialogKit.CardFill, BorderBrush = DialogKit.CardStroke, BorderThickness = new Thickness(1) };
     }
 
     /// <summary>安装前确认：L3 或第三方未验签源才弹。L3 醒目提示会运行本机程序；未验签说明只核对了 SHA-256。</summary>
@@ -465,7 +465,7 @@ public sealed partial class SettingsWindow
         var tile = CardRenderer.Tile(item.Icon, CategoryAccent(item.Category), 42); tile.Margin = new Thickness(0, 0, 12, 0);
         head.Children.Add(tile);
         var hs = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        hs.Children.Add(DialogKit.Text(item.Name + "  v" + item.Version, 15, FontWeights.SemiBold, DialogKit.Fg));
+        hs.Children.Add(DialogKit.Text(item.Name + "  v" + item.Version, 15, FontWeights.Bold, DialogKit.Fg));
         var sub = new WrapPanel { Margin = new Thickness(0, 4, 0, -4) };
         sub.Children.Add(item.Kind == MarketKind.Theme ? ThemeBadge() : TierBadge(item.Tier));
         sub.Children.Add(SourceChip(l));
@@ -479,11 +479,11 @@ public sealed partial class SettingsWindow
             var box = new StackPanel();
             var wt = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
             wt.Children.Add(new TextBlock { Text = "\uE7BA", FontFamily = DialogKit.Icons, FontSize = 13, Foreground = Br(c), Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            wt.Children.Add(DialogKit.Text(title, 13, FontWeights.SemiBold, Br(c)));
+            wt.Children.Add(DialogKit.Text(title, 13, FontWeights.Normal, Br(c)));
             box.Children.Add(wt);
             var wd = DialogKit.Text(text, 12, FontWeights.Normal, DialogKit.Fg); wd.LineHeight = 18;
             box.Children.Add(wd);
-            return new Border { Child = box, CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 11), Background = Br(c, 0x1C), BorderBrush = Br(c, 0x55), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 10) };
+            return new Border { Child = box, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(12, 10, 12, 11), Background = Br(c, 0x1C), BorderBrush = Br(c, 0x55), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 10) };
         }
         if (item.Tier == PluginTier.Process)
             sp.Children.Add(Warn(L3Color, "它会在你的电脑上运行程序", "高级插件没有沙箱：能读写你能访问的文件、联网、启动其他程序。装好后默认关闭，打开时还会再确认一次入口文件和 SHA-256。只安装你信任的作者发布的插件。"));

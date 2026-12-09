@@ -29,7 +29,7 @@ public sealed partial class SettingsWindow
 
     private static TextBlock StatusLine(string s, bool good)
     {
-        var t = DialogKit.Text(s, 12, FontWeights.SemiBold, good ? Theme.Green : DialogKit.Sub);
+        var t = DialogKit.Text(s, 12, FontWeights.Normal, good ? Theme.Green : DialogKit.Sub);
         t.Margin = new Thickness(0, 0, 0, 10);
         return t;
     }

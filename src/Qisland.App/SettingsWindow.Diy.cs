@@ -39,40 +39,44 @@ public sealed partial class SettingsWindow
 
     private static TextBlock Small(string s, Brush? fg = null) { var t = DialogKit.Text(s, 11.5, FontWeights.Normal, fg ?? DialogKit.Sub); return t; }
 
-    /// <summary>圆形小图标按钮（上移 / 下移 / 删除）：28×28、R=14，图标按墨迹居中。</summary>
+    /// <summary>圆形小图标按钮（上移 / 下移 / 删除）：28×28、R2=6，图标按墨迹居中。</summary>
     private static Border IconBtn(string glyph, string tip, Action click, bool enabled = true, Brush? fg = null)
     {
         var t = new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, Foreground = fg ?? DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Align.Icon(t, 13);
-        var b = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.Transparent, Child = t, ToolTip = tip, Cursor = enabled ? Cursors.Hand : Cursors.Arrow, Opacity = enabled ? 1 : 0.28, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var b = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Background = Brushes.Transparent, Child = t, ToolTip = tip, Cursor = enabled ? Cursors.Hand : Cursors.Arrow, Opacity = enabled ? 1 : 0.28, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         DragList.SetNoDrag(b, true);
         if (enabled)
         {
-            b.MouseEnter += (_, _) => b.Background = DialogKit.Faint;
+            b.MouseEnter += (_, _) => b.Background = DialogKit.SubtleHover;
             b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
             b.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         }
         return b;
     }
 
-    /// <summary>左 / 中 / 右 小号分段选择。</summary>
+    /// <summary>左 / 中 / 右 小号分段选择：轨道灰、滑块白，不再整块强调色 + 白字。</summary>
     private static Border SlotPicker(CapsuleSlot cur, bool locked, Action<CapsuleSlot> changed)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var host = new Border { Background = DialogKit.Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
+        var host = new Border { Background = DialogKit.SegmentTrack, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(DesignMetrics.ControlHeight.S)), Padding = new Thickness(2), Child = sp, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
         DragList.SetNoDrag(host, true);
         foreach (var (slot, name) in new[] { (CapsuleSlot.Left, "左"), (CapsuleSlot.Center, "中"), (CapsuleSlot.Right, "右") })
         {
             var on = slot == cur;
-            var t = DialogKit.Text(name, 11.5, FontWeights.SemiBold, on ? Brushes.White : DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap; t.HorizontalAlignment = HorizontalAlignment.Center;
-            var c = new Border { Width = 28, Height = 24, CornerRadius = new CornerRadius(12), Background = on ? DialogKit.Accent : Brushes.Transparent, Child = t };
+            var t = DialogKit.Text(name, 11.5, FontWeights.Normal, on ? DialogKit.Fg : DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap; t.HorizontalAlignment = HorizontalAlignment.Center;
+            var c = new Border
+            {
+                Width = 28, Height = 24, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(24)), Child = t,
+                Background = on ? DialogKit.SegmentThumb : Brushes.Transparent, BorderThickness = new Thickness(1), BorderBrush = on ? DialogKit.ControlStroke : Brushes.Transparent,
+            };
             t.VerticalAlignment = VerticalAlignment.Center;
             Align.Text(t);
             if (!locked && !on)
             {
                 c.Cursor = Cursors.Hand;
                 var s = slot;
-                c.MouseEnter += (_, _) => c.Background = DialogKit.Line;
+                c.MouseEnter += (_, _) => c.Background = DialogKit.SubtleHover;
                 c.MouseLeave += (_, _) => c.Background = Brushes.Transparent;
                 c.MouseLeftButtonUp += (_, e) => { e.Handled = true; changed(s); };
             }
@@ -88,7 +92,7 @@ public sealed partial class SettingsWindow
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(DialogKit.Text(title, 13.5, FontWeights.SemiBold, DialogKit.Fg));
+        left.Children.Add(DialogKit.Text(title, 13.5, FontWeights.Normal, DialogKit.Fg));
         if (desc != null) { var d = Small(desc); d.Margin = new Thickness(0, 2, 0, 0); left.Children.Add(d); }
         g.Children.Add(left);
         if (right != null) { Grid.SetColumn(right, 1); g.Children.Add(right); }
@@ -151,7 +155,7 @@ public sealed partial class SettingsWindow
             sw.Margin = new Thickness(0, 0, 12, 0);
             Grid.SetColumn(sw, 1); row.Children.Add(sw);
             var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nt = DialogKit.Text(info.Name, 13, FontWeights.Medium, e.On ? DialogKit.Fg : DialogKit.Sub); nt.TextWrapping = TextWrapping.NoWrap;
+            var nt = DialogKit.Text(info.Name, 13, FontWeights.Normal, e.On ? DialogKit.Fg : DialogKit.Sub); nt.TextWrapping = TextWrapping.NoWrap;
             name.Children.Add(nt);
             var hint = info.Hint;
             var warn = false;
@@ -266,7 +270,7 @@ public sealed partial class SettingsWindow
     {
         var stage = new Border
         {
-            Height = 86, CornerRadius = new CornerRadius(12), ClipToBounds = true,
+            Height = 86, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), ClipToBounds = true,
             Background = Theme.Freeze(new LinearGradientBrush(Color.FromRgb(0x3A, 0x45, 0x63), Color.FromRgb(0x8A, 0x6E, 0x8F), 20)),
         };
         var g = new Grid();
@@ -414,7 +418,7 @@ public sealed partial class SettingsWindow
             var tile = IslandWindow.WidgetIcon(id, 26); tile.Margin = new Thickness(0, 0, 10, 0); tile.VerticalAlignment = VerticalAlignment.Center; tile.Opacity = on ? 1 : 0.45;
             Grid.SetColumn(tile, 1); row.Children.Add(tile);
             var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nt = DialogKit.Text(nameText, 13, FontWeights.Medium, on ? DialogKit.Fg : DialogKit.Sub); nt.TextWrapping = TextWrapping.NoWrap; name.Children.Add(nt);
+            var nt = DialogKit.Text(nameText, 13, FontWeights.Normal, on ? DialogKit.Fg : DialogKit.Sub); nt.TextWrapping = TextWrapping.NoWrap; name.Children.Add(nt);
             var sub = id switch
             {
                 "quick" => QuickStore.Current.Count == 0 ? "还没有按钮，下面加一个就会出现" : $"{QuickStore.Current.Count} 个按钮 · 整行",
@@ -490,14 +494,14 @@ public sealed partial class SettingsWindow
         var light = pack != null && !pack.DarkBase;
         var text = C(pack?.Text, light ? Color.FromRgb(0x1D, 0x1D, 0x1F) : Color.FromRgb(0xF5, 0xF5, 0xF7));
         var sub = C(pack?.Subtext, light ? Color.FromArgb(0xA6, 0x3C, 0x3C, 0x43) : Color.FromArgb(0x9E, 0xEB, 0xEB, 0xF5));
-        var accent = C(pack?.Accent, Color.FromRgb(0x0A, 0x84, 0xFF));
+        var accent = C(pack?.Accent, AccentColor);
         var card = C(pack?.Card, light ? Color.FromArgb(0x17, 0, 0, 0) : Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
         var font = pack?.Font is { } f ? new FontFamily(f + ", Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI") : Theme.Text;
         var glass = pack?.Material is ThemeMaterial.Frosted or ThemeMaterial.Liquid;
 
         var stage = new Grid { Height = 78 };
         var backdrop = new LinearGradientBrush(glass ? Color.FromRgb(0x9F, 0xC9, 0xB8) : Color.FromRgb(0x2E, 0x34, 0x48), glass ? Color.FromRgb(0xE9, 0xD7, 0xB5) : Color.FromRgb(0x52, 0x45, 0x5E), 30);
-        stage.Children.Add(new Border { CornerRadius = new CornerRadius(10, 10, 0, 0), Background = Theme.Freeze(backdrop) });
+        stage.Children.Add(new Border { CornerRadius = new CornerRadius(DesignMetrics.Radius.Card, DesignMetrics.Radius.Card, 0, 0), Background = Theme.Freeze(backdrop) });
         // 迷你胶囊
         var pillGrid = new Grid { Height = 22, Width = 104 };
         pillGrid.Children.Add(new TextBlock { Text = "21:45", FontFamily = font, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(text), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(11, 0, 0, 0) });
@@ -523,12 +527,15 @@ public sealed partial class SettingsWindow
         stage.Children.Add(cardRow);
         if (selected)
         {
-            var badge = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = DialogKit.Accent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 6, 0) };
-            badge.Child = new TextBlock { Text = "\uE73E", FontFamily = DialogKit.Icons, FontSize = 9, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.Bold };
-            stage.Children.Add(badge);
+            // 选中 = 2 px 强调色环 + 右上角对勾（§5 #13），不再另画「当前」按钮或蓝色圆章。
+            var check = FluentIcons.Create(FluentIcon.Checkmark, 16, DialogKit.Accent);
+            check.HorizontalAlignment = HorizontalAlignment.Right;
+            check.VerticalAlignment = VerticalAlignment.Top;
+            check.Margin = new Thickness(0, 6, 6, 0);
+            stage.Children.Add(check);
         }
 
-        var name = DialogKit.Text(pack?.Name ?? "默认", 12.5, FontWeights.SemiBold, DialogKit.Fg); name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis;
+        var name = DialogKit.Text(pack?.Name ?? "默认", 12.5, FontWeights.Normal, DialogKit.Fg); name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis;
         var mat = pack == null ? "跟随外观设置" : (pack.Material switch { ThemeMaterial.Frosted => "磨砂玻璃", ThemeMaterial.Liquid => "液态玻璃", ThemeMaterial.Solid => pack.DarkBase ? "纯色 · 深" : "纯色 · 浅", _ => "沿用外观" })
             + (e is { Builtin: true } ? " · 官方" : e != null ? " · 已导入" : "");
         var meta = Small(mat); meta.FontSize = 10.5; meta.TextWrapping = TextWrapping.NoWrap; meta.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -537,15 +544,15 @@ public sealed partial class SettingsWindow
         var sp = new StackPanel(); sp.Children.Add(stage); sp.Children.Add(foot);
         var tile = new Border
         {
-            Width = 150, Margin = new Thickness(4, 0, 4, 8), CornerRadius = new CornerRadius(12), Child = sp, Cursor = Cursors.Hand,
-            Background = DialogKit.Faint, BorderThickness = new Thickness(selected ? 2 : 1), BorderBrush = selected ? DialogKit.Accent : DialogKit.Line,
+            Width = 150, Margin = new Thickness(4, 0, 4, 8), CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Child = sp, Cursor = Cursors.Hand,
+            Background = Brushes.Transparent, BorderThickness = new Thickness(selected ? 2 : 1), BorderBrush = selected ? DialogKit.Accent : DialogKit.CardStroke,
             ToolTip = pack == null ? "不用主题包，回到外观设置里选的样子" : (pack.Description.Length > 0 ? pack.Description : pack.Name) + (pack.Author.Length > 0 ? "\n作者：" + pack.Author : ""),
         };
         stage.Clip = null;
         if (!selected)
         {
-            tile.MouseEnter += (_, _) => tile.BorderBrush = DialogKit.Sub;
-            tile.MouseLeave += (_, _) => tile.BorderBrush = DialogKit.Line;
+            tile.MouseEnter += (_, _) => Motion.Tint(tile, DialogKit.SubtleHover);
+            tile.MouseLeave += (_, _) => Motion.Tint(tile, Brushes.Transparent);
             tile.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; _themeNotes = []; _app.SetThemePack(key); RenderSoon(); };
         }
         return tile;
@@ -603,16 +610,16 @@ public sealed partial class SettingsWindow
         {
             var idx = i;
             var a = list[i];
-            var row = new Grid { Height = 50, Background = _quickEdit == i ? DialogKit.Faint : Brushes.Transparent, Opacity = _quickEdit >= 0 && _quickEdit != i ? 0.5 : 1 };
+            var row = new Grid { Height = 50, Background = _quickEdit == i ? DialogKit.SubtleSelected : Brushes.Transparent, Opacity = _quickEdit >= 0 && _quickEdit != i ? 0.5 : 1 };
             foreach (var w in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
             var grip = DragList.Grip();
             row.Children.Add(grip);
-            var tile = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(9), Background = DialogKit.Faint, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            var tile = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Background = DialogKit.ControlFill, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             tile.Child = new TextBlock { Text = a.Icon, FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol"), FontSize = 16, Foreground = DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(tile, 1); row.Children.Add(tile);
             var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nt = DialogKit.Text(a.Title, 13, FontWeights.Medium, DialogKit.Fg); nt.TextWrapping = TextWrapping.NoWrap; name.Children.Add(nt);
+            var nt = DialogKit.Text(a.Title, 13, FontWeights.Normal, DialogKit.Fg); nt.TextWrapping = TextWrapping.NoWrap; name.Children.Add(nt);
             var target = a.Kind == QuickKind.Open ? System.IO.Path.GetFileName(a.Target.TrimEnd('\\', '/')) is { Length: > 0 } fn ? fn : a.Target : a.Target;
             var st = Small(QuickActions.KindName(a.Kind) + " · " + target); st.FontSize = 11; st.TextWrapping = TextWrapping.NoWrap; st.TextTrimming = TextTrimming.CharacterEllipsis;
             name.Children.Add(st);
@@ -649,7 +656,7 @@ public sealed partial class SettingsWindow
     {
         var d = _quickDraft ?? new QuickAction("⚡", "", QuickKind.Url, "https://");
         var form = new StackPanel();
-        var card = new Border { Background = DialogKit.Faint, BorderBrush = DialogKit.Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 10, 14, 12), Margin = new Thickness(0, 4, 0, 8), Child = form };
+        var card = new Border { Background = Brushes.Transparent, BorderBrush = DialogKit.Accent, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 10, 14, 12), Margin = new Thickness(0, 4, 0, 8), Child = form };
 
         var title = DialogKit.Box(d.Title);
         var target = DialogKit.Box(d.Target);
@@ -664,8 +671,13 @@ public sealed partial class SettingsWindow
         foreach (var ic in QuickIcons)
         {
             var on = ic == d.Icon;
-            var c = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 5, 5), Cursor = Cursors.Hand, Background = on ? DialogKit.Accent : DialogKit.Faint };
-            c.Child = new TextBlock { Text = ic, FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol"), FontSize = 14, Foreground = on ? Brushes.White : DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var c = new Border
+            {
+                Width = 30, Height = 30, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Margin = new Thickness(0, 0, 5, 5), Cursor = Cursors.Hand,
+                Background = on ? DialogKit.AccentSoft : DialogKit.ControlFill,
+                BorderBrush = on ? DialogKit.Accent : DialogKit.ControlStroke, BorderThickness = new Thickness(1),
+            };
+            c.Child = new TextBlock { Text = ic, FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol"), FontSize = 14, Foreground = on ? DialogKit.Accent : DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var pick = ic;
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; _quickDraft = Read() with { Icon = pick }; Render(); };
             icons.Children.Add(c);
@@ -762,7 +774,7 @@ public sealed partial class SettingsWindow
             DragList.Instant = true;
             w._capState = state;
             var body = new StackPanel { Width = 520 };
-            var h = DialogKit.Text("布局与 DIY", 20, FontWeights.SemiBold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 12);
+            var h = DialogKit.Text("布局与 DIY", 20, FontWeights.Bold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 12);
             body.Children.Add(h);
             w.Diy(body);
             var host = new Border { Background = DialogKit.Surface, Padding = new Thickness(22, 20, 22, 14), Child = body, CornerRadius = new CornerRadius(18) };

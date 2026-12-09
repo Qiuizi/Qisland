@@ -135,7 +135,7 @@ public sealed partial class SettingsWindow
 
             if (_wbBindMsg.Length > 0)
             {
-                var bMsg = DialogKit.Text(_wbBindMsg, 11.5, FontWeights.SemiBold, _wbBindBad ? DialogKit.Danger : Theme.Green);
+                var bMsg = DialogKit.Text(_wbBindMsg, 11.5, FontWeights.Normal, _wbBindBad ? DialogKit.Danger : Theme.Green);
                 bMsg.Margin = new Thickness(0, 0, 0, 8);
                 inner.Children.Add(bMsg);
             }
@@ -152,7 +152,7 @@ public sealed partial class SettingsWindow
         inner.Children.Add(DialogKit.Row("每日计划时间", "北京时间 24 小时制（默认 09:00）", timeRow));
         if (_wbTimeMsg.Length > 0)
         {
-            var msg = DialogKit.Text(_wbTimeMsg, 11.5, FontWeights.SemiBold, _wbTimeBad ? DialogKit.Danger : Theme.Green);
+            var msg = DialogKit.Text(_wbTimeMsg, 11.5, FontWeights.Normal, _wbTimeBad ? DialogKit.Danger : Theme.Green);
             msg.Margin = new Thickness(0, 0, 0, 8);
             inner.Children.Add(msg);
         }

@@ -2360,6 +2360,16 @@ void Eq<T>(T actual, T expected, string name)
         var radioMarkBody = Slice(settings, "private static FrameworkElement RadioMark(", "private static FrameworkElement Chevron(");
         Check(radioMarkBody.Contains("FluentIcon.Checkmark", StringComparison.Ordinal),
             "单选组右侧用 Fluent Checkmark 路径图标，集中在 RadioMark 方法里");
+
+        // 质感重设计第 6 步：其余分页手调 + 相邻单行卡片合并。
+        Check(!allSettings.Contains("0x0A, 0x84", StringComparison.Ordinal) &&
+              !allSettings.Contains("#0A84FF", StringComparison.Ordinal),
+            "SettingsWindow*.cs（去注释后）不再写死 #0A84FF / 0x0A,0x84,0xFF");
+        var renderAt = settings.IndexOf("private void Render(", StringComparison.Ordinal);
+        var renderEnd = renderAt >= 0 ? settings.IndexOf("private void Group(", renderAt) : -1;
+        var renderBody = renderAt >= 0 && renderEnd > renderAt ? settings[renderAt..renderEnd] : "";
+        Check(renderBody.Contains("MergeAdjacentCards(", StringComparison.Ordinal),
+            "设置页 Render 里合并相邻的单行卡片（不再一行一卡）");
     }
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────

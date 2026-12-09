@@ -26,7 +26,7 @@ public sealed partial class SettingsWindow
                 a.Children.Add(Note(dev?.LastScan == DateTime.MinValue || dev == null ? "正在扫描…" : "现在没有读到电量的已连接设备（有的设备不向系统报电量）"));
             foreach (var d in list)
             {
-                var pct = DialogKit.Text(Peripherals.Percent(d.Battery), 13, FontWeights.SemiBold, d.Battery <= Peripherals.Low ? Theme.Orange : DialogKit.Fg);
+                var pct = DialogKit.Text(Peripherals.Percent(d.Battery), 13, FontWeights.Normal, d.Battery <= Peripherals.Low ? Theme.Orange : DialogKit.Fg);
                 a.Children.Add(DialogKit.Row(d.Name, Peripherals.KindName(d.Kind) + " · " + (d.Via == "手柄" ? "Xbox 手柄" : "已连接"), pct));
             }
             var rescan = DialogKit.Button("重新扫描", () => { dev?.Scan(); RenderSoon(); });

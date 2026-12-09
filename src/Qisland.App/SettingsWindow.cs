@@ -35,6 +35,7 @@ public sealed partial class SettingsWindow : Window
     internal const int WorkBuddyCategoryIndex = 13;
     private static readonly object SeparatorTag = new();
     private static readonly object CardTag = new();
+    private static readonly object CardBorderTag = new();
 
     /// <summary>每个新页包含哪些旧分组（和分组标题同名），用来判断「当前页是否包含某个分组」。</summary>
     private static readonly string[][] PageGroups =
@@ -221,6 +222,9 @@ public sealed partial class SettingsWindow : Window
         var content = new StackPanel();
         try { _cats[_cat].Build(content); }
         catch (Exception ex) { content.Children.Add(DialogKit.Text("这一页没显示出来：" + ex.Message, 12, FontWeights.Normal, DialogKit.Danger)); App.Log("设置页: " + ex); }
+        // 一张卡 = 一个分组（texture-redesign §7 第 1 条）：相邻的单行卡片在建完之后合成一张。
+        foreach (var anchor in _groupAnchors.Values) if (anchor is StackPanel panel) MergeAdjacentCards(panel);
+        MergeAdjacentCards(content);
         _body.Children.Add(content);
         // 只有切分类才做整页淡入上移；同一页的重建（开关回调、主题切换）不重复动，避免闪。
         if (_animatedCat != _cat)
@@ -281,6 +285,10 @@ public sealed partial class SettingsWindow : Window
         return t;
     }
 
+    /// <summary>当前强调色的 Color（随主题变化）；主题卡兜底色和分类色用它，不再写死蓝色。</summary>
+    private static Color AccentColor => ((SolidColorBrush)DialogKit.Accent).Color;
+    private static string AccentHex => $"#{AccentColor.R:X2}{AccentColor.G:X2}{AccentColor.B:X2}";
+
     private static Border Card(UIElement child)
     {
         // 不再分玻璃 / 回退两套：设置窗任何底材下都用同一种半透明卡片，浅色卡片比窗底亮。
@@ -289,7 +297,7 @@ public sealed partial class SettingsWindow : Window
         {
             Background = DialogKit.CardFill, BorderBrush = DialogKit.CardStroke, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(DesignMetrics.Radius.Card),
-            Padding = new Thickness(16, 4, 16, 4), Margin = new Thickness(0, 0, 0, 12), Child = child,
+            Padding = new Thickness(16, 4, 16, 4), Margin = new Thickness(0, 0, 0, 12), Child = child, Tag = CardBorderTag,
         };
     }
 
@@ -310,6 +318,45 @@ public sealed partial class SettingsWindow : Window
         }
         while (p.Children.Count > 0 && IsSeparator(p.Children[0])) p.Children.RemoveAt(0);
         while (p.Children.Count > 0 && IsSeparator(p.Children[p.Children.Count - 1])) p.Children.RemoveAt(p.Children.Count - 1);
+    }
+
+    /// <summary>
+    /// 相邻的单行卡片合成一张：后一张的行搬进第一张，交界处补一条分隔线，空卡片移除。
+    /// 只合并 Card() 生成、内容仍是 StackPanel 的卡片；中间隔着 Section / 提示 / 自定义卡片就断开。
+    /// 只搬控件不重建，_minimalSwitch / _captureSwitch 这类引用保持有效。
+    /// </summary>
+    private static void MergeAdjacentCards(StackPanel container)
+    {
+        var items = container.Children.Cast<UIElement>().ToList();
+        container.Children.Clear();
+        Border? prevCard = null;
+        StackPanel? prevRows = null;
+        foreach (var e in items)
+        {
+            if (e is Border card && ReferenceEquals(card.Tag, CardBorderTag) && card.Child is StackPanel rows)
+            {
+                if (prevCard != null && prevRows != null)
+                {
+                    var first = rows.Children.Count > 0 ? rows.Children[0] : null;
+                    var last = prevRows.Children.Count > 0 ? prevRows.Children[prevRows.Children.Count - 1] : null;
+                    // 交界处补一条分隔线；首尾不留线，已经在线上也不重复。
+                    if (first != null && !IsSeparator(first) && last != null && !IsSeparator(last)) prevRows.Children.Add(Separator());
+                    foreach (var child in rows.Children.Cast<UIElement>().ToList())
+                    {
+                        rows.Children.Remove(child);
+                        prevRows.Children.Add(child);
+                    }
+                    continue;   // 卡片已搬空，不再放回
+                }
+                prevCard = card;
+                prevRows = rows;
+                container.Children.Add(e);
+                continue;
+            }
+            prevCard = null;
+            prevRows = null;
+            container.Children.Add(e);
+        }
     }
 
     // ───────────── 托盘镜像 ─────────────
@@ -640,9 +687,9 @@ public sealed partial class SettingsWindow : Window
     private static Border SuggestTag(string name, Action add)
     {
         var t = DialogKit.Text("+ " + name, 12, FontWeights.Normal, DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap;
-        var b = new Border { Child = t, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = $"把 {name} 加进隐藏名单" };
-        b.MouseEnter += (_, _) => { Motion.Tint(b, DialogKit.SubtleHover); t.Foreground = DialogKit.Fg; };
-        b.MouseLeave += (_, _) => { Motion.Tint(b, Brushes.Transparent); t.Foreground = DialogKit.Sub; };
+        var b = new Border { Child = t, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = DialogKit.ControlFill, ToolTip = $"把 {name} 加进隐藏名单" };
+        b.MouseEnter += (_, _) => { Motion.Tint(b, DialogKit.ControlFillHover); t.Foreground = DialogKit.Fg; };
+        b.MouseLeave += (_, _) => { Motion.Tint(b, DialogKit.ControlFill); t.Foreground = DialogKit.Sub; };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; add(); };
         return b;
     }
@@ -819,9 +866,15 @@ public sealed partial class SettingsWindow : Window
         var intro = DialogKit.Text("在岛上的待办页悬停一条，点铃铛设提醒时间和每周重复；到点岛上提醒。也可以直接在 todo.md 里写：", 12.5, FontWeights.Normal, DialogKit.Fg);
         intro.Margin = new Thickness(0, 6, 0, 0);
         todo.Children.Add(intro);
-        var ex = DialogKit.Text("- [ ] 交实验报告 ⏰ 2026-11-21 20:00 🔁 每周五", 12.5, FontWeights.Normal, DialogKit.Sub);
-        ex.FontFamily = new FontFamily("Cascadia Mono, Consolas"); ex.Margin = new Thickness(0, 6, 0, 10);
-        todo.Children.Add(ex);
+        var ex = DialogKit.Text("- [ ] 交实验报告 ⏰ 2026-11-21 20:00 🔁 每周五", 12, FontWeights.Normal, DialogKit.Sub);
+        ex.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+        ex.TextWrapping = TextWrapping.Wrap;
+        // 代码示例块（texture-redesign §5 #18）：R3=6 浅底、Cascadia Mono 12，等宽字不再直接摊在卡片上。
+        todo.Children.Add(new Border
+        {
+            Child = ex, Background = DialogKit.SubtleHover, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control),
+            Padding = new Thickness(8, 6, 8, 6), Margin = new Thickness(0, 8, 0, 10),
+        });
         p.Children.Add(Card(todo));
         Mirror(p, "编辑待办", header: false);
     }

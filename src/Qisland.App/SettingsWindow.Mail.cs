@@ -66,7 +66,7 @@ public sealed partial class SettingsWindow
         var cv = Array.IndexOf(cards, cfg.CardSeconds) is var ci && ci >= 0 ? ci : 1;
         form.Children.Add(DialogKit.Row("验证码停留", "验证码卡片显示多久后自动收起", DialogKit.Segmented(["1 分钟", "3 分钟", "5 分钟"], cv, i => cv = i)));
 
-        var msg = DialogKit.Text("", 12, FontWeights.SemiBold, DialogKit.Sub);
+        var msg = DialogKit.Text("", 12, FontWeights.Normal, DialogKit.Sub);
         msg.Margin = new Thickness(0, 2, 0, 10);
         int Port() => int.TryParse(port.Text.Trim(), out var n) && n is > 0 and < 65536 ? n : 993;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 6) };
