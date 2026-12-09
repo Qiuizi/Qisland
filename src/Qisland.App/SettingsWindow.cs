@@ -33,6 +33,7 @@ public sealed partial class SettingsWindow : Window
     private Border? _minimalSwitch, _captureSwitch;
     internal const int WorkBuddyCategoryIndex = 13;
     private static readonly object SeparatorTag = new();
+    private static readonly object CardTag = new();
 
     /// <summary>每个新页包含哪些旧分组（和分组标题同名），用来判断「当前页是否包含某个分组」。</summary>
     private static readonly string[][] PageGroups =
@@ -203,19 +204,11 @@ public sealed partial class SettingsWindow : Window
         _body.Children.Clear();
         _groupAnchors.Clear();
         _minimalSwitch = _captureSwitch = null;
-        var h = DialogKit.Text(_cats[_cat].Name, 20, FontWeights.SemiBold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 12);
+        var h = DialogKit.Text(_cats[_cat].Name, 20, FontWeights.Bold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 16);
         _body.Children.Add(h);
         var content = new StackPanel();
         try { _cats[_cat].Build(content); }
         catch (Exception ex) { content.Children.Add(DialogKit.Text("这一页没显示出来：" + ex.Message, 12, FontWeights.Normal, DialogKit.Danger)); App.Log("设置页: " + ex); }
-        // 一页有 ≥2 个分组时，标题下放一行分组胶囊，点了滚到对应分组
-        var groups = PageGroups[_cat].Where(_groupAnchors.ContainsKey).ToArray();
-        if (groups.Length >= 2)
-        {
-            var jump = DialogKit.JumpBar(groups, i => ScrollToGroup(groups[i]));
-            jump.Margin = new Thickness(0, 0, 0, 4);
-            _body.Children.Add(jump);
-        }
         _body.Children.Add(content);
         // 只有切分类才做整页淡入上移；同一页的重建（开关回调、主题切换）不重复动，避免闪。
         if (_animatedCat != _cat)
@@ -226,11 +219,11 @@ public sealed partial class SettingsWindow : Window
         ScrollToPendingGroup();
     }
 
-    /// <summary>加一个分组锚点：分组标题用现有 Section 样式；单分组页（插件 / 接入其他软件）不重复页标题。</summary>
+    /// <summary>加一个分组锚点：分组标题用 GroupTitle；单分组页（插件 / 接入其他软件）不重复页标题。</summary>
     private void Group(StackPanel page, string name, Action<StackPanel> build, bool header = true)
     {
         var anchor = new StackPanel();
-        if (header) anchor.Children.Add(Section(name));
+        if (header) anchor.Children.Add(GroupTitle(name, first: page.Children.Count == 0));
         build(anchor);
         _groupAnchors[name] = anchor;
         page.Children.Add(anchor);
@@ -260,17 +253,52 @@ public sealed partial class SettingsWindow : Window
     /// <summary>托盘点完之后状态可能是异步改的：稍等一下再刷新这一页。</summary>
     private void RenderSoon() => Dispatcher.BeginInvoke(async () => { await Task.Delay(350); if (IsLoaded) Render(); });
 
-    private static TextBlock Section(string s) { var t = DialogKit.Text(s, 12, FontWeights.SemiBold, DialogKit.Sub); t.Margin = new Thickness(0, 14, 0, 6); return t; }
-
-    private static Border Card(UIElement child) => new()
+    /// <summary>分组标题（15 Bold）：本页第一个分组贴近页标题，其余分组之间留 24。</summary>
+    private static TextBlock GroupTitle(string s, bool first)
     {
-        // 玻璃模式：半透明白卡片 + 1px 上亮下暗高光描边（文档 4.2）；回退时保持原来的 E0 平铺色块。
-        Background = DialogKit.GlassMode ? Glass.Card(DialogKit.Dark) : DialogKit.Faint,
-        BorderBrush = DialogKit.GlassMode ? Glass.Rim(DialogKit.Dark) : null,
-        BorderThickness = DialogKit.GlassMode ? new Thickness(1) : new Thickness(0),
-        CornerRadius = new CornerRadius(DesignMetrics.Radius.Card),
-        Padding = new Thickness(14, 12, 14, 4), Margin = new Thickness(0, 0, 0, 8), Child = child,
-    };
+        var t = DialogKit.Text(s, 15, FontWeights.Bold, DialogKit.Fg);
+        t.Margin = new Thickness(0, first ? 4 : 24, 0, 8);
+        return t;
+    }
+
+    /// <summary>分区小标题（12.5 Regular Secondary），跟在一组卡片前面。</summary>
+    private static TextBlock Section(string s)
+    {
+        var t = DialogKit.Text(s, 12.5, FontWeights.Normal, DialogKit.Sub);
+        t.Margin = new Thickness(0, 16, 0, 8);
+        return t;
+    }
+
+    private static Border Card(UIElement child)
+    {
+        // 不再分玻璃 / 回退两套：设置窗任何底材下都用同一种半透明卡片，浅色卡片比窗底亮。
+        if (child is StackPanel rows) SeparateRows(rows);
+        return new Border
+        {
+            Background = DialogKit.CardFill, BorderBrush = DialogKit.CardStroke, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(DesignMetrics.Radius.Card),
+            Padding = new Thickness(16, 4, 16, 4), Margin = new Thickness(0, 0, 0, 12), Child = child,
+        };
+    }
+
+    /// <summary>一张卡 = 一个分组：设置行下面若跟着另一块内容，就补一条分隔线；首尾不留线，同卡只处理一次。</summary>
+    private static void SeparateRows(StackPanel p)
+    {
+        if (ReferenceEquals(p.Tag, CardTag)) return;
+        p.Tag = CardTag;
+        var items = p.Children.Cast<UIElement>().ToList();
+        p.Children.Clear();
+        UIElement? prev = null;
+        foreach (var e in items)
+        {
+            if (e.Visibility == Visibility.Collapsed) { p.Children.Add(e); continue; }
+            if (prev != null && IsRow(prev) && !IsSeparator(e)) p.Children.Add(Separator());
+            p.Children.Add(e);
+            prev = e;
+        }
+        while (p.Children.Count > 0 && IsSeparator(p.Children[0])) p.Children.RemoveAt(0);
+        while (p.Children.Count > 0 && IsSeparator(p.Children[p.Children.Count - 1])) p.Children.RemoveAt(p.Children.Count - 1);
+    }
 
     // ───────────── 托盘镜像 ─────────────
 
@@ -282,9 +310,11 @@ public sealed partial class SettingsWindow : Window
         try { App.FillMenu(m); } catch (Exception ex) { App.Log("设置页刷新菜单: " + ex.Message); }
     }
 
-    private static Border Separator() => new() { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 10), Tag = SeparatorTag };
+    private static Border Separator() => new() { Height = 1, Background = DialogKit.Divider, Margin = new Thickness(0), Tag = SeparatorTag, SnapsToDevicePixels = true };
 
     private static bool IsSeparator(UIElement e) => e is Border b && ReferenceEquals(b.Tag, SeparatorTag);
+
+    private static bool IsRow(UIElement e) => e is FrameworkElement f && ReferenceEquals(f.Tag, DialogKit.RowTag);
 
     /// <summary>卡片里有没有真正的内容（只剩分隔线也算空）。</summary>
     private static bool HasVisibleRows(StackPanel p) => p.Children.OfType<UIElement>().Any(e => !IsSeparator(e));
@@ -331,7 +361,9 @@ public sealed partial class SettingsWindow : Window
                 Refresh(mi);
                 var inner = new StackPanel { Margin = new Thickness(12, 6, 0, 0) };
                 if (MirrorItems(inner, mi.DropDownItems, App.IsRadioGroup(mi)) == 0) continue;
-                p.Children.Add(DialogKit.Text(mi.Text ?? "", 12.5, FontWeights.SemiBold, DialogKit.Sub));
+                var sub = DialogKit.Text(mi.Text ?? "", 12.5, FontWeights.Normal, DialogKit.Sub);
+                sub.Margin = new Thickness(0, 10, 0, 4);
+                p.Children.Add(sub);
                 p.Children.Add(inner);
                 continue;
             }
@@ -362,7 +394,7 @@ public sealed partial class SettingsWindow : Window
             control = DialogKit.Switch(mi.Checked, _ => click());
         else if (radio)
             control = mi.Checked
-                ? DialogKit.Text("✓ 当前", 12.5, FontWeights.SemiBold, DialogKit.Accent)
+                ? DialogKit.Text("✓ 当前", 12.5, FontWeights.Normal, DialogKit.Accent)
                 : DialogKit.Button("选这个", click);
         else if (opens)
         {
@@ -453,13 +485,12 @@ public sealed partial class SettingsWindow : Window
         var (show, hide) = HideRules.Read();
         var rules = new StackPanel();
         rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示时岛自动藏起来；Ctrl+Alt+Q 可以临时叫回",
-            DialogKit.Text("始终", 12.5, FontWeights.SemiBold, DialogKit.Sub)));
+            DialogKit.Text("始终", 12.5, FontWeights.Normal, DialogKit.Sub)));
         rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "名单里的程序在前台时岛藏起来，哪怕没全屏"));
         rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "程序窗口盖到岛的位置才藏，挪开后岛回来"));
-        rules.Children.Add(new Border { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 12) });
         rules.Children.Add(NameList("隐藏名单", "在前台时藏起岛", hide, n => { var h = hide.ToList(); h.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(show, h); }, n => Save(show, hide.Append(n)), suggest: true));
         rules.Children.Add(NameList("全屏也显示", "这些程序全屏时岛照常显示，比如看视频时仍想看音量条和通知", show, n => { var s = show.ToList(); s.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(s, hide); }, n => Save(show.Append(n), hide), suggest: false));
-        var file = DialogKit.Text("名单存在数据目录的 fullscreen.txt 里，手动改也会在一秒内生效。", 11.5, FontWeights.Normal, DialogKit.Sub);
+        var file = DialogKit.Text("名单存在数据目录的 fullscreen.txt 里，手动改也会在一秒内生效。", 11.5, FontWeights.Normal, DialogKit.Tertiary);
         file.Margin = new Thickness(0, 0, 0, 10);
         rules.Children.Add(file);
         p.Children.Add(Card(rules));
@@ -470,9 +501,9 @@ public sealed partial class SettingsWindow : Window
     /// <summary>一组进程名：已加的是带 × 的圆角标签，下面一行输入框 +「添加」，可选「正在运行」的建议（点一下加入）。</summary>
     private FrameworkElement NameList(string title, string desc, List<string> names, Action<string> remove, Action<string> add, bool suggest)
     {
-        var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var sp = new StackPanel { Margin = new Thickness(0, 10, 0, 14) };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
-        head.Children.Add(DialogKit.Text(title, 13.5, FontWeights.Medium, DialogKit.Fg));
+        head.Children.Add(DialogKit.Text(title, 13, FontWeights.Normal, DialogKit.Fg));
         var d = DialogKit.Text(desc, 11.5, FontWeights.Normal, DialogKit.Sub); d.Margin = new Thickness(8, 2, 0, 0); d.VerticalAlignment = VerticalAlignment.Center;
         head.Children.Add(d);
         sp.Children.Add(head);
@@ -480,7 +511,7 @@ public sealed partial class SettingsWindow : Window
         var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
         if (names.Count == 0)
         {
-            var empty = DialogKit.Text("还没有程序", 12, FontWeights.Normal, DialogKit.Sub); empty.Margin = new Thickness(0, 2, 0, 8);
+            var empty = DialogKit.Text("还没有程序", 12, FontWeights.Normal, DialogKit.Tertiary); empty.Margin = new Thickness(0, 2, 0, 8);
             wrap.Children.Add(empty);
         }
         foreach (var n in names) wrap.Children.Add(NameTag(n, () => remove(n)));
@@ -528,7 +559,7 @@ public sealed partial class SettingsWindow : Window
     private static Border NameTag(string name, Action remove)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        var t = DialogKit.Text(name, 12.5, FontWeights.SemiBold, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap; t.VerticalAlignment = VerticalAlignment.Center;
+        var t = DialogKit.Text(name, 12.5, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap; t.VerticalAlignment = VerticalAlignment.Center;
         sp.Children.Add(t);
         var x = new TextBlock { Text = "\uE711", FontFamily = DialogKit.Icons, FontSize = 8.5, Foreground = DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0) };
         var xHit = new Border { Child = x, Background = Brushes.Transparent, Cursor = Cursors.Hand, Padding = new Thickness(2, 4, 2, 4), ToolTip = "移出名单" };
@@ -541,7 +572,7 @@ public sealed partial class SettingsWindow : Window
 
     private static Border SuggestTag(string name, Action add)
     {
-        var t = DialogKit.Text("+ " + name, 12, FontWeights.Medium, DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap;
+        var t = DialogKit.Text("+ " + name, 12, FontWeights.Normal, DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap;
         var b = new Border { Child = t, BorderBrush = DialogKit.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = $"把 {name} 加进隐藏名单" };
         b.MouseEnter += (_, _) => { b.Background = DialogKit.Faint; t.Foreground = DialogKit.Fg; };
         b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; t.Foreground = DialogKit.Sub; };
@@ -568,11 +599,10 @@ public sealed partial class SettingsWindow : Window
             if (lyr.Player.Length > 0 && !list.ContainsKey(lyr.Player)) list[lyr.Player] = new LyricsService.PlayerOffset(lyr.PlayerName, 0);
             if (list.Count == 0)
             {
-                var empty = DialogKit.Text("还没有播放器。放一首有歌词的歌，正在用的播放器会出现在这里。", 12, FontWeights.Normal, DialogKit.Sub);
-                empty.Margin = new Thickness(0, 0, 0, 10);
+                var empty = DialogKit.Text("还没有播放器。放一首有歌词的歌，正在用的播放器会出现在这里。", 12, FontWeights.Normal, DialogKit.Tertiary);
+                empty.Margin = new Thickness(0, 10, 0, 10);
                 inner.Children.Add(empty);
             }
-            else inner.Children.Add(new Border { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 10) });
             foreach (var (key, po) in list.OrderByDescending(k => k.Key == lyr.Player).ThenBy(k => k.Value.Name, StringComparer.CurrentCulture))
                 inner.Children.Add(DialogKit.Row(po.Name, key == lyr.Player ? "正在播放" : null, Stepper(lyr, key, po)));
         }
@@ -583,7 +613,7 @@ public sealed partial class SettingsWindow : Window
     private static FrameworkElement Stepper(LyricsService lyr, string key, LyricsService.PlayerOffset po)
     {
         var v = po.Seconds;
-        var val = DialogKit.Text("", 13, FontWeights.SemiBold, DialogKit.Fg);
+        var val = DialogKit.Text("", 13, FontWeights.Normal, DialogKit.Fg);
         val.Width = 66; val.TextAlignment = TextAlignment.Center; val.VerticalAlignment = VerticalAlignment.Center; val.TextWrapping = TextWrapping.NoWrap;
         Align.Numeric(val);
         void Paint()
@@ -657,7 +687,8 @@ public sealed partial class SettingsWindow : Window
         var sit = Num("久坐时长", null!, h.SitMinutes, "分钟");
         var lunch = h.LunchQuiet;
         form.Children.Add(DialogKit.Row("午休免打扰", "12:00–13:30 不提醒", DialogKit.Switch(lunch, v => lunch = v)));
-        var msg = DialogKit.Text("", 12, FontWeights.SemiBold, DialogKit.Accent);
+        var msg = DialogKit.Text("", 12, FontWeights.Normal, DialogKit.Accent);
+        msg.Margin = new Thickness(0, 2, 0, 10);
         int N(TextBox b, int fallback) => int.TryParse(b.Text.Trim(), out var n) ? n : fallback;
         var save = DialogKit.Button("保存", () =>
         {
@@ -670,6 +701,7 @@ public sealed partial class SettingsWindow : Window
             RenderSoon();
         }, primary: true);
         save.HorizontalAlignment = HorizontalAlignment.Right;
+        save.Margin = new Thickness(0, 10, 0, 8);
         form.Children.Add(save);
         form.Children.Add(msg);
         p.Children.Add(Card(form));
@@ -679,30 +711,43 @@ public sealed partial class SettingsWindow : Window
     {
         var cal = _app.CalendarService;
         p.Children.Add(Section("本机日程"));
-        var inner = new StackPanel();
-        if (cal == null) inner.Children.Add(DialogKit.Text("日历没启动", 12.5, FontWeights.Normal, DialogKit.Sub));
+        var items = cal == null ? new List<LocalEvent>() : cal.Local.Items.Where(e => e.Weekly || e.End >= DateTime.Today).Take(30).ToList();
+        Border NewEvent(double top, double bottom)
+        {
+            var add = DialogKit.Button("新建日程", () => { var w = new CalendarEventWindow(cal!); w.Closed += (_, _) => RenderSoon(); w.Show(); }, primary: true);
+            add.HorizontalAlignment = HorizontalAlignment.Left;
+            add.Margin = new Thickness(0, top, 0, bottom);
+            return add;
+        }
+        if (items.Count == 0)
+        {
+            // 空态不画卡片：一行 Tertiary 说明 + 上下留白，文字不会再被卡片底边裁掉。
+            var empty = DialogKit.Text(cal == null ? "日历没启动" : "还没有本机日程。也可以在岛上的月历里双击某一天添加。", 12.5, FontWeights.Normal, DialogKit.Tertiary);
+            empty.Margin = new Thickness(0, 0, 0, 8);
+            p.Children.Add(empty);
+            if (cal != null) p.Children.Add(NewEvent(0, 12));
+        }
         else
         {
-            var items = cal.Local.Items.Where(e => e.Weekly || e.End >= DateTime.Today).Take(30).ToList();
-            if (items.Count == 0) inner.Children.Add(DialogKit.Text("还没有本机日程。也可以在岛上的月历里双击某一天添加。", 12.5, FontWeights.Normal, DialogKit.Sub));
+            var inner = new StackPanel();
             foreach (var e in items)
             {
                 var ev = e;
                 var when = e.AllDay ? $"{e.Start:M/d} 全天" : $"{e.Start:M/d HH:mm}–{e.End:HH:mm}";
                 if (e.Weekly) when += " · 每周" + "日一二三四五六"[(int)e.Start.DayOfWeek];
                 if (e.Location.Length > 0) when += " · " + e.Location;
-                inner.Children.Add(DialogKit.Row(e.Title, when, DialogKit.Button("编辑", () => { var w = new CalendarEventWindow(cal, ev); w.Closed += (_, _) => RenderSoon(); w.Show(); })));
+                inner.Children.Add(DialogKit.Row(e.Title, when, DialogKit.Button("编辑", () => { var w = new CalendarEventWindow(cal!, ev); w.Closed += (_, _) => RenderSoon(); w.Show(); })));
             }
-            var add = DialogKit.Button("新建日程", () => { var w = new CalendarEventWindow(cal); w.Closed += (_, _) => RenderSoon(); w.Show(); }, primary: true);
-            add.HorizontalAlignment = HorizontalAlignment.Left; add.Margin = new Thickness(0, 4, 0, 10);
-            inner.Children.Add(add);
+            inner.Children.Add(NewEvent(10, 10));
+            p.Children.Add(Card(inner));
         }
-        p.Children.Add(Card(inner));
         Mirror(p, "日历");
         p.Children.Add(Section("待办"));
         var todo = new StackPanel();
-        todo.Children.Add(DialogKit.Text("在岛上的待办页悬停一条，点铃铛设提醒时间和每周重复；到点岛上提醒。也可以直接在 todo.md 里写：", 12.5, FontWeights.Normal, DialogKit.Fg));
-        var ex = DialogKit.Text("- [ ] 交实验报告 ⏰ 2026-11-21 20:00 🔁 每周五", 12.5, FontWeights.SemiBold, DialogKit.Sub);
+        var intro = DialogKit.Text("在岛上的待办页悬停一条，点铃铛设提醒时间和每周重复；到点岛上提醒。也可以直接在 todo.md 里写：", 12.5, FontWeights.Normal, DialogKit.Fg);
+        intro.Margin = new Thickness(0, 6, 0, 0);
+        todo.Children.Add(intro);
+        var ex = DialogKit.Text("- [ ] 交实验报告 ⏰ 2026-11-21 20:00 🔁 每周五", 12.5, FontWeights.Normal, DialogKit.Sub);
         ex.FontFamily = new FontFamily("Cascadia Mono, Consolas"); ex.Margin = new Thickness(0, 6, 0, 10);
         todo.Children.Add(ex);
         p.Children.Add(Card(todo));
@@ -713,10 +758,10 @@ public sealed partial class SettingsWindow : Window
     {
         var w = _app.Island;
         var inner = new StackPanel();
-        inner.Children.Add(DialogKit.Row("划词翻译", "选中文字后按", DialogKit.Text(w?.ActiveTranslateHotkey ?? "未启用", 13, FontWeights.SemiBold, DialogKit.Fg)));
-        inner.Children.Add(DialogKit.Row("问 AI", "选中文字后按", DialogKit.Text(w?.ActiveAskHotkey ?? "未启用", 13, FontWeights.SemiBold, DialogKit.Fg)));
+        inner.Children.Add(DialogKit.Row("划词翻译", "选中文字后按", DialogKit.Text(w?.ActiveTranslateHotkey ?? "未启用", 13, FontWeights.Normal, DialogKit.Fg)));
+        inner.Children.Add(DialogKit.Row("问 AI", "选中文字后按", DialogKit.Text(w?.ActiveAskHotkey ?? "未启用", 13, FontWeights.Normal, DialogKit.Fg)));
         var note = DialogKit.Text("首选组合被别的程序占用时会自动换备用组合；在下面「翻译与 AI 设置」里可以换快捷键、填 API Key（Key 存在 Windows 凭据管理器里，不写日志）。", 11.5, FontWeights.Normal, DialogKit.Sub);
-        note.Margin = new Thickness(0, 0, 0, 10);
+        note.Margin = new Thickness(0, 10, 0, 10);
         inner.Children.Add(note);
         p.Children.Add(Card(inner));
         Mirror(p, "翻译与 AI");
@@ -744,7 +789,7 @@ public sealed partial class SettingsWindow : Window
         {
             var cancel = DialogKit.Button("取消计时", () => { _app.CancelTimer(); RenderSoon(); });
             cancel.HorizontalAlignment = HorizontalAlignment.Left;
-            cancel.Margin = new Thickness(0, 0, 0, 12);
+            cancel.Margin = new Thickness(0, 10, 0, 12);
             return cancel;
         }
         var group = DialogKit.Actions(["专注 25", "专注 50", "计时 5", "计时 10"], i =>
@@ -753,7 +798,7 @@ public sealed partial class SettingsWindow : Window
             RenderSoon();
         });
         group.HorizontalAlignment = HorizontalAlignment.Left;
-        group.Margin = new Thickness(0, 0, 0, 12);
+        group.Margin = new Thickness(0, 10, 0, 12);
         return group;
     }
 

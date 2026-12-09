@@ -2307,6 +2307,21 @@ void Eq<T>(T actual, T expected, string name)
         Check(navAt >= 0 && navEnd > navAt &&
               settings[navAt..navEnd].Contains("t.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
             "设置导航项文字显式 VerticalAlignment.Center（固定在 32 高胶囊内居中）");
+
+        // 质感重设计第 2 步（设置页表面）：跳转条退场、卡片统一 CardFill + CardStroke、行间自动分隔线。
+        Check(!settings.Contains("DialogKit.JumpBar", StringComparison.Ordinal),
+            "设置页不再调用 DialogKit.JumpBar（分组标题本身即导航）");
+        var cardBody = Slice(settings, "private static Border Card(", "private static void SeparateRows(");
+        Check(cardBody.Contains("CardFill", StringComparison.Ordinal) &&
+              cardBody.Contains("DialogKit.CardStroke", StringComparison.Ordinal) &&
+              cardBody.Contains("DesignMetrics.Radius.Card", StringComparison.Ordinal),
+            "Card 用 CardFill + CardStroke + Radius.Card（不再按玻璃模式分两套）");
+        var sepBody = Slice(settings, "private static void SeparateRows(", "private Forms.ToolStripItem? Find(");
+        Check(sepBody.Contains("IsRow(prev)", StringComparison.Ordinal) &&
+              sepBody.Contains("Separator()", StringComparison.Ordinal) &&
+              settings.Contains("ReferenceEquals(f.Tag, DialogKit.RowTag)", StringComparison.Ordinal) &&
+              settings.Contains("Background = DialogKit.Divider", StringComparison.Ordinal),
+            "卡片内相邻行之间自动插 Divider（RowTag 识别行，首尾不留线）");
     }
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────

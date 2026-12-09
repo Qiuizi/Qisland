@@ -614,15 +614,27 @@ public static class DialogKit
         return b;
     }
 
-    /// <summary>一行设置：左边标题 + 说明，右边控件。</summary>
+    /// <summary>设置行返回的 Grid 标记：卡片据此在相邻行之间插分隔线。</summary>
+    internal static readonly object RowTag = new();
+
+    /// <summary>一行设置：左边标题 + 单行副标题，右边控件；最小高 48（单行）/ 56（双行）。</summary>
     public static Grid Row(string title, string? desc, UIElement control)
     {
-        var g = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        var hasDesc = !string.IsNullOrWhiteSpace(desc);
+        var g = new Grid { Tag = RowTag, MinHeight = hasDesc ? 56 : 48 };
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
-        left.Children.Add(Text(title, 13.5, FontWeights.Medium, Fg));
-        if (!string.IsNullOrWhiteSpace(desc)) { var d = Text(desc, 11.5, FontWeights.Normal, Sub); d.Margin = new Thickness(0, 2, 0, 0); left.Children.Add(d); }
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 16, 8) };
+        left.Children.Add(Text(title, 13, FontWeights.Normal, Fg));
+        if (hasDesc)
+        {
+            var d = Text(desc!, 12, FontWeights.Normal, Sub);
+            d.Margin = new Thickness(0, 2, 0, 0);
+            d.TextWrapping = TextWrapping.NoWrap;
+            d.TextTrimming = TextTrimming.CharacterEllipsis;
+            d.ToolTip = desc;
+            left.Children.Add(d);
+        }
         g.Children.Add(left);
         if (control is FrameworkElement fe) fe.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(control, 1);
