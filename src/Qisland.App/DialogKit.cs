@@ -16,7 +16,8 @@ namespace Qisland.App;
 public static class DialogKit
 {
     private const double CardInset = DesignMetrics.Space.Xxl;
-    private const double CardCorner = DesignMetrics.Radius.Sheet;
+    // 小窗外壳比内部卡片（R1=10）大一档，同心：10 + 2 = 12（texture-redesign §4.1）。
+    private const double CardCorner = DesignMetrics.Radius.Card + 2;
 
     public static bool Dark =>
         Theme.Pack is { } p ? p.DarkBase :
@@ -49,6 +50,8 @@ public static class DialogKit
     public static Brush ControlFillHover => Dark ? ControlFillHoverDark : ControlFillHoverLight;
     public static Brush ControlStroke => Dark ? ControlStrokeDark : ControlStrokeLight;
     public static Brush ControlStrokeBottom => Dark ? ControlStrokeBottomDark : ControlStrokeBottomLight;
+    /// <summary>普通控件的 1px 描边：上 90% 是 ControlStroke，最底下过渡到 ControlStrokeBottom，做出 Fluent 控件的「厚度」。</summary>
+    public static Brush ControlEdge => Dark ? ControlEdgeDark : ControlEdgeLight;
 
     public static Brush SubtleHover => Dark ? SubtleHoverDark : SubtleHoverLight;
     public static Brush SubtlePressed => Dark ? SubtlePressedDark : SubtlePressedLight;
@@ -102,6 +105,8 @@ public static class DialogKit
     private static readonly Brush ControlStrokeDark = BA(0x12, 0xFF, 0xFF, 0xFF);
     private static readonly Brush ControlStrokeBottomLight = BA(0x29, 0, 0, 0);
     private static readonly Brush ControlStrokeBottomDark = BA(0x18, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ControlEdgeLight = Edge(Color.FromArgb(0x0F, 0, 0, 0), Color.FromArgb(0x29, 0, 0, 0));
+    private static readonly Brush ControlEdgeDark = Edge(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
 
     private static readonly Brush SubtleHoverLight = BA(0x09, 0, 0, 0);
     private static readonly Brush SubtleHoverDark = BA(0x0F, 0xFF, 0xFF, 0xFF);
@@ -132,6 +137,14 @@ public static class DialogKit
     private static Brush B(byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromRgb(r, g, b)));
     private static Brush BA(byte a, byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
 
+    /// <summary>垂直描边渐变：0 与 0.9 处是主描边，1 处过渡到底边色（缓存并冻结，浅深各一个）。</summary>
+    private static Brush Edge(Color top, Color bottom)
+    {
+        var g = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1));
+        g.GradientStops.Insert(1, new GradientStop(top, 0.9));
+        return Theme.Freeze(g);
+    }
+
     /// <summary>
     /// 把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。
     /// <paramref name="glass"/> 只在 <paramref name="opaque"/> 为 true 时生效：尝试套 DWM Acrylic，失败自动落回不透明 Surface。
@@ -150,11 +163,12 @@ public static class DialogKit
         w.SnapsToDevicePixels = true;
         var sp = new DockPanel { Margin = new Thickness(22, 18, 22, 20), Width = width, LastChildFill = true };
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-        var titleText = Text(title, 17, FontWeights.SemiBold, Fg);
+        var titleText = Text(title, 17, FontWeights.Bold, Fg);
         head.Children.Add(titleText);
         var closeGlyph = new TextBlock { Text = "\uE711", FontFamily = Icons, Foreground = Sub, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         Align.Icon(closeGlyph, 13);
-        var close = new Border { Child = closeGlyph, Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = "关闭" };
+        var close = new Border { Child = closeGlyph, Width = 28, Height = 28, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = "关闭" };
+        Motion.Hover(close, Brushes.Transparent, SubtleHover);
         close.MouseLeftButtonDown += (_, e) => e.Handled = true;
         close.MouseLeftButtonUp += (_, _) => w.Close();
         head.Children.Add(close);
@@ -306,21 +320,38 @@ public static class DialogKit
     public static TextBlock Text(string s, double size, FontWeight weight, Brush fg) =>
         new() { Text = s, FontFamily = Theme.Text, FontSize = size, FontWeight = weight, Foreground = fg, TextWrapping = TextWrapping.Wrap };
 
-    public static TextBlock Label(string s) { var t = Text(s, 12, FontWeights.SemiBold, Sub); t.Margin = new Thickness(0, 10, 0, 4); return t; }
+    public static TextBlock Label(string s) { var t = Text(s, 12.5, FontWeights.Normal, Sub); t.Margin = new Thickness(0, 10, 0, 4); return t; }
 
-    public static TextBox Box(string text = "", double width = double.NaN) => new()
+    private static TextBox Focusable(TextBox box)
     {
-        Text = text, Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
-        VerticalContentAlignment = VerticalAlignment.Center, Background = Faint, Foreground = Fg, BorderBrush = Line, BorderThickness = new Thickness(1),
-        CaretBrush = Fg, SelectionBrush = Accent,
-    };
+        box.GotKeyboardFocus += (_, _) => box.BorderBrush = Accent;
+        box.LostKeyboardFocus += (_, _) => box.BorderBrush = ControlStroke;
+        return box;
+    }
 
-    public static PasswordBox Password(double width = double.NaN) => new()
+    public static TextBox Box(string text = "", double width = double.NaN)
     {
-        Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
-        VerticalContentAlignment = VerticalAlignment.Center, Background = Faint, Foreground = Fg, BorderBrush = Line, BorderThickness = new Thickness(1),
-        CaretBrush = Fg, SelectionBrush = Accent,
-    };
+        var box = new TextBox
+        {
+            Text = text, Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
+            VerticalContentAlignment = VerticalAlignment.Center, Background = ControlFill, Foreground = Fg, BorderBrush = ControlStroke, BorderThickness = new Thickness(1),
+            CaretBrush = Fg, SelectionBrush = Accent,
+        };
+        return Focusable(box);
+    }
+
+    public static PasswordBox Password(double width = double.NaN)
+    {
+        var box = new PasswordBox
+        {
+            Width = width, FontFamily = Theme.Text, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Height = 30,
+            VerticalContentAlignment = VerticalAlignment.Center, Background = ControlFill, Foreground = Fg, BorderBrush = ControlStroke, BorderThickness = new Thickness(1),
+            CaretBrush = Fg, SelectionBrush = Accent,
+        };
+        box.GotKeyboardFocus += (_, _) => box.BorderBrush = Accent;
+        box.LostKeyboardFocus += (_, _) => box.BorderBrush = ControlStroke;
+        return box;
+    }
 
     /// <summary>自定义深浅色一致的下拉框：彻底避免暗色模式下系统 Aero2 控件出现黑字或黑块弹窗。</summary>
     public static ComboBox Combo(IEnumerable<string> items, string? selected, Action<string> onChanged, double width = 200)
@@ -329,7 +360,7 @@ public static class DialogKit
         var c = new ComboBox
         {
             Width = width, Height = 30, FontFamily = Theme.Text, FontSize = 12.5,
-            Foreground = Fg, Background = Faint, BorderBrush = Line, BorderThickness = new Thickness(1),
+            Foreground = Fg, Background = ControlFill, BorderBrush = ControlStroke, BorderThickness = new Thickness(1),
             Padding = new Thickness(8, 4, 8, 4), VerticalContentAlignment = VerticalAlignment.Center,
             Style = BuildComboStyle(), ItemContainerStyle = BuildComboItemStyle(),
         };
@@ -345,7 +376,7 @@ public static class DialogKit
         var c = new ComboBox
         {
             Width = width, Height = 28, FontFamily = Theme.Text, FontSize = 12.5,
-            Foreground = Fg, Background = Faint, BorderBrush = Line, BorderThickness = new Thickness(1),
+            Foreground = Fg, Background = ControlFill, BorderBrush = ControlStroke, BorderThickness = new Thickness(1),
             Padding = new Thickness(8, 3, 8, 3), VerticalContentAlignment = VerticalAlignment.Center,
             Style = BuildComboStyle(), ItemContainerStyle = BuildComboItemStyle(),
         };
@@ -375,7 +406,7 @@ public static class DialogKit
 
         var toggleTpl = new ControlTemplate(typeof(ToggleButton));
         var box = new FrameworkElementFactory(typeof(Border));
-        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(DesignMetrics.Radius.Control));
         box.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         box.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
         box.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
@@ -410,7 +441,7 @@ public static class DialogKit
 
         var dropBorder = new FrameworkElementFactory(typeof(Border));
         dropBorder.SetValue(Border.BackgroundProperty, Surface);
-        dropBorder.SetValue(Border.BorderBrushProperty, Line);
+        dropBorder.SetValue(Border.BorderBrushProperty, ControlStroke);
         dropBorder.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         dropBorder.SetValue(Border.PaddingProperty, new Thickness(3));
         dropBorder.SetBinding(FrameworkElement.MinWidthProperty, new System.Windows.Data.Binding("ActualWidth") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
@@ -439,7 +470,7 @@ public static class DialogKit
 
         var itemTpl = new ControlTemplate(typeof(ComboBoxItem));
         var itemBorder = new FrameworkElementFactory(typeof(Border));
-        itemBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        itemBorder.SetValue(Border.CornerRadiusProperty, new CornerRadius(DesignMetrics.Radius.Inner(DesignMetrics.Radius.Control, 2)));
         itemBorder.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         itemBorder.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
         var cp = new FrameworkElementFactory(typeof(ContentPresenter));
@@ -449,7 +480,7 @@ public static class DialogKit
         s.Setters.Add(new Setter(Control.TemplateProperty, itemTpl));
 
         var over = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        over.Setters.Add(new Setter(Control.BackgroundProperty, Faint));
+        over.Setters.Add(new Setter(Control.BackgroundProperty, SubtleHover));
         s.Triggers.Add(over);
         var sel = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
         sel.Setters.Add(new Setter(Control.BackgroundProperty, AccentSoft));
@@ -457,39 +488,78 @@ public static class DialogKit
         return s;
     }
 
-    /// <summary>真胶囊按钮（H=28、R=14）；primary = 蓝底白字。</summary>
+    /// <summary>控件按钮（R2=6，不再是胶囊）：普通 = 控件填充 + 底边加重的 1px 描边；primary = 强调色实底；danger 只把文字变红。</summary>
     public static Border Button(string text, Action click, bool primary = false, bool danger = false)
     {
-        var t = Text(text, 12.5, FontWeights.SemiBold, primary ? Brushes.White : danger ? Danger : Fg);
+        var t = Text(text, 12.5, FontWeights.Normal, primary ? OnAccent : danger ? Danger : Fg);
         t.TextWrapping = TextWrapping.NoWrap;
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
-        var normal = primary ? Accent : danger ? Danger : Faint;
-        var hover = primary ? AccentHover : danger ? BA(0xD9, 0xFF, 0x45, 0x3A) : Line;
-        var b = new Border { Child = t, Cursor = Cursors.Hand, Background = normal, Margin = new Thickness(8, 0, 0, 0) };
-        Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
-        Motion.Hover(b, normal, hover);
+        var b = new Border { Child = t, Cursor = Cursors.Hand, Margin = new Thickness(8, 0, 0, 0), BorderThickness = new Thickness(1) };
+        Capsule.Rect(b, DesignMetrics.ControlHeight.S);
+        if (primary)
+        {
+            b.Background = Accent;
+            b.BorderBrush = Accent;   // 同色描边：尺寸不跳，也看不到边框
+            Motion.Hover(b, Accent, AccentHover);
+        }
+        else
+        {
+            b.Background = ControlFill;
+            b.BorderBrush = ControlEdge;
+            Motion.Hover(b, ControlFill, ControlFillHover);
+        }
         Motion.Press(b);
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (b.IsEnabled) click(); };
         b.IsEnabledChanged += (_, _) => b.Opacity = b.IsEnabled ? 1 : 0.4;
         return b;
     }
 
-    /// <summary>iOS 风格开关：滑块用阻尼弹簧过去（和岛同一套弹簧参数），精简动效时直接跳。滑块垫 E1 阴影。</summary>
+    /// <summary>设置行里的次级动作：强调色文字、透明底、无描边，hover 才出 Subtle 底。</summary>
+    public static Border TextButton(string text, Action click)
+    {
+        var t = Text(text, 12.5, FontWeights.Normal, Accent);
+        t.TextWrapping = TextWrapping.NoWrap;
+        t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
+        var b = new Border { Child = t, Cursor = Cursors.Hand };
+        Capsule.Rect(b, DesignMetrics.ControlHeight.S);
+        b.Padding = new Thickness(8, 0, 8, 0);
+        Motion.Hover(b, Brushes.Transparent, SubtleHover);
+        Motion.Press(b);
+        b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (b.IsEnabled) click(); };
+        b.IsEnabledChanged += (_, _) => t.Foreground = b.IsEnabled ? Accent : Disabled;
+        return b;
+    }
+
+    /// <summary>
+    /// Fluent 开关 40×20：开 = 强调色轨道 + 14×14 白色滑块（E1 阴影）；关 = 透明轨道 + 45% 描边 + 12×12 灰滑块。
+    /// 几何：轨道 40 宽、1px 描边后内容区 38；滑块宿主左起 4。
+    /// 关态 12 滑块左留白 4；开态 14 滑块要左右留白对称，右留白也 4，即距内容区左 38−4−14=20，
+    /// 扣掉宿主本身的 4，TranslateTransform 位移 = 16。
+    /// 滑块位移用 Toggle 弹簧；SyncSwitch 和点击都走同一套 Paint。
+    /// </summary>
     public static Border Switch(bool on, Action<bool> changed)
     {
-        var knob = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Brushes.White };
-        var knobShadow = Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E1, new CornerRadius(9), new Thickness(0), Dark, 1.0);
-        var knobHost = new Grid { Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 0, 0, 0) };
+        var knob = new Border { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var knobShadow = Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E1, new CornerRadius(7), new Thickness(0), Dark, 1.0);
+        var knobHost = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0), RenderTransform = new TranslateTransform(),
+        };
         knobHost.Children.Add(knobShadow);
         knobHost.Children.Add(knob);
-        var tt = new TranslateTransform(on ? 16 : 0, 0);
-        knobHost.RenderTransform = tt;
-        var track = new Border { Width = 38, Height = 22, CornerRadius = new CornerRadius(11), Background = on ? Accent : Line, Child = knobHost, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Tag = on };
+        var track = new Border
+        {
+            Width = 40, Height = 20, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
+            Child = knobHost, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center,
+        };
+        PaintSwitch(track, on, animate: false);
         Motion.Press(track);
-        // 悬停只提亮轨道，不改变开关状态；读 Tag 是为了切换后悬停色跟着变。
-        track.MouseEnter += (_, _) => Motion.Tint(track, Motion.Lift((bool)track.Tag ? Accent : Line));
-        track.MouseLeave += (_, _) => Motion.Tint(track, (bool)track.Tag ? Accent : Line);
+        // 悬停只改轨道底色，不改变开关状态；读 Tag 是为了切换后悬停色跟着变。
+        track.MouseEnter += (_, _) => HoverSwitch(track, true);
+        track.MouseLeave += (_, _) => HoverSwitch(track, false);
         track.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -503,18 +573,50 @@ public static class DialogKit
     internal static void SyncSwitch(Border track, bool value)
     {
         if (Equals(track.Tag, value)) return;
-        track.Tag = value;
-        Motion.Toggle(track, value ? Accent : Line);
-        Slide((TranslateTransform)track.Child.RenderTransform, value ? 16 : 0);
+        PaintSwitch(track, value, animate: true);
     }
 
-    private static void Slide(TranslateTransform tt, double to) => Motion.Toggle(tt, to);
+    private static void PaintSwitch(Border track, bool value, bool animate)
+    {
+        track.Tag = value;
+        var host = (Grid)track.Child;
+        var shadow = host.Children[0];
+        var knob = (Border)host.Children[1];
+        var size = value ? 14.0 : 12.0;
+        host.Width = size;
+        host.Height = size;
+        knob.Width = size;
+        knob.Height = size;
+        knob.CornerRadius = new CornerRadius(size / 2);
+        knob.Background = value ? Brushes.White : SwitchOffKnob;
+        shadow.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        track.BorderBrush = value ? Accent : SwitchOffStroke;
+        var bg = HoverSwitchBrush(value, track.IsMouseOver);
+        if (animate) Motion.Toggle(track, bg); else track.Background = bg;
+        var tt = (TranslateTransform)host.RenderTransform;
+        var x = value ? 16.0 : 0.0;
+        if (animate) Motion.Toggle(tt, x); else tt.X = x;
+    }
 
-    /// <summary>分段选择（单选），返回容器；选中项变蓝。外框 R=14、内块 R=12，同心。</summary>
+    private static void HoverSwitch(Border track, bool over)
+    {
+        var value = (bool)track.Tag;
+        Motion.Tint(track, HoverSwitchBrush(value, over));
+    }
+
+    /// <summary>开：强调色（hover 更亮）；关：透明（hover 用 SubtleHover 让无底轨道也能看出可点）。</summary>
+    private static Brush HoverSwitchBrush(bool value, bool over) =>
+        value ? (over ? AccentHover : Accent) : (over ? SubtleHover : Brushes.Transparent);
+
+    /// <summary>分段选择（单选）：灰轨道 + 白色滑块（1px 控制描边），胶囊保持同心（28/14 → 24/12）。</summary>
     public static Border Segmented(string[] items, int selected, Action<int> changed)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+        var host = new Border
+        {
+            Background = SegmentTrack, Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left,
+            Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(DesignMetrics.ControlHeight.S)),
+        };
         var cells = new List<Border>();
         var painted = false;
         void Paint(int sel)
@@ -523,19 +625,25 @@ public static class DialogKit
             {
                 var on = i == sel;
                 cells[i].Tag = on;
-                Motion.Toggle(cells[i], on ? Accent : Brushes.Transparent, animate: painted);
-                ((TextBlock)cells[i].Child).Foreground = on ? Brushes.White : Fg;
+                Motion.Toggle(cells[i], on ? SegmentThumb : Brushes.Transparent, animate: painted);
+                cells[i].BorderBrush = on ? ControlStroke : Brushes.Transparent;
+                ((TextBlock)cells[i].Child).Foreground = on ? Fg : Sub;
             }
             painted = true;
         }
         for (var i = 0; i < items.Length; i++)
         {
             var idx = i;
-            var t = Text(items[i], 12.5, FontWeights.SemiBold, Fg); t.TextWrapping = TextWrapping.NoWrap;
+            var t = Text(items[i], 12.5, FontWeights.Normal, Sub); t.TextWrapping = TextWrapping.NoWrap;
             t.VerticalAlignment = VerticalAlignment.Center;
             Align.Text(t);
-            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            c.MouseEnter += (_, _) => { if (c.Tag is not true) Motion.Tint(c, Faint); };
+            var c = new Border
+            {
+                Child = t, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(DesignMetrics.ControlHeight.XS)),
+                Height = DesignMetrics.ControlHeight.XS, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
+            };
+            c.MouseEnter += (_, _) => { if (c.Tag is not true) Motion.Tint(c, SubtleHover); };
             c.MouseLeave += (_, _) => { if (c.Tag is not true) Motion.Tint(c, Brushes.Transparent); };
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; Paint(idx); changed(idx); };
             Motion.Press(c);
@@ -546,19 +654,27 @@ public static class DialogKit
         return host;
     }
 
-    /// <summary>一行动作胶囊（点一下就开始，不含选中态）：与 Segmented 同一副外框，计时预设用。</summary>
+    /// <summary>一排“点一下就开始”的动作（无选中态）：与 Segmented 同一副外框，hover 用 SubtleHover。</summary>
     public static Border Actions(string[] items, Action<int> click)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+        var host = new Border
+        {
+            Background = SegmentTrack, Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left,
+            Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(DesignMetrics.ControlHeight.S)),
+        };
         for (var i = 0; i < items.Length; i++)
         {
             var idx = i;
-            var t = Text(items[i], 12.5, FontWeights.SemiBold, Fg); t.TextWrapping = TextWrapping.NoWrap;
+            var t = Text(items[i], 12.5, FontWeights.Normal, Fg); t.TextWrapping = TextWrapping.NoWrap;
             t.VerticalAlignment = VerticalAlignment.Center;
             Align.Text(t);
-            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            c.MouseEnter += (_, _) => Motion.Tint(c, Faint);
+            var c = new Border
+            {
+                Child = t, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(DesignMetrics.ControlHeight.XS)),
+                Height = DesignMetrics.ControlHeight.XS, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent,
+            };
+            c.MouseEnter += (_, _) => Motion.Tint(c, SubtleHover);
             c.MouseLeave += (_, _) => Motion.Tint(c, Brushes.Transparent);
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(idx); };
             Motion.Press(c);
@@ -587,22 +703,28 @@ public static class DialogKit
         return new Border { Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
     }
 
-    /// <summary>可多选的小圆片（星期选择用），真胶囊 H=28。</summary>
+    /// <summary>可多选的小圆片（星期选择用），真胶囊 H=28；选中 = 强调色 12% 底 + 强调色文字。</summary>
     public static Border Chip(string text, bool on, Action<bool> changed)
     {
-        var t = Text(text, 12.5, FontWeights.SemiBold, on ? Brushes.White : Fg);
+        var t = Text(text, 12.5, FontWeights.Normal, on ? Accent : Fg);
         t.HorizontalAlignment = HorizontalAlignment.Center;
-        var b = new Border { Width = 32, Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(14), Background = on ? Accent : Faint, Child = t, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 6, 0), Tag = on };
+        var b = new Border
+        {
+            Width = 32, Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(14), Child = t, Cursor = Cursors.Hand,
+            Margin = new Thickness(0, 0, 6, 0), Tag = on, BorderThickness = new Thickness(1),
+            Background = on ? AccentSoft : ControlFill, BorderBrush = on ? AccentSoft : ControlStroke,
+        };
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
         void Paint(bool v)
         {
             b.Tag = v;
-            Motion.Toggle(b, v ? Accent : Faint);
-            t.Foreground = v ? Brushes.White : Fg;
+            Motion.Toggle(b, v ? AccentSoft : ControlFill);
+            b.BorderBrush = v ? AccentSoft : ControlStroke;
+            t.Foreground = v ? Accent : Fg;
         }
-        b.MouseEnter += (_, _) => Motion.Tint(b, (bool)b.Tag ? AccentHover : Line);
-        b.MouseLeave += (_, _) => Motion.Tint(b, (bool)b.Tag ? Accent : Faint);
+        b.MouseEnter += (_, _) => { if (!(bool)b.Tag) Motion.Tint(b, ControlFillHover); };
+        b.MouseLeave += (_, _) => { if (!(bool)b.Tag) Motion.Tint(b, ControlFill); };
         Motion.Press(b);
         b.MouseLeftButtonUp += (_, e) =>
         {

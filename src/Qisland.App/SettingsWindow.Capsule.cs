@@ -46,20 +46,33 @@ public sealed partial class SettingsWindow
         p.Children.Add(Card(b));
     }
 
-    /// <summary>可多选的文字胶囊（H=28、R=14，和分段选择同一套配色）。</summary>
+    /// <summary>可多选的文字胶囊（H=28、R=14）：未选控件填充 + 描边，选中强调色 12% 底 + 强调色文字。</summary>
     private static Border Pill(string text, bool on, Action<bool> changed)
     {
-        var t = DialogKit.Text(text, 12.5, FontWeights.SemiBold, on ? Brushes.White : DialogKit.Fg);
+        var t = DialogKit.Text(text, 12.5, FontWeights.Normal, on ? DialogKit.Accent : DialogKit.Fg);
         t.TextWrapping = TextWrapping.NoWrap;
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
-        var b = new Border { Child = t, Margin = new Thickness(6, 0, 0, 0), Background = on ? DialogKit.Accent : DialogKit.Faint, Cursor = Cursors.Hand, Tag = on };
+        var b = new Border
+        {
+            Child = t, Margin = new Thickness(6, 0, 0, 0), Tag = on, Cursor = Cursors.Hand, BorderThickness = new Thickness(1),
+            Background = on ? DialogKit.AccentSoft : DialogKit.ControlFill, BorderBrush = on ? DialogKit.AccentSoft : DialogKit.ControlStroke,
+        };
         Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
+        void Paint(bool v)
+        {
+            b.Tag = v;
+            b.Background = v ? DialogKit.AccentSoft : DialogKit.ControlFill;
+            b.BorderBrush = v ? DialogKit.AccentSoft : DialogKit.ControlStroke;
+            t.Foreground = v ? DialogKit.Accent : DialogKit.Fg;
+        }
+        b.MouseEnter += (_, _) => { if (!(bool)b.Tag) Motion.Tint(b, DialogKit.ControlFillHover); };
+        b.MouseLeave += (_, _) => { if (!(bool)b.Tag) Motion.Tint(b, DialogKit.ControlFill); };
         b.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            var v = !(bool)b.Tag; b.Tag = v;
-            b.Background = v ? DialogKit.Accent : DialogKit.Faint; t.Foreground = v ? Brushes.White : DialogKit.Fg;
+            var v = !(bool)b.Tag;
+            Paint(v);
             changed(v);
         };
         return b;

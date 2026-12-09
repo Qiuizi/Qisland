@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -194,7 +195,7 @@ public sealed partial class SettingsWindow : Window
             glyph.Text = _cats[i].Glyph;
             glyph.Foreground = sel ? Brushes.White : DialogKit.Sub;
             text.Foreground = sel ? Brushes.White : DialogKit.Fg;
-            text.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Normal;
+            text.FontWeight = FontWeights.Normal;
         }
         _navPainted = true;
     }
@@ -390,12 +391,14 @@ public sealed partial class SettingsWindow : Window
         }
         FrameworkElement control;
         var rowClick = false;
+        var radioRow = false;
         if (mi.CheckOnClick || App.IsToggle(mi))
             control = DialogKit.Switch(mi.Checked, _ => click());
         else if (radio)
-            control = mi.Checked
-                ? DialogKit.Text("✓ 当前", 12.5, FontWeights.Normal, DialogKit.Accent)
-                : DialogKit.Button("选这个", click);
+        {
+            control = RadioMark(mi.Checked);
+            radioRow = true;
+        }
         else if (opens)
         {
             control = Chevron();
@@ -403,7 +406,7 @@ public sealed partial class SettingsWindow : Window
         }
         else if (App.VerbOf(mi) is { } verb)
         {
-            var b = DialogKit.Button(verb, click);
+            var b = DialogKit.TextButton(verb, click);
             b.IsEnabled = mi.Enabled;
             control = b;
         }
@@ -418,14 +421,33 @@ public sealed partial class SettingsWindow : Window
         }
         if (!mi.Enabled && control is not Border) control.IsEnabled = false;
         var row = DialogKit.Row(title.TrimEnd('…'), desc, control);
-        if (rowClick)
+        if (radioRow)
+        {
+            AutomationProperties.SetName(row, title.TrimEnd('…'));
+            if (mi.Checked)
+            {
+                AutomationProperties.SetItemStatus(row, "当前");
+            }
+            else if (mi.Enabled)
+            {
+                var hover = RowHoverLayer(row);
+                row.Cursor = Cursors.Hand;
+                row.Background = Brushes.Transparent;
+                row.MouseEnter += (_, _) => Motion.Tint(hover, DialogKit.SubtleHover);
+                row.MouseLeave += (_, _) => Motion.Tint(hover, Brushes.Transparent);
+                row.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+            }
+            else row.Opacity = 0.4;
+        }
+        else if (rowClick)
         {
             row.Cursor = Cursors.Hand;
             if (mi.Enabled)
             {
+                var hover = RowHoverLayer(row);
                 row.Background = Brushes.Transparent;
-                row.MouseEnter += (_, _) => row.Background = DialogKit.Faint;
-                row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+                row.MouseEnter += (_, _) => Motion.Tint(hover, DialogKit.SubtleHover);
+                row.MouseLeave += (_, _) => Motion.Tint(hover, Brushes.Transparent);
                 row.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
             }
             else row.Opacity = 0.4;
@@ -433,11 +455,42 @@ public sealed partial class SettingsWindow : Window
         p.Children.Add(row);
     }
 
+    /// <summary>整行点击的底衬：放在 Row 内容后面、不接鼠标，只负责 hover 底色过渡。</summary>
+    private static Border RowHoverLayer(Grid row)
+    {
+        var layer = new Border
+        {
+            Background = Brushes.Transparent,
+            // 向卡片内边距各伸出 8、上下各收 2：底衬不再贴着文字边；卡片 Padding 16 足够容纳负 Margin，不会被裁。
+            Margin = new Thickness(-8, 2, -8, 2),
+            CornerRadius = new CornerRadius(DesignMetrics.Radius.Inner(DesignMetrics.Radius.Card, 8)),
+            IsHitTestVisible = false,
+        };
+        Grid.SetColumnSpan(layer, 2);
+        row.Children.Insert(0, layer);
+        return layer;
+    }
+
+    /// <summary>单选行右侧固定的 16×16 勾选位：选中显示强调色对勾，未选中留空，保证各行右缘对齐。</summary>
+    private static FrameworkElement RadioMark(bool on)
+    {
+        var slot = new Grid { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
+        if (!on) return slot;
+        slot.Children.Add(new TextBlock
+        {
+            Text = char.ConvertFromUtf32(0xE73E), FontFamily = DialogKit.Icons, FontSize = 12, Foreground = DialogKit.Accent,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        });
+        return slot;
+    }
+
     private static FrameworkElement Chevron()
     {
-        var t = DialogKit.Text("›", 15, FontWeights.SemiBold, DialogKit.Sub);
-        t.Margin = new Thickness(8, 0, 2, 0);
-        t.VerticalAlignment = VerticalAlignment.Center;
+        var t = new TextBlock
+        {
+            Text = char.ConvertFromUtf32(0xE76C), FontFamily = DialogKit.Icons, FontSize = 12, Foreground = DialogKit.Tertiary,
+            Margin = new Thickness(8, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
         return t;
     }
 
@@ -567,15 +620,19 @@ public sealed partial class SettingsWindow : Window
         xHit.MouseLeave += (_, _) => x.Foreground = DialogKit.Sub;
         xHit.MouseLeftButtonUp += (_, e) => { e.Handled = true; remove(); };
         sp.Children.Add(xHit);
-        return new Border { Child = sp, Background = DialogKit.Line, CornerRadius = new CornerRadius(13), Padding = new Thickness(11, 3, 7, 3), Margin = new Thickness(0, 0, 6, 6) };
+        return new Border
+        {
+            Child = sp, Background = DialogKit.ControlFill, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1),
+            Height = 26, CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(26)), Padding = new Thickness(11, 3, 7, 3), Margin = new Thickness(0, 0, 6, 6),
+        };
     }
 
     private static Border SuggestTag(string name, Action add)
     {
         var t = DialogKit.Text("+ " + name, 12, FontWeights.Normal, DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap;
-        var b = new Border { Child = t, BorderBrush = DialogKit.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = $"把 {name} 加进隐藏名单" };
-        b.MouseEnter += (_, _) => { b.Background = DialogKit.Faint; t.Foreground = DialogKit.Fg; };
-        b.MouseLeave += (_, _) => { b.Background = Brushes.Transparent; t.Foreground = DialogKit.Sub; };
+        var b = new Border { Child = t, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 6, 6), Cursor = Cursors.Hand, Background = Brushes.Transparent, ToolTip = $"把 {name} 加进隐藏名单" };
+        b.MouseEnter += (_, _) => { Motion.Tint(b, DialogKit.SubtleHover); t.Foreground = DialogKit.Fg; };
+        b.MouseLeave += (_, _) => { Motion.Tint(b, Brushes.Transparent); t.Foreground = DialogKit.Sub; };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; add(); };
         return b;
     }
@@ -624,9 +681,12 @@ public sealed partial class SettingsWindow : Window
         Border Round(string glyph, string tip, double step)
         {
             var g = new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, FontSize = 10, Foreground = DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var b = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = DialogKit.Faint, Child = g, Cursor = Cursors.Hand, ToolTip = tip };
-            b.MouseEnter += (_, _) => b.Background = DialogKit.Line;
-            b.MouseLeave += (_, _) => b.Background = DialogKit.Faint;
+            var b = new Border
+            {
+                Width = 28, Height = 28, CornerRadius = new CornerRadius(DesignMetrics.Radius.Control), Child = g, Cursor = Cursors.Hand, ToolTip = tip,
+                Background = DialogKit.ControlFill, BorderBrush = DialogKit.ControlStroke, BorderThickness = new Thickness(1),
+            };
+            Motion.Hover(b, DialogKit.ControlFill, DialogKit.ControlFillHover);
             b.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
@@ -653,8 +713,8 @@ public sealed partial class SettingsWindow : Window
         inner.Children.Add(FeatureRow(Features.WeatherAlerts, "天气提醒", "快下雨、降温、大风等天气变化前提醒；同一件事一天只说一次"));
         var list = App.WeatherCityList;
         var cities = list.Saved.Count == 0 ? "只用自动定位" : "自动定位 + " + string.Join("、", list.Saved.Select(c => c.Label));
-        inner.Children.Add(DialogKit.Row("城市", cities + $"（最多 {OpenMeteo.MaxCities} 个，岛上点地名就能换）", DialogKit.Button("管理城市", () => _app.OpenWeatherCities())));
-        inner.Children.Add(DialogKit.Row("立即刷新", "平时每 15 分钟自动刷新，点一下马上更新", DialogKit.Button("刷新", _app.RefreshWeatherNow)));
+        inner.Children.Add(DialogKit.Row("城市", cities + $"（最多 {OpenMeteo.MaxCities} 个，岛上点地名就能换）", DialogKit.TextButton("管理城市", () => _app.OpenWeatherCities())));
+        inner.Children.Add(DialogKit.Row("立即刷新", "平时每 15 分钟自动刷新，点一下马上更新", DialogKit.TextButton("刷新", _app.RefreshWeatherNow)));
         p.Children.Add(Card(inner));
         Mirror(p, "天气", mirrorHeader);
     }
@@ -736,7 +796,7 @@ public sealed partial class SettingsWindow : Window
                 var when = e.AllDay ? $"{e.Start:M/d} 全天" : $"{e.Start:M/d HH:mm}–{e.End:HH:mm}";
                 if (e.Weekly) when += " · 每周" + "日一二三四五六"[(int)e.Start.DayOfWeek];
                 if (e.Location.Length > 0) when += " · " + e.Location;
-                inner.Children.Add(DialogKit.Row(e.Title, when, DialogKit.Button("编辑", () => { var w = new CalendarEventWindow(cal!, ev); w.Closed += (_, _) => RenderSoon(); w.Show(); })));
+                inner.Children.Add(DialogKit.Row(e.Title, when, DialogKit.TextButton("编辑", () => { var w = new CalendarEventWindow(cal!, ev); w.Closed += (_, _) => RenderSoon(); w.Show(); })));
             }
             inner.Children.Add(NewEvent(10, 10));
             p.Children.Add(Card(inner));

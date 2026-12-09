@@ -2322,6 +2322,29 @@ void Eq<T>(T actual, T expected, string name)
               settings.Contains("ReferenceEquals(f.Tag, DialogKit.RowTag)", StringComparison.Ordinal) &&
               settings.Contains("Background = DialogKit.Divider", StringComparison.Ordinal),
             "卡片内相邻行之间自动插 Divider（RowTag 识别行，首尾不留线）");
+
+        // 质感重设计第 3 步（基础控件）：按钮 R2、单选组整行、开关 40×20、分段不再整块强调色。
+        var dialogKit = StripComments(File.ReadAllText(Path.Combine(appDir, "DialogKit.cs")));
+        var buttonBody = Slice(dialogKit, "public static Border Button(", "public static Border TextButton(");
+        Check(buttonBody.Contains("Capsule.Rect(", StringComparison.Ordinal) &&
+              !buttonBody.Contains("Capsule.Apply(", StringComparison.Ordinal),
+            "DialogKit.Button 用 Capsule.Rect（R2=6 圆角矩形），不再是胶囊");
+        var switchBody = Slice(dialogKit, "public static Border Switch(", "internal static void SyncSwitch(");
+        Check(switchBody.Contains("Width = 40", StringComparison.Ordinal) &&
+              switchBody.Contains("Height = 20", StringComparison.Ordinal),
+            "DialogKit.Switch 为 40×20");
+        var segmentedBody = Slice(dialogKit, "public static Border Segmented(", "public static Border Actions(");
+        Check(segmentedBody.Contains("SegmentThumb", StringComparison.Ordinal) &&
+              !segmentedBody.Contains("on ? Accent", StringComparison.Ordinal),
+            "DialogKit.Segmented 选中块用 SegmentThumb，不再整块强调色");
+        var allSettings = string.Join("\n", Directory.GetFiles(appDir, "SettingsWindow*.cs", SearchOption.TopDirectoryOnly)
+            .Select(f => StripComments(File.ReadAllText(f))));
+        Check(!allSettings.Contains("\"选这个\"", StringComparison.Ordinal) &&
+              !allSettings.Contains("\"✓ 当前\"", StringComparison.Ordinal),
+            "SettingsWindow*.cs 去注释后不再含『选这个』/『✓ 当前』");
+        var radioMarkBody = Slice(settings, "private static FrameworkElement RadioMark(", "private static FrameworkElement Chevron(");
+        Check(radioMarkBody.Contains("0xE73E", StringComparison.Ordinal),
+            "单选组右侧用 Fluent CheckMark 字形，集中在 RadioMark 方法里");
     }
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────
