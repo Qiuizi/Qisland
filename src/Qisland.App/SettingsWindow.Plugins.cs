@@ -436,8 +436,8 @@ public sealed partial class SettingsWindow
             warn.Children.Add(wd);
             sp.Children.Add(new Border { Child = warn, CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 11), Background = Br(L3Color, 0x1C), BorderBrush = Br(L3Color, 0x55), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 0, 10) });
             sp.Children.Add(DialogKit.Row("入口文件", null, Mono(m.Entry)));
-            sp.Children.Add(DialogKit.Row("SHA-256", m.Sha256.Length > 0 ? "和 plugin.json 声明的一致" : "plugin.json 没声明，已记下当前值；文件一变就要重新确认", Mono(e.EntryHash.Length >= 16 ? e.EntryHash[..16] + "…" : e.EntryHash)));
-            if (m.IntervalSeconds > 0) sp.Children.Add(DialogKit.Row("运行频率", $"每 {m.IntervalSeconds} 秒一次，最长 {m.TimeoutSeconds} 秒，超时结束整个进程树", new TextBlock()));
+            sp.Children.Add(DialogKit.Row("SHA-256", m.Sha256.Length > 0 ? "和插件声明的一致" : "插件没声明；记下当前值，文件一变会提醒", Mono(e.EntryHash.Length >= 16 ? e.EntryHash[..16] + "…" : e.EntryHash)));
+            if (m.IntervalSeconds > 0) sp.Children.Add(DialogKit.Row("运行频率", $"每 {m.IntervalSeconds} 秒运行一次，最多 {m.TimeoutSeconds} 秒，超时就停", new TextBlock()));
         }
         else
         {

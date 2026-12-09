@@ -32,7 +32,7 @@ public sealed partial class SettingsWindow
 
         inner.Children.Add(DialogKit.Row(
             "签到方式",
-            silentMode ? "静默后台（国内账号 OAuth，不打开 WorkBuddy，失败不回退 OCR）" : "桌面窗口（读取 WorkBuddy 窗口中的「Buddy 加油站」卡片）",
+            silentMode ? "后台自动签到，不用打开 WorkBuddy" : "打开 WorkBuddy，读取签到卡片",
             DialogKit.Segmented(["桌面窗口", "静默后台"], silentMode ? 1 : 0, idx =>
             {
                 svc.SetSilentMode(idx == 1);
@@ -42,8 +42,8 @@ public sealed partial class SettingsWindow
         inner.Children.Add(DialogKit.Row(
             "每日状态检查",
             silentMode
-                ? "到点后后台静默查询「Buddy 加油站」状态（无需打开 WorkBuddy，不等待空闲或全屏）。"
-                : "到点后在电脑空闲时检查「Buddy 加油站」。",
+                ? "到点后台悄悄看一眼今天的签到状态"
+                : "到点后在电脑空闲时看一眼签到状态",
             DialogKit.Switch(on, v =>
             {
                 Features.Set(Features.WorkBuddyCheckin, v);
@@ -53,8 +53,8 @@ public sealed partial class SettingsWindow
             inner.Children.Add(DialogKit.Row(
                 "自动领取积分",
                 silentMode
-                    ? "到点后台静默领取当日积分（仅使用本机 DPAPI 加密的国内账号凭据）。"
-                    : "打开 WorkBuddy，为当前登录的账号点击当天的领取按钮。",
+                    ? "到点后台自动领当天积分，账号信息只存在本机"
+                    : "打开 WorkBuddy，帮你点当天的领取按钮",
                 DialogKit.Switch(autoEnabled, v =>
                 {
                     Features.Set(Features.WorkBuddyAutoClaim, v);

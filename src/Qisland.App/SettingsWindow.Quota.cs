@@ -43,7 +43,7 @@ public sealed partial class SettingsWindow
         var on = Features.On(Features.AiUsage);
         var top = new StackPanel();
         top.Children.Add(DialogKit.Row("读取本机 AI 编程工具额度",
-            "只读打开 Claude Code / Cursor / Gemini CLI / Kimi Code 登录后存在本机的令牌，去它们自己的用量接口查百分比，约 10 分钟一次",
+            "只读查看这些工具还剩多少额度，约 10 分钟更新一次",
             DialogKit.Switch(on, v => { Features.Set(Features.AiUsage, v); if (v) svc?.RefreshNow(); RenderSoon(); })));
         top.Children.Add(Note("不改、不锁它们的文件，不刷新令牌（令牌过期就等你下次用那个工具时它自己续上），令牌和接口原文不写日志、不落盘。这些用量接口没有公开文档，改版后可能暂时读不到；读不到就不显示，不估算。"));
         p.Children.Add(Card(top));
@@ -74,8 +74,8 @@ public sealed partial class SettingsWindow
 
         p.Children.Add(Section("提醒与显示"));
         var more = new StackPanel();
-        more.Children.Add(FeatureRow(Features.QuotaAlerts, "用到 70% / 90% 时提醒", "Codex、豆包和上面这些工具，任何一个额度窗口过 70% 和 90% 各提醒一次；同一个重置周期里不重复，重启也不重复"));
-        more.Children.Add(DialogKit.Row("收起时显示额度小环", "岛收起时天气左边一个小圆环，表示最紧的那个额度；过 70% 变黄、过 90% 变红",
+        more.Children.Add(FeatureRow(Features.QuotaAlerts, "用到 70% / 90% 时提醒", "任一工具用到 70% 和 90% 时提醒，每个周期只说一次"));
+        more.Children.Add(DialogKit.Row("收起时显示额度小环", "收起时用一个小圆环显示最紧的额度，过 70% 变黄、过 90% 变红",
             DialogKit.Switch(Features.On(Features.QuotaCapsule), v =>
             {
                 Features.Set(Features.QuotaCapsule, v);

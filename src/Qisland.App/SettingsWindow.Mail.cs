@@ -45,13 +45,13 @@ public sealed partial class SettingsWindow
         form.Children.Add(new Border { Height = 10 });
         form.Children.Add(hint);
         form.Children.Add(DialogKit.Row("邮箱地址", null, user));
-        form.Children.Add(DialogKit.Row("授权码", saved ? "已保存在凭据管理器里；要换就重新填，留空保持不变" : "邮箱设置里生成的授权码 / 应用专用密码，不是登录密码", pwd));
+        form.Children.Add(DialogKit.Row("授权码", saved ? "已安全保存在本机；要换就重新填，留空保持不变" : "邮箱设置里生成的授权码，不是登录密码", pwd));
         var hp = new StackPanel { Orientation = Orientation.Horizontal };
         hp.Children.Add(host);
         var colon = DialogKit.Text(":", 13, FontWeights.Normal, DialogKit.Sub); colon.Margin = new Thickness(6, 5, 6, 0);
         hp.Children.Add(colon);
         hp.Children.Add(port);
-        form.Children.Add(DialogKit.Row("IMAP 服务器", "993 走 SSL；143 必须支持 STARTTLS，否则不会登录", hp));
+        form.Children.Add(DialogKit.Row("IMAP 服务器", "填邮箱服务商给的服务器地址；不确定就用默认的 993 端口", hp));
         user.LostFocus += (_, _) =>
         {
             // 填了邮箱地址、还停在「其他」时：认得出的域名自动换成对应预设
@@ -61,10 +61,10 @@ public sealed partial class SettingsWindow
         var intervals = new[] { 15, 20, 30 };
         var iv = Math.Max(0, Array.IndexOf(intervals, cfg.IntervalSeconds));
         if (Array.IndexOf(intervals, cfg.IntervalSeconds) < 0) iv = 1;
-        form.Children.Add(DialogKit.Row("检查间隔", "保持一条只读连接，隔一会儿问一次有没有新邮件", DialogKit.Segmented(["15 秒", "20 秒", "30 秒"], iv, i => iv = i)));
+        form.Children.Add(DialogKit.Row("检查间隔", "只读，隔一会儿看一次有没有新邮件", DialogKit.Segmented(["15 秒", "20 秒", "30 秒"], iv, i => iv = i)));
         var cards = new[] { 60, 180, 300 };
         var cv = Array.IndexOf(cards, cfg.CardSeconds) is var ci && ci >= 0 ? ci : 1;
-        form.Children.Add(DialogKit.Row("验证码停留", "到时自动收起，也可以在列表里点「关闭」；通知里的验证码也按这个", DialogKit.Segmented(["1 分钟", "3 分钟", "5 分钟"], cv, i => cv = i)));
+        form.Children.Add(DialogKit.Row("验证码停留", "验证码卡片显示多久后自动收起", DialogKit.Segmented(["1 分钟", "3 分钟", "5 分钟"], cv, i => cv = i)));
 
         var msg = DialogKit.Text("", 12, FontWeights.SemiBold, DialogKit.Sub);
         msg.Margin = new Thickness(0, 2, 0, 10);

@@ -952,16 +952,16 @@ public sealed partial class App : Application
         {
             (Features.Privacy, "麦克风 / 摄像头占用", "有程序开始用麦克风 / 摄像头时弹一下，用着的时候天气左边留个橙点 / 绿点"),
             (Features.Calls, "通话 / 会议", "微信 / QQ 来电和通话中、腾讯会议 / 钉钉 / 飞书会议中，显示时长，点一下切过去"),
-            (Features.Focus, "专注时只放行要紧的", "自己的专注计时或 Windows 专注会话进行中：胶囊只放行审批、通话、1 小时内截止的作业，其余只进列表"),
+            (Features.Focus, "专注时只放行要紧的", "专注时胶囊只放行审批、通话和快到期的作业，其余进列表"),
             (Features.Calendar, "日历日程和会前提醒", "订阅日历的接下来几个日程进列表和课程组件，开始前 10 分钟提醒，有会议链接可一键加入"),
             (Features.Bluetooth, "蓝牙耳机连接和电量", "蓝牙耳机 / 音箱连上、断开时提示，能读到电量就显示，低电量提醒"),
             (Features.Network, "网络断开 / 恢复和代理", "断网、恢复、换 Wi-Fi、校园网要网页认证、系统代理开关时提示"),
             (Features.LockKeys, "大写 / 数字锁定提示", "按 Caps Lock / Num Lock 时岛上显示开还是关（只看按键，不改按键）"),
-            (Features.WeatherAlerts, "天气提醒", "按预报推算：快下雨、雷阵雨、下雪、大风、高温、严寒、明天大降温，同一件事一天只提醒一次"),
-            (Features.Water, "喝水提醒（默认关）", "9:00–22:00 间隔 45 分钟没记喝水就提醒一次，午休 12:00–13:30 不打扰；点提醒记一杯"),
-            (Features.Sit, "久坐提醒（默认关）", "连续用电脑 60 分钟提醒起来活动；离开 5 分钟算休息过"),
+            (Features.WeatherAlerts, "天气提醒", "快下雨、降温、大风等天气变化前提醒；同一件事一天只说一次"),
+            (Features.Water, "喝水提醒（默认关）", "隔一段时间没记喝水就提醒，点提醒记一杯；午休不打扰"),
+            (Features.Sit, "久坐提醒（默认关）", "坐太久提醒起来活动，离开几分钟就算休息过"),
             (Features.Clock12, "12 小时制时钟（默认关）", "收起时的时钟显示成 3:05 而不是 15:05"),
-            (Features.OledShift, "OLED 防烧屏（默认关）", "收起时岛每隔几分钟左右挪 1–3 像素，避免 OLED 屏留下残影"),
+            (Features.OledShift, "OLED 防烧屏（默认关）", "长时间不动时让岛轻轻挪一挪，减少屏幕残影"),
         })
         {
             var it = new System.Windows.Forms.ToolStripMenuItem(label) { CheckOnClick = true, Checked = Features.On(key), ToolTipText = tip, Tag = key };
@@ -973,7 +973,7 @@ public sealed partial class App : Application
         hints.DropDownOpening += (_, _) => RefreshHintsMenu(hints);
         menu.Items.Add(hints);
         var cdx = new System.Windows.Forms.ToolStripMenuItem("Codex");
-        var approve = new System.Windows.Forms.ToolStripMenuItem("在岛上批准 Codex 请求") { ToolTipText = "Codex 要你批准命令时，岛上直接点允许 / 拒绝；100 秒不点就回终端问你。只改 ~/.codex/hooks.json 里 Qisland 的 PermissionRequest 一条，改前备份。" };
+        var approve = new System.Windows.Forms.ToolStripMenuItem("在岛上批准 Codex 请求") { ToolTipText = "Codex 要你批准命令时在岛上点允许或拒绝；不点就回终端问你" };
         approve.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             var on = CodexApproveHook.IsOn() == true;
@@ -996,10 +996,10 @@ public sealed partial class App : Application
         ledger.DropDownItems.Add("…");
         menu.Items.Add(ledger);
         menu.Items.Add("编辑倒计时", null, (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + Countdowns.PathName + "\"") { UseShellExecute = true }));
-        var lyr = new System.Windows.Forms.ToolStripMenuItem("显示歌词") { CheckOnClick = true, Checked = LyricsService.Enabled, ToolTipText = "播放音乐时胶囊里滚动显示当前这句歌词。网易云按歌曲 id 取；Apple Music、QQ 音乐、酷狗、Spotify 等按歌名 + 歌手 + 时长到网易云 / LRCLIB 查，查不到就不显示。在歌词上滚滚轮可微调快慢" };
+        var lyr = new System.Windows.Forms.ToolStripMenuItem("显示歌词") { CheckOnClick = true, Checked = LyricsService.Enabled, ToolTipText = "播放音乐时在岛上滚动显示当前歌词，查不到就不显示；滚轮可微调快慢" };
         lyr.CheckedChanged += (_, _) => Dispatcher.BeginInvoke(() => { LyricsService.Enabled = lyr.Checked; _lyrics?.OnTrack(null); _lyrics?.OnTrack(_media?.Current); });
         menu.Items.Add(lyr);
-        var otp = new System.Windows.Forms.ToolStripMenuItem("通知里的验证码一键复制") { CheckOnClick = true, Checked = ToastMirror.OtpEnabled, ToolTipText = "通知预览里有验证码时，岛上单独弹一条带「复制」的卡片；验证码只在内存里，不记日志、不进剪贴板历史" };
+        var otp = new System.Windows.Forms.ToolStripMenuItem("通知里的验证码一键复制") { CheckOnClick = true, Checked = ToastMirror.OtpEnabled, ToolTipText = "通知里有验证码时弹一条带「复制」的卡片，验证码只留在内存" };
         otp.CheckedChanged += (_, _) => ToastMirror.OtpEnabled = otp.Checked;
         menu.Items.Add(otp);
         var ime = new System.Windows.Forms.ToolStripMenuItem("显示输入法中 / 英（实验）") { CheckOnClick = true, Checked = ImeWatch.Enabled, ToolTipText = "收起的岛上，天气左边显示当前输入法是中文还是英文。部分输入法 / 程序里可能不准" };
@@ -1033,10 +1033,10 @@ public sealed partial class App : Application
         var clear = new System.Windows.Forms.ToolStripMenuItem("清空活动") { ToolTipText = "清掉岛上现在所有的活动卡片和通知（不影响任何设置）" };
         clear.Click += (_, _) => Dispatcher.BeginInvoke(() => { foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id); });
         menu.Items.Add(clear);
-        var check = new System.Windows.Forms.ToolStripMenuItem($"检查更新（当前 v{Updater.Current}）") { ToolTipText = "马上去 GitHub 看有没有新版本；有的话岛上会出现一条，点一下下载并重启" };
+        var check = new System.Windows.Forms.ToolStripMenuItem($"检查更新（当前 v{Updater.Current}）") { ToolTipText = "马上检查有没有新版本；有的话在岛上点一下就能下载重启" };
         check.Click += (_, _) => Dispatcher.BeginInvoke(CheckForUpdate);
         menu.Items.Add(check);
-        var skip = new System.Windows.Forms.ToolStripMenuItem("跳过这个新版本") { Enabled = false, ToolTipText = "岛上提示了新版本、这一版暂时不想更新时点这里：这个版本不再自动提醒，更新的版本出来后照常提醒。有新版本时才能点" };
+        var skip = new System.Windows.Forms.ToolStripMenuItem("跳过这个新版本") { Enabled = false, ToolTipText = "这个版本不再自动提醒，下个新版本照常提醒；有新版本时才能点" };
         skip.Click += (_, _) =>
         {
             var tag = skip.Tag as string;

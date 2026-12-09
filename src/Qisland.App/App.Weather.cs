@@ -142,7 +142,7 @@ public sealed partial class App
     {
         m.DropDownItems.Clear();
         var list = WeatherCityList;
-        var auto = new Forms.ToolStripMenuItem("自动定位") { Checked = list.Current == null, ToolTipText = "按 weather.txt 或网络出口位置" };
+        var auto = new Forms.ToolStripMenuItem("自动定位") { Checked = list.Current == null, ToolTipText = "按本机网络位置自动判断城市" };
         auto.Click += (_, _) => Dispatcher.BeginInvoke(() => SwitchWeatherCity(-1));
         m.DropDownItems.Add(auto);
         for (var i = 0; i < list.Saved.Count; i++)

@@ -19,7 +19,7 @@ public sealed partial class App
         });
         var settings = new Forms.ToolStripMenuItem("翻译与 AI 设置…");
         settings.Click += (_, _) => Dispatcher.BeginInvoke(OpenAiSettings);
-        var doubao = new Forms.ToolStripMenuItem("豆包额度：连接…") { ToolTipText = "非官方接口：只读额度，约 25 分钟一次，Cookie 加密存在本机。默认关闭，你点了才连接" };
+        var doubao = new Forms.ToolStripMenuItem("豆包额度：连接…") { ToolTipText = "只读额度，Cookie 只存在本机；默认关闭，你点了才连接" };
         doubao.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (_doubao == null) return;
@@ -36,7 +36,7 @@ public sealed partial class App
             _doubao?.RefreshNow();
             if (_window != null && _ai.BalancesOn) { _window.Balances = await AiClient.Balances(CancellationToken.None); _window.OnAiQuotaChanged(); }
         });
-        var bal = new Forms.ToolStripMenuItem("读取 DeepSeek / Kimi 余额") { CheckOnClick = true, Checked = _ai.BalancesOn, ToolTipText = "用你在设置里填的 Key 读官方余额接口，1 小时一次；没填 Key 的不读" };
+        var bal = new Forms.ToolStripMenuItem("读取 DeepSeek / Kimi 余额") { CheckOnClick = true, Checked = _ai.BalancesOn, ToolTipText = "用你填的 Key 查官方余额，1 小时一次；没填的不查" };
         bal.CheckedChanged += (_, _) => { _ai.BalancesOn = bal.Checked; _ai.Save(); if (!bal.Checked && _window != null) { _window.Balances = []; _window.OnAiQuotaChanged(); } };
         m.DropDownItems.Add(on);
         m.DropDownItems.Add(settings);
@@ -63,7 +63,7 @@ public sealed partial class App
 
     private Forms.ToolStripMenuItem IntegrationsMenu()
     {
-        var m = new Forms.ToolStripMenuItem("接入其他 AI 工具") { ToolTipText = "每一项都会先弹窗告诉你改哪个文件、改什么，你同意了才改；改前备份、记进改动账本、可还原" };
+        var m = new Forms.ToolStripMenuItem("接入其他 AI 工具") { ToolTipText = "每一项都会先问你，同意了才改；改前备份，随时可还原" };
         m.DropDownItems.Add("…");
         SetFiller(m, () => FillIntegrationsMenu(m));
         m.DropDownOpening += (_, _) => FillIntegrationsMenu(m);

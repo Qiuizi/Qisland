@@ -371,12 +371,12 @@ public sealed partial class SettingsWindow : Window
     {
         var inner = new StackPanel();
         var docks = new[] { DockSide.Top, DockSide.Left, DockSide.Right };
-        inner.Children.Add(DialogKit.Row("停靠位置", "侧边停靠时收起是竖向小胶囊，展开面板从屏幕边缘滑出；指针顶到那一侧边缘也能呼出",
+        inner.Children.Add(DialogKit.Row("停靠位置", "侧边停靠时收起是竖着的小胶囊，指针顶到屏幕边就能呼出",
             DialogKit.Segmented(["顶部", "左侧", "右侧"], Array.IndexOf(docks, IslandWindow.Dock), i => _app.SetLayout(docks[i], IslandWindow.Minimal))));
-        inner.Children.Add(DialogKit.Row("极简模式", "没事时只留一小段线；指针靠近会变大，停一下展开；有通知、放音乐时照常显示",
+        inner.Children.Add(DialogKit.Row("极简模式", "没事时只剩一条细线，指针靠近就展开；有通知、放音乐时照常显示",
             _minimalSwitch = DialogKit.Switch(IslandWindow.Minimal, v => _app.SetLayout(IslandWindow.Dock, v))));
         inner.Children.Add(FeatureRow(Features.Clock12, "12 小时制时钟", "收起时显示 3:05 而不是 15:05"));
-        inner.Children.Add(FeatureRow(Features.OledShift, "OLED 防烧屏", "收起静止时每 3 分钟挪 1–2 像素"));
+        inner.Children.Add(FeatureRow(Features.OledShift, "OLED 防烧屏", "长时间不动时让岛轻轻挪一挪，减少屏幕残影"));
         p.Children.Add(Card(inner));
         Mirror(p, "外观");
         Mirror(p, "动效");
@@ -389,7 +389,7 @@ public sealed partial class SettingsWindow : Window
         var w = _app.Island;
         p.Children.Add(Section("鼠标"));
         var mouse = new StackPanel();
-        mouse.Children.Add(DialogKit.Row("锁定点击穿透", "整座岛不接鼠标：点击、悬停、滚轮都落到下面的窗口，通知和音乐照常显示。重启后自动解除",
+        mouse.Children.Add(DialogKit.Row("锁定点击穿透", "岛暂时不接鼠标，点击会落到下面的窗口；重启后自动解除",
             DialogKit.Switch(w?.ClickLocked == true, v => w?.SetClickLock(v, "设置"))));
         var hk = Features.On(Features.ClickLockHotkey);
         var hkDesc = !hk ? "关掉后只能用上面的开关或托盘菜单"
@@ -401,17 +401,17 @@ public sealed partial class SettingsWindow : Window
 
         p.Children.Add(Section("截图与录屏"));
         var cap = new StackPanel();
-        cap.Children.Add(DialogKit.Row("截图录屏时隐藏", "截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示。想截岛本身时记得关掉",
+        cap.Children.Add(DialogKit.Row("截图录屏时隐藏", "截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示",
             _captureSwitch = DialogKit.Switch(Features.On(Features.HideFromCapture), v => Features.Set(Features.HideFromCapture, v))));
         p.Children.Add(Card(cap));
 
         p.Children.Add(Section("自动隐藏"));
         var (show, hide) = HideRules.Read();
         var rules = new StackPanel();
-        rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示时岛自动藏起来，一直开着；Ctrl+Alt+Q 可以临时叫回",
+        rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示时岛自动藏起来；Ctrl+Alt+Q 可以临时叫回",
             DialogKit.Text("始终", 12.5, FontWeights.SemiBold, DialogKit.Sub)));
-        rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "下面名单里的程序在前台时，岛藏起来，哪怕它没全屏"));
-        rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "名单里的程序窗口盖到岛的位置才藏；挪开、缩小或最小化后岛回来"));
+        rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "名单里的程序在前台时岛藏起来，哪怕没全屏"));
+        rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "程序窗口盖到岛的位置才藏，挪开后岛回来"));
         rules.Children.Add(new Border { Height = 1, Background = DialogKit.Line, Margin = new Thickness(0, 2, 0, 12) });
         rules.Children.Add(NameList("隐藏名单", "在前台时藏起岛", hide, n => { var h = hide.ToList(); h.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(show, h); }, n => Save(show, hide.Append(n)), suggest: true));
         rules.Children.Add(NameList("全屏也显示", "这些程序全屏时岛照常显示，比如看视频时仍想看音量条和通知", show, n => { var s = show.ToList(); s.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(s, hide); }, n => Save(show.Append(n), hide), suggest: false));
@@ -511,12 +511,12 @@ public sealed partial class SettingsWindow : Window
     {
         var lyr = _app.LyricsSvc;
         var look = new StackPanel();
-        look.Children.Add(FeatureRow(Features.MusicTint, "封面取色", "展开时音乐卡片后面垫一层封面主色的柔光，进度条也用这个颜色；颜色会压到不刺眼、不影响看字，黑白封面不上色"));
-        look.Children.Add(FeatureRow(Features.LyricWords, "逐字高亮歌词", "歌词带逐字时间时（酷狗本机歌词、带逐字标记的 LRC）一个字一个字扫过去；网易云、LRCLIB 只给逐行时间，照旧整句显示"));
+        look.Children.Add(FeatureRow(Features.MusicTint, "封面取色", "音乐卡片跟着封面染一层柔和的颜色，黑白封面不上色"));
+        look.Children.Add(FeatureRow(Features.LyricWords, "逐字高亮歌词", "有逐字歌词时一个字一个字亮起来，没有就整句显示"));
         p.Children.Add(Card(look));
         var inner = new StackPanel();
         var on = Features.On(Features.PlayerLyricOffset);
-        inner.Children.Add(DialogKit.Row("按播放器校准歌词", "有的播放器报给系统的进度总是慢或快一截：在这里调，或按住 Ctrl 在岛上的歌词上滚滚轮，这个播放器放的每首歌都跟着走；和按歌的滚轮微调叠加。正数 = 歌词提前",
+        inner.Children.Add(DialogKit.Row("按播放器校准歌词", "歌词偏快或偏慢时在这里调；也能按住 Ctrl 在岛上滚轮微调",
             DialogKit.Switch(on, v => { Features.Set(Features.PlayerLyricOffset, v); RenderSoon(); })));
         if (on && lyr != null)
         {
@@ -576,11 +576,11 @@ public sealed partial class SettingsWindow : Window
     private void Weather(StackPanel p, bool mirrorHeader = true)
     {
         var inner = new StackPanel();
-        inner.Children.Add(FeatureRow(Features.WeatherAlerts, "天气提醒", "快下雨、雷阵雨、下雪、大风、高温、严寒、明天大降温；同一件事一天只提醒一次"));
+        inner.Children.Add(FeatureRow(Features.WeatherAlerts, "天气提醒", "快下雨、降温、大风等天气变化前提醒；同一件事一天只说一次"));
         var list = App.WeatherCityList;
         var cities = list.Saved.Count == 0 ? "只用自动定位" : "自动定位 + " + string.Join("、", list.Saved.Select(c => c.Label));
-        inner.Children.Add(DialogKit.Row("城市", cities + $"（最多 {OpenMeteo.MaxCities} 个；岛上天气卡片点地名切换）", DialogKit.Button("管理城市", () => _app.OpenWeatherCities())));
-        inner.Children.Add(DialogKit.Row("立即刷新", "数据来自 Open-Meteo，平时 15 分钟刷新一次", DialogKit.Button("刷新", _app.RefreshWeatherNow)));
+        inner.Children.Add(DialogKit.Row("城市", cities + $"（最多 {OpenMeteo.MaxCities} 个，岛上点地名就能换）", DialogKit.Button("管理城市", () => _app.OpenWeatherCities())));
+        inner.Children.Add(DialogKit.Row("立即刷新", "平时每 15 分钟自动刷新，点一下马上更新", DialogKit.Button("刷新", _app.RefreshWeatherNow)));
         p.Children.Add(Card(inner));
         Mirror(p, "天气", mirrorHeader);
     }
@@ -589,8 +589,8 @@ public sealed partial class SettingsWindow : Window
     {
         var h = App.Health;
         var inner = new StackPanel();
-        inner.Children.Add(FeatureRow(Features.Water, "喝水提醒", "提醒时段内隔一段时间没记喝水就提醒一次；点提醒记一杯"));
-        inner.Children.Add(FeatureRow(Features.Sit, "久坐提醒", "连续用电脑太久提醒起来活动；离开几分钟算休息过"));
+        inner.Children.Add(FeatureRow(Features.Water, "喝水提醒", "隔一段时间没记喝水就提醒，点提醒记一杯"));
+        inner.Children.Add(FeatureRow(Features.Sit, "久坐提醒", "坐太久提醒起来活动，离开几分钟就算休息过"));
         p.Children.Add(Card(inner));
 
         p.Children.Add(Section("数值"));

@@ -35,7 +35,7 @@ public static class HookPlans
             "只用不拦截的事件；不接管 Cursor 的命令确认"),
         new("opencode-plugin", "opencode", "OpenCode", ".config/opencode/plugins/qisland.js", HookStyle.PluginFile,
             ["session.idle", "session.error", "permission.asked", "tool.execute.before"], true,
-            "新建一个插件文件，只发状态到 127.0.0.1；删掉这个文件就卸载"),
+            "新建一个小文件接住状态，删掉它就卸载"),
     ];
 
     public static HookTarget? ById(string id) => All.FirstOrDefault(t => t.Id == id);

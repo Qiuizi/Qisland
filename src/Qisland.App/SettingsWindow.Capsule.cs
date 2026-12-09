@@ -16,7 +16,7 @@ public sealed partial class SettingsWindow
     {
         p.Children.Add(Section("收起时的系统状态"));
         var b = new StackPanel();
-        b.Children.Add(DialogKit.Row("收起时显示系统状态", "岛收起时中间一行小字，每 2 秒刷新；课程 / 考试倒计时出现时让位。默认关",
+        b.Children.Add(DialogKit.Row("收起时显示系统状态", "收起时中间显示 CPU、内存和网速；有倒计时时让位",
             DialogKit.Switch(Features.On(Features.CapsuleStats), v =>
             {
                 Features.Set(Features.CapsuleStats, v);
