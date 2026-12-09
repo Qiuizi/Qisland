@@ -2284,11 +2284,24 @@ void Eq<T>(T actual, T expected, string name)
         Check(olds.Count == 15 && olds[0] == 0 && olds[^1] == 14,
             "旧 index 映射表覆盖 0–14 共 15 项");
 
-        // 胶囊垂直居中回归：固定高度后子元素默认 Stretch 会贴顶，Capsule.Apply 兜底 + 导航文字显式 Center
+        // 形状垂直居中回归：固定高度后子元素默认 Stretch 会贴顶；
+        // Apply / Rect 都走共用的 Shape 方法，兜底居中写在那里面 + 导航文字显式 Center。
         var capsule = StripComments(File.ReadAllText(Path.Combine(appDir, "Design", "Capsule.cs")));
-        Check(capsule.Contains("VerticalAlignment.Stretch", StringComparison.Ordinal) &&
-              capsule.Contains("child.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
-            "Capsule.Apply 把 Stretch 子元素兜底设为 VerticalAlignment.Center");
+        static string Slice(string src, string start, string end)
+        {
+            var from = src.IndexOf(start, StringComparison.Ordinal);
+            if (from < 0) return "";
+            var to = src.IndexOf(end, from + start.Length, StringComparison.Ordinal);
+            return to < 0 ? src[from..] : src[from..to];
+        }
+        var applyBody = Slice(capsule, "public static Border Apply(", "public static Border Rect(");
+        var rectBody = Slice(capsule, "public static Border Rect(", "private static Border Shape(");
+        var shapeBody = Slice(capsule, "private static Border Shape(", "public static StackPanel IconLabel(");
+        Check(applyBody.Contains("Shape(border", StringComparison.Ordinal) &&
+              rectBody.Contains("Shape(border", StringComparison.Ordinal) &&
+              shapeBody.Contains("VerticalAlignment.Stretch", StringComparison.Ordinal) &&
+              shapeBody.Contains("child.VerticalAlignment = VerticalAlignment.Center", StringComparison.Ordinal),
+            "Capsule.Apply / Rect 共用 Shape 方法，Stretch 子元素兜底设为 VerticalAlignment.Center");
         var navAt = settings.IndexOf("private void RenderNav(", StringComparison.Ordinal);
         var navEnd = navAt >= 0 ? settings.IndexOf("private void PaintNav(", navAt, StringComparison.Ordinal) : -1;
         Check(navAt >= 0 && navEnd > navAt &&
@@ -2298,6 +2311,12 @@ void Eq<T>(T actual, T expected, string name)
 }
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────
 {
+    Eq(DesignMetrics.Radius.Window, 8.0, "R0 窗口圆角 8");
+    Eq(DesignMetrics.Radius.Card, 10.0, "R1 卡片圆角 10");
+    Eq(DesignMetrics.Radius.Control, 6.0, "R2 控件圆角 6");
+    Eq(DesignMetrics.Radius.Inner(10, 4), 6.0, "R3 同心内圆角 = 10 − 4");
+    Eq(DesignMetrics.Radius.Inner(6, 4), 4.0, "R3 同心内圆角不小于 4");
+
     Eq(DesignMetrics.CapsulePadding(36, false), 14.0, "胶囊文字侧内边距 H=36 → 14");
     Eq(DesignMetrics.CapsulePadding(36, true), 11.0, "胶囊图标侧内边距 H=36 → 11");
     Eq(DesignMetrics.CapsulePadding(24, false), 10.0, "胶囊文字侧内边距 H=24 → 10");

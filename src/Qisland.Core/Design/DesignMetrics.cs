@@ -31,14 +31,27 @@ public static class DesignMetrics
         public const double L = 36;
     }
 
-    /// <summary>圆角。胶囊专走 <see cref="Capsule"/>（R = H/2）。</summary>
+    /// <summary>圆角。圆角规则见 docs/design/texture-redesign.md §4.1。</summary>
     public static class Radius
     {
-        public const double Card = 12;
+        /// <summary>R1 卡片 / 弹层。</summary>
+        public const double Card = 10;
+        /// <summary>R2 控件（按钮、输入框、下拉、列表行底板）。</summary>
+        public const double Control = 6;
+        /// <summary>R3 内层底板下限。</summary>
+        public const double InnerMin = 4;
         public const double Sheet = 18;
+        /// <summary>R0 窗口。</summary>
         public const double Window = 8;
 
+        /// <summary>
+        /// 胶囊 R = H/2。只用于开关、分段控件、筛选 chip / 标签、每屏最多一个主操作和岛本体
+        /// （texture-redesign §4.1）。
+        /// </summary>
         public static double Capsule(double h) => h / 2;
+
+        /// <summary>同心内圆角 = 外圆角 − 内缩，且不小于 <see cref="InnerMin"/>（texture-redesign §4.1 R3）。</summary>
+        public static double Inner(double outerRadius, double inset) => Math.Max(InnerMin, outerRadius - inset);
     }
 
     /// <summary>字号阶梯。</summary>

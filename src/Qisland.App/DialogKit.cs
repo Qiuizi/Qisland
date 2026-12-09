@@ -23,20 +23,111 @@ public static class DialogKit
         Theme.Current == Theme.Look.Dark ||
         (Theme.Current == Theme.Look.Liquid && Theme.LiquidDark) ||
         (Theme.Current == Theme.Look.Glass && !SystemLook.AppsLight);
-    public static Brush Fg => Dark ? Brushes.White : B(0x1C, 0x1C, 0x1E);
-    // 玻璃上 Sub 浓度提高一档（0x99 → 0xA6），保证半透明背景上对比度仍 ≥ 4.5:1（文档 4.2）。
-    public static Brush Sub => GlassMode
-        ? (Dark ? BA(0xA6, 0xFF, 0xFF, 0xFF) : BA(0xA6, 0, 0, 0))
-        : (Dark ? BA(0x99, 0xFF, 0xFF, 0xFF) : BA(0x99, 0, 0, 0));
 
-    /// <summary>当前是否有窗口成功套上了 DWM 系统背景；设置页用它决定卡片材质和副标题浓度。</summary>
+    // ───────────── 文字：全部带透明度（texture-redesign §4.4） ─────────────
+    public static Brush Fg => Dark ? FgDark : FgLight;
+    public static Brush Sub => Dark ? SubDark : SubLight;
+    public static Brush Tertiary => Dark ? TertiaryDark : TertiaryLight;
+    public static Brush Disabled => Dark ? DisabledDark : DisabledLight;
+
+    /// <summary>当前是否有窗口成功套上了 DWM 系统背景；设置页用它决定卡片材质。</summary>
     internal static bool GlassMode { get; private set; }
-    public static Brush Faint => Dark ? BA(0x14, 0xFF, 0xFF, 0xFF) : BA(0x0C, 0, 0, 0);
-    public static Brush Line => Dark ? BA(0x22, 0xFF, 0xFF, 0xFF) : BA(0x14, 0, 0, 0);
-    public static Brush Surface => Dark ? B(0x1C, 0x1C, 0x1E) : B(0xF7, 0xF7, 0xF8);
-    public static readonly Brush Accent = Theme.Freeze(new SolidColorBrush(Color.FromRgb(0x0A, 0x84, 0xFF)));
+
+    /// <summary>旧令牌，逐步替换为 SubtleHover / Divider。</summary>
+    public static Brush Faint => Dark ? FaintDark : FaintLight;
+    /// <summary>旧令牌，逐步替换为 SubtleHover / Divider。</summary>
+    public static Brush Line => Dark ? LineDark : LineLight;
+
+    // ───────────── 表面（texture-redesign §4.2） ─────────────
+    /// <summary>窗口底，Mica 回落色。</summary>
+    public static Brush Surface => Dark ? SurfaceDark : SurfaceLight;
+    public static Brush CardFill => Dark ? CardFillDark : CardFillLight;
+    public static Brush CardStroke => Dark ? CardStrokeDark : CardStrokeLight;
+    public static Brush Divider => Dark ? DividerDark : DividerLight;
+
+    public static Brush ControlFill => Dark ? ControlFillDark : ControlFillLight;
+    public static Brush ControlFillHover => Dark ? ControlFillHoverDark : ControlFillHoverLight;
+    public static Brush ControlStroke => Dark ? ControlStrokeDark : ControlStrokeLight;
+    public static Brush ControlStrokeBottom => Dark ? ControlStrokeBottomDark : ControlStrokeBottomLight;
+
+    public static Brush SubtleHover => Dark ? SubtleHoverDark : SubtleHoverLight;
+    public static Brush SubtlePressed => Dark ? SubtlePressedDark : SubtlePressedLight;
+    public static Brush SubtleSelected => Dark ? SubtleSelectedDark : SubtleSelectedLight;
+
+    public static Brush SwitchOffStroke => Dark ? SwitchOffStrokeDark : SwitchOffStrokeLight;
+    public static Brush SwitchOffKnob => Dark ? SwitchOffKnobDark : SwitchOffKnobLight;
+
+    public static Brush SegmentTrack => Dark ? SegmentTrackDark : SegmentTrackLight;
+    public static Brush SegmentThumb => Dark ? SegmentThumbDark : SegmentThumbLight;
+
+    // ───────────── 强调色（texture-redesign §4.3） ─────────────
+    public static Brush Accent => Dark ? AccentDark : AccentLight;
+    public static Brush AccentHover => Dark ? AccentHoverDark : AccentHoverLight;
+    /// <summary>强调色实底上的文字。</summary>
+    public static Brush OnAccent => Dark ? OnAccentDark : OnAccentLight;
+    /// <summary>选中 chip 底：强调色 12% 透明度。</summary>
+    public static Brush AccentSoft => Dark ? AccentSoftDark : AccentSoftLight;
+
     public static readonly Brush Danger = Theme.Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A)));
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+    // 新令牌用冻结缓存，避免属性每次 get 都分配；浅 / 深各一个实例。
+    private static readonly Brush FgLight = BA(0xE4, 0, 0, 0);
+    private static readonly Brush FgDark = BA(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SubLight = BA(0x9E, 0, 0, 0);
+    private static readonly Brush SubDark = BA(0xC5, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush FaintLight = BA(0x0C, 0, 0, 0);
+    private static readonly Brush FaintDark = BA(0x14, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LineLight = BA(0x14, 0, 0, 0);
+    private static readonly Brush LineDark = BA(0x22, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SurfaceLight = B(0xF3, 0xF3, 0xF3);
+    private static readonly Brush SurfaceDark = B(0x20, 0x20, 0x20);
+    private static readonly Brush TertiaryLight = BA(0x72, 0, 0, 0);
+    private static readonly Brush TertiaryDark = BA(0x87, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush DisabledLight = BA(0x5C, 0, 0, 0);
+    private static readonly Brush DisabledDark = BA(0x5C, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush CardFillLight = BA(0xB3, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush CardFillDark = BA(0x0D, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush CardStrokeLight = BA(0x0F, 0, 0, 0);
+    private static readonly Brush CardStrokeDark = BA(0x19, 0, 0, 0);
+    private static readonly Brush DividerLight = BA(0x0F, 0, 0, 0);
+    private static readonly Brush DividerDark = BA(0x15, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush ControlFillLight = BA(0xB3, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ControlFillDark = BA(0x0F, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ControlFillHoverLight = BA(0x80, 0xF9, 0xF9, 0xF9);
+    private static readonly Brush ControlFillHoverDark = BA(0x15, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ControlStrokeLight = BA(0x0F, 0, 0, 0);
+    private static readonly Brush ControlStrokeDark = BA(0x12, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ControlStrokeBottomLight = BA(0x29, 0, 0, 0);
+    private static readonly Brush ControlStrokeBottomDark = BA(0x18, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush SubtleHoverLight = BA(0x09, 0, 0, 0);
+    private static readonly Brush SubtleHoverDark = BA(0x0F, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SubtlePressedLight = BA(0x06, 0, 0, 0);
+    private static readonly Brush SubtlePressedDark = BA(0x0A, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SubtleSelectedLight = BA(0x0D, 0, 0, 0);
+    private static readonly Brush SubtleSelectedDark = BA(0x14, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush SwitchOffStrokeLight = BA(0x72, 0, 0, 0);
+    private static readonly Brush SwitchOffStrokeDark = BA(0x8B, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SwitchOffKnobLight = BA(0x9E, 0, 0, 0);
+    private static readonly Brush SwitchOffKnobDark = BA(0xC5, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush SegmentTrackLight = BA(0x0F, 0, 0, 0);
+    private static readonly Brush SegmentTrackDark = BA(0x14, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SegmentThumbLight = BA(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SegmentThumbDark = BA(0x26, 0xFF, 0xFF, 0xFF);
+
+    private static readonly Brush AccentLight = BA(0xFF, 0x3A, 0x72, 0xD9);
+    private static readonly Brush AccentDark = BA(0xFF, 0x78, 0xA6, 0xF5);
+    private static readonly Brush AccentHoverLight = BA(0xFF, 0x33, 0x66, 0xC4);
+    private static readonly Brush AccentHoverDark = BA(0xFF, 0x8D, 0xB4, 0xF7);
+    private static readonly Brush OnAccentLight = BA(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush OnAccentDark = BA(0xFF, 0x0B, 0x15, 0x30);
+    private static readonly Brush AccentSoftLight = BA(0x1F, 0x3A, 0x72, 0xD9);
+    private static readonly Brush AccentSoftDark = BA(0x1F, 0x78, 0xA6, 0xF5);
 
     private static Brush B(byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromRgb(r, g, b)));
     private static Brush BA(byte a, byte r, byte g, byte b) => Theme.Freeze(new SolidColorBrush(Color.FromArgb(a, r, g, b)));
@@ -361,7 +452,7 @@ public static class DialogKit
         over.Setters.Add(new Setter(Control.BackgroundProperty, Faint));
         s.Triggers.Add(over);
         var sel = new Trigger { Property = ComboBoxItem.IsSelectedProperty, Value = true };
-        sel.Setters.Add(new Setter(Control.BackgroundProperty, BA(0x28, 0x0A, 0x84, 0xFF)));
+        sel.Setters.Add(new Setter(Control.BackgroundProperty, AccentSoft));
         s.Triggers.Add(sel);
         return s;
     }
@@ -374,7 +465,7 @@ public static class DialogKit
         t.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(t);
         var normal = primary ? Accent : danger ? Danger : Faint;
-        var hover = primary ? BA(0xD9, 0x0A, 0x84, 0xFF) : danger ? BA(0xD9, 0xFF, 0x45, 0x3A) : Line;
+        var hover = primary ? AccentHover : danger ? BA(0xD9, 0xFF, 0x45, 0x3A) : Line;
         var b = new Border { Child = t, Cursor = Cursors.Hand, Background = normal, Margin = new Thickness(8, 0, 0, 0) };
         Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
         Motion.Hover(b, normal, hover);
@@ -510,7 +601,7 @@ public static class DialogKit
             Motion.Toggle(b, v ? Accent : Faint);
             t.Foreground = v ? Brushes.White : Fg;
         }
-        b.MouseEnter += (_, _) => Motion.Tint(b, (bool)b.Tag ? BA(0xD9, 0x0A, 0x84, 0xFF) : Line);
+        b.MouseEnter += (_, _) => Motion.Tint(b, (bool)b.Tag ? AccentHover : Line);
         b.MouseLeave += (_, _) => Motion.Tint(b, (bool)b.Tag ? Accent : Faint);
         Motion.Press(b);
         b.MouseLeftButtonUp += (_, e) =>
