@@ -301,6 +301,7 @@ $entryExe = 'Qisland.exe'
 $requiredFiles = @('Qisland.exe', 'Qisland.Core.dll', 'Qisland.runtimeconfig.json', 'Qisland.deps.json')
 $readyTimeoutSeconds = {{readyTimeoutSeconds}}
 $installManifestName = {{Ps(InstallManifestName)}}
+$handoffAckFile = Join-Path ([IO.Path]::GetDirectoryName($manifestFile)) ("handoff-$updateId.ack")
 $script:manifest = @()
 $script:manifestReady = $false
 {{CommonFunctions}}
@@ -326,6 +327,15 @@ trap {
     $reason = $_.Exception.Message
     if ($script:manifestReady) { Rollback-And-StartOld "exception $reason" }
     else { Stop-WithResult "backup-failed $reason" }
+}
+
+try {
+    $ackDir = [IO.Path]::GetDirectoryName($handoffAckFile)
+    if ($ackDir) { [IO.Directory]::CreateDirectory($ackDir) | Out-Null }
+    [IO.File]::WriteAllText($handoffAckFile, "qisland-update-ack/1|$updateId|$PID|$appDir", $utf8)
+} catch {
+    Write-Result "backup-failed handoff-ack $($_.Exception.Message)"
+    exit 1
 }
 
 try {

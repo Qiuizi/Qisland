@@ -51,7 +51,11 @@ public sealed class Updater
         string TargetVersion,
         string PreviousVersion,
         string ResultFile,
-        DateTimeOffset StartedUtc);
+        DateTimeOffset StartedUtc,
+        string AttemptId = "",
+        string AppDir = "",
+        int SetupPid = 0,
+        bool IsRepairSetup = false);
 
     private readonly ActivityStore _store;
     private readonly HttpClient _http;
@@ -66,9 +70,11 @@ public sealed class Updater
     private readonly Func<string, bool> _isAppDirWritable;
     private readonly Action<string> _openUrl;
     private readonly Func<int, string, string, string, string, string, string, string, string, Process> _startUpdater;
-    private readonly Func<string, string, Process> _startSetup;
+    private readonly Func<string, string, string, string, Process> _startSetupAttempt;
     private readonly Func<string, SetupInstallStatus> _detectSetupInstall;
     private readonly Action<Action> _dispatch;
+    private readonly TimeSpan _handoffTimeout;
+    private readonly Func<int, bool> _isProcessAlive;
     private readonly object _checkLock = new();
     private CancellationTokenSource? _autoCheckCts;
     private long _checkEpoch;
@@ -101,7 +107,10 @@ public sealed class Updater
         Func<int, string, string, string, string, string, string, string, string, Process>? startUpdater = null,
         Action<Action>? dispatch = null,
         Func<string, SetupInstallStatus>? detectSetupInstall = null,
-        Func<string, string, Process>? startSetup = null)
+        Func<string, string, Process>? startSetup = null,
+        Func<string, string, string, string, Process>? startSetupAttempt = null,
+        TimeSpan? handoffTimeout = null,
+        Func<int, bool>? isProcessAlive = null)
     {
         _store = store;
         _http = http;
@@ -118,18 +127,36 @@ public sealed class Updater
         _startUpdater = startUpdater ?? ((pid, from, targetAppDir, backupDir, resultFile, targetVer, manifestFile, readyFile, updateId) =>
             UpdateScript.Start(pid, from, targetAppDir, backupDir, resultFile, targetVer,
                 manifestFile: manifestFile, readyFile: readyFile, updateId: updateId));
-        _startSetup = startSetup ?? StartSetupInstaller;
+        _startSetupAttempt = startSetupAttempt ?? ((exe, dir, attemptId, ackPath) =>
+            startSetup != null ? startSetup(exe, dir) : StartSetupInstaller(exe, dir, attemptId, ackPath));
         _detectSetupInstall = detectSetupInstall ?? DetectSetupInstall;
         _dispatch = dispatch ?? DefaultDispatch;
+        _handoffTimeout = handoffTimeout ?? TimeSpan.FromSeconds(15);
+        _isProcessAlive = isProcessAlive ?? DefaultIsProcessAlive;
     }
 
     internal event Action? StateChanged;
+    internal string? LastPendingOutcomeState { get; private set; }
 
-    private static Process StartSetupInstaller(string setupExePath, string targetAppDir)
+    private static bool DefaultIsProcessAlive(int pid)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch { return false; }
+    }
+
+    internal static string SetupAckPath(string tempDir, string attemptId) => Path.Combine(tempDir, $"setup-handoff-{attemptId}.ack");
+    internal static string UpdaterAckPath(string tempDir, string updateId) => Path.Combine(tempDir, $"handoff-{updateId}.ack");
+
+    private static Process StartSetupInstaller(string setupExePath, string targetAppDir, string attemptId, string ackPath)
     {
         var resultFile = Path.Combine(UpdateTempFor(targetAppDir), "setup-result.txt");
         return Process.Start(new ProcessStartInfo(setupExePath,
-            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1 /QISLAND_KEEP_AUTOSTART=1 /QISLAND_SETUP_RESULT=\"{resultFile}\"")
+            $"/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES /DIR=\"{targetAppDir}\" /QISLAND_RELAUNCH=1 /QISLAND_KEEP_AUTOSTART=1 /QISLAND_ATTEMPT={attemptId} /QISLAND_HANDOFF_ACK=\"{ackPath}\" /QISLAND_SETUP_RESULT=\"{resultFile}\"")
         { UseShellExecute = true })!;
     }
 
@@ -934,53 +961,187 @@ public sealed class Updater
         _store.Upsert(new IslandActivity(Id, "update", $"更新没成功 · 仍是 v{_currentVersion}", msg, ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true);
     }
 
-    /// <summary>启动时检查上次 Setup 交接是否未完成或失败（包括退出后安装失败/被强杀）。</summary>
+    private static bool TryReadSetupAck(string ackPath, string expectedAttemptId, string expectedAppDir)
+    {
+        try
+        {
+            if (!File.Exists(ackPath)) return false;
+            var text = File.ReadAllText(ackPath, System.Text.Encoding.UTF8).Trim();
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string? fmt = null, attempt = null, dir = null;
+            foreach (var rawLine in text.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = rawLine.IndexOf('=');
+                if (eq <= 0) continue;
+                var k = rawLine[..eq].Trim();
+                var v = rawLine[(eq + 1)..].Trim();
+                if (k == "Format") fmt = v;
+                else if (k == "AttemptId") attempt = v;
+                else if (k == "AppDir") dir = v;
+            }
+            if (fmt != "qisland-setup-ack/1") return false;
+            if (!string.Equals(attempt, expectedAttemptId, StringComparison.Ordinal)) return false;
+            if (!string.IsNullOrWhiteSpace(dir) && !AutostartPolicy.SamePath(dir, expectedAppDir)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryReadUpdaterAck(string ackPath, string expectedUpdateId, string expectedAppDir)
+    {
+        try
+        {
+            if (!File.Exists(ackPath)) return false;
+            var text = File.ReadAllText(ackPath, System.Text.Encoding.UTF8).Trim();
+            var parts = text.Split('|', 4);
+            if (parts.Length < 4 || parts[0] != "qisland-update-ack/1") return false;
+            if (!string.Equals(parts[1], expectedUpdateId, StringComparison.Ordinal)) return false;
+            if (!AutostartPolicy.SamePath(parts[3], expectedAppDir)) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryParseSetupResultText(
+        string? rawText,
+        SetupHandoffRecord? handoff,
+        string appDir,
+        out string? outcome,
+        out bool staleForeign)
+    {
+        outcome = null;
+        staleForeign = false;
+        if (string.IsNullOrWhiteSpace(rawText)) return false;
+        var trimmed = rawText.Trim();
+        if (trimmed.Contains("Format=qisland-setup-result/2", StringComparison.Ordinal))
+        {
+            string? attempt = null, dir = null, ver = null, outVal = null;
+            foreach (var line in trimmed.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var k = line[..eq].Trim();
+                var v = line[(eq + 1)..].Trim();
+                if (k == "AttemptId") attempt = v;
+                else if (k == "AppDir") dir = v;
+                else if (k == "Version") ver = v;
+                else if (k == "Outcome") outVal = v;
+            }
+            if (!string.IsNullOrWhiteSpace(dir) && !AutostartPolicy.SamePath(dir, appDir))
+            {
+                staleForeign = true;
+                return false;
+            }
+            if (handoff != null && !string.IsNullOrWhiteSpace(handoff.AttemptId)
+                && !string.Equals(attempt, handoff.AttemptId, StringComparison.Ordinal))
+            {
+                staleForeign = true;
+                return false;
+            }
+            if (handoff != null && !string.IsNullOrWhiteSpace(ver) && !string.IsNullOrWhiteSpace(handoff.TargetVersion)
+                && SemVer.Compare(ver, handoff.TargetVersion) != 0)
+            {
+                staleForeign = true;
+                return false;
+            }
+            outcome = outVal;
+            return !string.IsNullOrWhiteSpace(outcome);
+        }
+        if (handoff != null && !string.IsNullOrWhiteSpace(handoff.AttemptId))
+        {
+            staleForeign = true;
+            return false;
+        }
+        outcome = trimmed;
+        return true;
+    }
+
+    /// <summary>启动时检查上次 Setup 交接是否仍在运行、已完成或失败（包括退出后安装失败/被强杀）。</summary>
     public void ReportPendingSetupOutcome(bool setupFailedArg = false)
     {
         SetupHandoffRecord? handoff = null;
         try
         {
             if (File.Exists(SetupHandoffFile))
-                handoff = JsonSerializer.Deserialize<SetupHandoffRecord>(File.ReadAllText(SetupHandoffFile));
+            {
+                var parsed = JsonSerializer.Deserialize<SetupHandoffRecord>(File.ReadAllText(SetupHandoffFile));
+                if (parsed != null && (string.IsNullOrWhiteSpace(parsed.AppDir) || AutostartPolicy.SamePath(parsed.AppDir, _appDir)))
+                    handoff = parsed;
+            }
         }
         catch (Exception ex) { App.Log("读安装交接记录失败: " + ex.Message); }
 
-        string? resultLine = null;
+        var resPath = handoff?.ResultFile ?? SetupResultFile;
+        string? rawResultText = null;
         try
         {
-            var resPath = handoff?.ResultFile ?? SetupResultFile;
             if (File.Exists(resPath))
-                resultLine = File.ReadAllText(resPath).Trim();
+                rawResultText = File.ReadAllText(resPath).Trim();
         }
         catch (Exception ex) { App.Log("读安装结果失败: " + ex.Message); }
 
-        if (handoff == null && !setupFailedArg && string.IsNullOrWhiteSpace(resultLine)) return;
-
-        try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
-        try
+        var hasMatchedResult = TryParseSetupResultText(rawResultText, handoff, _appDir, out var resultLine, out var staleForeign);
+        if (!hasMatchedResult && staleForeign)
         {
-            var resPath = handoff?.ResultFile ?? SetupResultFile;
-            if (File.Exists(resPath)) File.Delete(resPath);
+            App.Log("忽略不属于本次尝试或当前目录的过期安装结果");
         }
-        catch { }
 
-        if (string.Equals(resultLine, "ok", StringComparison.OrdinalIgnoreCase))
+        if (handoff == null && !setupFailedArg && !hasMatchedResult) return;
+
+        // Setup 仍在运行且尚未落盘最终结果：绝不提前消费交接记录或误报失败
+        if (!hasMatchedResult && !setupFailedArg && handoff != null && handoff.SetupPid > 0 && _isProcessAlive(handoff.SetupPid))
         {
-            App.Log($"安装程序交接完成（{handoff?.Tag ?? _currentVersion}）");
+            LastPendingOutcomeState = "running";
+            App.Log($"安装程序仍在运行（PID {handoff.SetupPid}，目标 {handoff.Tag}），保留交接记录等待结果");
+            _store.Upsert(new IslandActivity(Id, "update",
+                handoff.IsRepairSetup ? $"正在修复 {handoff.Tag} 安装程序" : $"安装程序仍在运行 · {handoff.Tag}",
+                "安装程序尚未结束，请完成安装或等待重启接管", ActivityKind.Running, 70, DurationSeconds: 0, Replace: true), sticky: true);
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(resultLine)
+        try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
+        if (hasMatchedResult || staleForeign)
+        {
+            try { if (File.Exists(resPath)) File.Delete(resPath); } catch { }
+        }
+
+        if (string.Equals(resultLine, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            if (handoff?.IsRepairSetup == true)
+            {
+                LastPendingOutcomeState = "repaired";
+                App.Log($"卸载器修复成功（{handoff.Tag}）");
+                _store.Upsert(new IslandActivity(Id, "update", $"卸载器修复成功 · v{_currentVersion}",
+                    $"已完成 {handoff.Tag} 安装入口与卸载日志修复", ActivityKind.Info, 45, DurationSeconds: 15, Replace: true), sticky: false);
+            }
+            else
+            {
+                LastPendingOutcomeState = "updated";
+                App.Log($"安装程序更新成功（{handoff?.Tag ?? _currentVersion}）");
+                _store.Upsert(new IslandActivity(Id, "update", $"更新成功 · v{_currentVersion}",
+                    $"已升级至 {handoff?.Tag ?? $"v{_currentVersion}"}", ActivityKind.Info, 45, DurationSeconds: 15, Replace: true), sticky: false);
+            }
+            return;
+        }
+
+        if (!hasMatchedResult
             && !setupFailedArg
             && handoff != null
             && SemVer.Compare(_currentVersion, handoff.TargetVersion) >= 0
             && !NeedsSetupUninstallerUpgrade())
         {
-            App.Log($"安装程序升级完成，当前已运行 v{_currentVersion}");
+            LastPendingOutcomeState = handoff.IsRepairSetup ? "repaired" : "updated";
+            var title = handoff.IsRepairSetup ? $"卸载器修复成功 · v{_currentVersion}" : $"更新成功 · v{_currentVersion}";
+            var body = handoff.IsRepairSetup ? "已完成安装入口修复" : $"当前已运行 v{_currentVersion}";
+            App.Log($"安装程序完成（{LastPendingOutcomeState}），当前已运行 v{_currentVersion}");
+            _store.Upsert(new IslandActivity(Id, "update", title, body, ActivityKind.Info, 45, DurationSeconds: 15, Replace: true), sticky: false);
             return;
         }
 
         var detail = ParseSetupFailureMessage(resultLine, handoff);
+        LastPendingOutcomeState = resultLine != null && resultLine.StartsWith("rolled-back", StringComparison.OrdinalIgnoreCase)
+            ? resultLine.Split('|')[0]
+            : "failed";
         App.Log($"安装程序更新/修复未完成: {detail}");
         _store.Upsert(new IslandActivity(Id, "update", $"安装没成功 · 仍是 v{_currentVersion}", detail,
             ActivityKind.Error, 60, DurationSeconds: 0, Replace: true), sticky: true);
@@ -990,8 +1151,10 @@ public sealed class Updater
     {
         if (!string.IsNullOrWhiteSpace(resultLine))
         {
-            if (resultLine.StartsWith("rolled-back", StringComparison.OrdinalIgnoreCase))
-                return "安装程序未完成并已回滚，原有程序与卸载入口保持不变";
+            if (string.Equals(resultLine, "rolled-back", StringComparison.OrdinalIgnoreCase))
+                return "安装程序未完成并已安全回滚，原有程序、卸载入口与配置保持不变";
+            if (string.Equals(resultLine, "rolled-back-uninstaller-only", StringComparison.OrdinalIgnoreCase))
+                return "安装收尾未完成：已恢复旧卸载入口，但安装目录里的程序文件已被覆盖；当前程序仍可运行，请重新运行安装程序或下载新版修复";
             if (resultLine.StartsWith("rollback-incomplete|", StringComparison.OrdinalIgnoreCase))
             {
                 var parts = resultLine.Split('|', 3);
@@ -1013,9 +1176,53 @@ public sealed class Updater
 
     private Task Install(Release r)
     {
+        if (_busy) return LastInstallTask ?? Task.CompletedTask;
         var task = InstallCore(r);
         LastInstallTask = task;
         return task;
+    }
+
+    private async Task WaitForVerifiedHandoffAsync(
+        Process proc,
+        string kindLabel,
+        Func<bool> hasValidAck,
+        Func<string?> readFailureMessage,
+        Func<bool> hasExplicitSuccessResult)
+    {
+        var deadline = DateTime.UtcNow + _handoffTimeout;
+        while (true)
+        {
+            if (readFailureMessage() is { Length: > 0 } earlyErr)
+                throw new InvalidOperationException(earlyErr);
+
+            if (hasValidAck())
+            {
+                await Task.Delay(40);
+                if (readFailureMessage() is { Length: > 0 } ackErr)
+                    throw new InvalidOperationException(ackErr);
+                if (!proc.HasExited)
+                    return;
+                if (proc.ExitCode == 0 && hasExplicitSuccessResult())
+                    return;
+                if (proc.ExitCode != 0)
+                    throw new InvalidOperationException($"{kindLabel}提前退出（退出码 {proc.ExitCode}）");
+                throw new InvalidOperationException($"{kindLabel}已确认后未继续执行即退出（退出码 0）");
+            }
+
+            if (proc.HasExited)
+            {
+                if (readFailureMessage() is { Length: > 0 } exitErr)
+                    throw new InvalidOperationException(exitErr);
+                if (proc.ExitCode != 0)
+                    throw new InvalidOperationException($"{kindLabel}提前退出（退出码 {proc.ExitCode}）");
+                throw new InvalidOperationException($"{kindLabel}未执行安装即退出（退出码 0）");
+            }
+
+            if (DateTime.UtcNow >= deadline)
+                throw new InvalidOperationException($"等待{kindLabel}接手确认超时，仍保持当前版本");
+
+            await Task.Delay(30);
+        }
     }
 
     private async Task InstallCore(Release r)
@@ -1068,52 +1275,79 @@ public sealed class Updater
             if (r.UseSetupInstaller)
             {
                 phase = "handoff";
+                var attemptId = UpdateScript.NewUpdateId();
+                var ackPath = SetupAckPath(tmp, attemptId);
                 try { if (File.Exists(SetupResultFile)) File.Delete(SetupResultFile); } catch { }
-                var handoff = new SetupHandoffRecord(r.Tag, UpdateScript.NormalizeVersion(r.Tag), _currentVersion, SetupResultFile, DateTimeOffset.UtcNow);
-                try { File.WriteAllText(SetupHandoffFile, JsonSerializer.Serialize(handoff)); }
-                catch (Exception ex) { throw new InvalidOperationException($"无法写入安装交接记录：{ex.Message}", ex); }
+                try { if (File.Exists(ackPath)) File.Delete(ackPath); } catch { }
+                var handoff = new SetupHandoffRecord(
+                    r.Tag,
+                    UpdateScript.NormalizeVersion(r.Tag),
+                    _currentVersion,
+                    SetupResultFile,
+                    DateTimeOffset.UtcNow,
+                    AttemptId: attemptId,
+                    AppDir: _appDir,
+                    SetupPid: 0,
+                    IsRepairSetup: r.IsRepairSetup);
 
-                App.Log($"安装器升级 {_currentVersion} → {r.Tag}，目标 {_appDir}");
+                App.Log($"安装器升级 {_currentVersion} → {r.Tag}，目标 {_appDir}（attempt={attemptId}）");
                 Process setup;
                 try
                 {
-                    setup = _startSetup(pkgFile, _appDir) ?? throw new InvalidOperationException("无法启动安装程序");
+                    setup = _startSetupAttempt(pkgFile, _appDir, attemptId, ackPath) ?? throw new InvalidOperationException("无法启动安装程序");
                 }
                 catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
                 {
-                    try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
                     throw new InvalidOperationException("已取消安装程序提权，未执行更新", ex);
                 }
                 catch (Exception ex) when (ex is not InvalidOperationException)
                 {
-                    try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
                     throw new InvalidOperationException($"无法启动安装程序：{ex.Message}", ex);
+                }
+
+                handoff = handoff with { SetupPid = setup.Id };
+                try { File.WriteAllText(SetupHandoffFile, JsonSerializer.Serialize(handoff)); }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"无法写入安装交接记录：{ex.Message}", ex);
                 }
 
                 using (setup)
                 {
                     App.Log($"Setup 安装程序已启动（PID {setup.Id}）");
-                    Progress(1, "马上重启完成安装…");
-                    await Task.Delay(500);
-                    if (setup.HasExited && setup.ExitCode != 0)
+                    Progress(0.98, "等待安装程序接手…");
+                    try
                     {
-                        var resText = File.Exists(SetupResultFile) ? File.ReadAllText(SetupResultFile).Trim() : null;
+                        await WaitForVerifiedHandoffAsync(
+                            setup,
+                            "安装程序",
+                            hasValidAck: () => TryReadSetupAck(ackPath, attemptId, _appDir),
+                            readFailureMessage: () =>
+                            {
+                                if (!File.Exists(SetupResultFile)) return null;
+                                var raw = File.ReadAllText(SetupResultFile).Trim();
+                                if (!TryParseSetupResultText(raw, handoff, _appDir, out var outcome, out _)) return null;
+                                return string.Equals(outcome, "ok", StringComparison.OrdinalIgnoreCase)
+                                    ? null
+                                    : ParseSetupFailureMessage(outcome, handoff);
+                            },
+                            hasExplicitSuccessResult: () =>
+                            {
+                                if (!File.Exists(SetupResultFile)) return false;
+                                var raw = File.ReadAllText(SetupResultFile).Trim();
+                                return TryParseSetupResultText(raw, handoff, _appDir, out var outcome, out _)
+                                    && string.Equals(outcome, "ok", StringComparison.OrdinalIgnoreCase);
+                            });
+                    }
+                    catch
+                    {
                         try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
-                        var detail = !string.IsNullOrWhiteSpace(resText)
-                            ? ParseSetupFailureMessage(resText, handoff)
-                            : $"安装程序提前退出（退出码 {setup.ExitCode}）";
-                        throw new InvalidOperationException(detail);
+                        try { if (File.Exists(ackPath)) File.Delete(ackPath); } catch { }
+                        throw;
                     }
-                    if (File.Exists(SetupResultFile))
-                    {
-                        var resText = File.ReadAllText(SetupResultFile).Trim();
-                        if (!string.IsNullOrWhiteSpace(resText) && !string.Equals(resText, "ok", StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { if (File.Exists(SetupHandoffFile)) File.Delete(SetupHandoffFile); } catch { }
-                            throw new InvalidOperationException(ParseSetupFailureMessage(resText, handoff));
-                        }
-                    }
+                    try { if (File.Exists(ackPath)) File.Delete(ackPath); } catch { }
                 }
+                Progress(1, r.IsRepairSetup ? "马上重启完成修复…" : "马上重启完成安装…");
                 try { _dispatch(_quit); }
                 catch (Exception ex)
                 {
@@ -1136,12 +1370,16 @@ public sealed class Updater
 
             phase = "handoff";
             var pid = Environment.ProcessId;
-            App.Log($"更新 {_currentVersion} → {r.Tag}，覆盖 {_appDir}");
+            var updateId = UpdateScript.NewUpdateId();
+            var updaterAckPath = UpdaterAckPath(tmp, updateId);
+            try { if (File.Exists(updaterAckPath)) File.Delete(updaterAckPath); } catch { }
+            try { if (File.Exists(InstanceResultFile)) File.Delete(InstanceResultFile); } catch { }
+            App.Log($"更新 {_currentVersion} → {r.Tag}，覆盖 {_appDir}（attempt={updateId}）");
             Process updater;
             try
             {
                 updater = _startUpdater(pid, from, _appDir, Path.Combine(tmp, "backup"), InstanceResultFile,
-                    targetVersion, Path.Combine(tmp, "manifest.json"), Path.Combine(tmp, "ready.txt"), UpdateScript.NewUpdateId())
+                    targetVersion, Path.Combine(tmp, "manifest.json"), Path.Combine(tmp, "ready.txt"), updateId)
                     ?? throw new InvalidOperationException("无法启动更新脚本");
             }
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -1156,26 +1394,30 @@ public sealed class Updater
             using (updater)
             {
                 App.Log($"更新器已启动（PID {updater.Id}）");
-                Progress(1, "马上重启…");
-                await Task.Delay(600);
-                if (updater.HasExited && updater.ExitCode != 0)
+                Progress(0.98, "等待更新器接手…");
+                try
                 {
-                    var resText = ReadResultText();
-                    if (!string.IsNullOrWhiteSpace(resText))
-                    {
-                        var parsed = UpdateScript.ParseResult(resText);
-                        if (!parsed.Ok && parsed.State != "unknown")
-                            throw new InvalidOperationException(UpdateScript.Describe(parsed));
-                    }
-                    throw new InvalidOperationException($"更新脚本提前退出（退出码 {updater.ExitCode}）");
+                    await WaitForVerifiedHandoffAsync(
+                        updater,
+                        "更新脚本",
+                        hasValidAck: () => TryReadUpdaterAck(updaterAckPath, updateId, _appDir),
+                        readFailureMessage: () =>
+                        {
+                            var resText = ReadResultText();
+                            if (string.IsNullOrWhiteSpace(resText)) return null;
+                            var parsed = UpdateScript.ParseResult(resText);
+                            return parsed.State is "candidate-invalid" or "backup-failed" or "rolled-back" or "rollback-failed"
+                                ? UpdateScript.Describe(parsed)
+                                : null;
+                        },
+                        hasExplicitSuccessResult: () => string.Equals(ReadResultText()?.Trim(), "ok", StringComparison.OrdinalIgnoreCase));
                 }
-                if (ReadResultText() is { Length: > 0 } earlyRes)
+                finally
                 {
-                    var parsed = UpdateScript.ParseResult(earlyRes);
-                    if (parsed.State is "candidate-invalid" or "backup-failed" or "rolled-back" or "rollback-failed")
-                        throw new InvalidOperationException(UpdateScript.Describe(parsed));
+                    try { if (File.Exists(updaterAckPath)) File.Delete(updaterAckPath); } catch { }
                 }
             }
+            Progress(1, "马上重启…");
             try { _dispatch(_quit); }
             catch (Exception ex)
             {

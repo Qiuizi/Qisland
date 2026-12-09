@@ -363,6 +363,25 @@ internal sealed class PluginHost
         }
     }
 
+    private static bool TryResolveJournalPath(string? rawPath, string rootFull, out bool insideRoot, out string normPath)
+    {
+        insideRoot = false;
+        normPath = "";
+        if (string.IsNullOrWhiteSpace(rawPath)) return true;
+        if (rawPath.IndexOf('\0') >= 0) return false;
+        try
+        {
+            var full = Path.GetFullPath(rawPath).TrimEnd('\\', '/');
+            insideRoot = full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) && full.Length > rootFull.Length;
+            normPath = insideRoot ? full : "";
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private JournalScanProtection CollectTransactionProtectedBackups(string rootFull, JournalScanProtection protection)
     {
         var protectAll = protection.ProtectAll;
@@ -378,18 +397,21 @@ internal sealed class PluginHost
                         protectAll = true;
                         continue;
                     }
-                    if (!string.IsNullOrWhiteSpace(tx.BackupDir))
+                    if (!TryResolveJournalPath(tx.BackupDir, rootFull, out var backupInside, out var norm))
                     {
-                        var norm = Path.GetFullPath(tx.BackupDir).TrimEnd('\\', '/');
-                        if (norm.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                            protection.ProtectedBackups.Add(norm);
+                        App.Log($"插件: 保护扫描发现事务日志备份路径无效 {Path.GetFileName(txPath)}，保留回滚副本与暂存");
+                        protectAll = true;
+                        continue;
                     }
-                    if (!string.IsNullOrWhiteSpace(tx.StagingDir))
+                    if (backupInside) protection.ProtectedBackups.Add(norm);
+
+                    if (!TryResolveJournalPath(tx.StagingDir, rootFull, out var stageInside, out var normStage))
                     {
-                        var normStage = Path.GetFullPath(tx.StagingDir).TrimEnd('\\', '/');
-                        if (normStage.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-                            protection.ProtectedStaging.Add(normStage);
+                        App.Log($"插件: 保护扫描发现事务日志暂存路径无效 {Path.GetFileName(txPath)}，保留回滚副本与暂存");
+                        protectAll = true;
+                        continue;
                     }
+                    if (stageInside) protection.ProtectedStaging.Add(normStage);
                 }
                 catch (Exception ex)
                 {
@@ -443,29 +465,29 @@ internal sealed class PluginHost
                 continue;
             }
 
-            string targetFull;
-            try { targetFull = Path.GetFullPath(tx.TargetDir); }
-            catch
+            if (!TryResolveJournalPath(tx.TargetDir, rootFull, out var targetInside, out var targetFull) || !targetInside)
             {
-                App.Log($"插件: 事务日志目标路径无效（已保留现场）{Path.GetFileName(txPath)}");
-                protectAll = true;
-                continue;
-            }
-            if (!targetFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
-            {
-                App.Log($"插件: 事务日志目标路径越界（已保留现场）{Path.GetFileName(txPath)}");
+                App.Log($"插件: 事务日志目标路径无效或越界（已保留现场）{Path.GetFileName(txPath)}");
                 protectAll = true;
                 continue;
             }
 
-            var hasBackupPath = !string.IsNullOrWhiteSpace(tx.BackupDir)
-                && Path.GetFullPath(tx.BackupDir).StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
-            var backupNorm = hasBackupPath ? Path.GetFullPath(tx.BackupDir).TrimEnd('\\', '/') : "";
-            var backupValid = hasBackupPath && Directory.Exists(tx.BackupDir);
+            if (!TryResolveJournalPath(tx.BackupDir, rootFull, out var hasBackupPath, out var backupNorm)
+                || (!string.IsNullOrWhiteSpace(tx.BackupDir) && !hasBackupPath))
+            {
+                App.Log($"插件: 事务日志备份路径无效或越界（已保留现场）{Path.GetFileName(txPath)}");
+                protectAll = true;
+                continue;
+            }
+            var backupValid = hasBackupPath && Directory.Exists(backupNorm);
 
-            var hasStagingPath = !string.IsNullOrWhiteSpace(tx.StagingDir)
-                && Path.GetFullPath(tx.StagingDir).StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
-            var stagingNorm = hasStagingPath ? Path.GetFullPath(tx.StagingDir).TrimEnd('\\', '/') : "";
+            if (!TryResolveJournalPath(tx.StagingDir, rootFull, out var hasStagingPath, out var stagingNorm))
+            {
+                App.Log($"插件: 事务日志暂存路径无效（已保留现场）{Path.GetFileName(txPath)}");
+                if (hasBackupPath) protectedBackups.Add(backupNorm);
+                protectAll = true;
+                continue;
+            }
 
             void ProtectJournalDirs()
             {
@@ -613,7 +635,7 @@ internal sealed class PluginHost
             // 未知阶段：阶段无法判断时保留回滚副本、暂存与事务日志
             App.Log($"插件: 事务日志阶段无法识别（{tx.Phase}，已保留现场）{Path.GetFileName(txPath)}");
             ProtectJournalDirs();
-            if (!hasBackupPath) protectAll = true;
+            protectAll = true;
         }
 
         return new JournalScanProtection(protectedBackups, protectedStaging, protectAll);

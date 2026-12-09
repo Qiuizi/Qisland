@@ -222,19 +222,31 @@ try {
         Assert-ReleaseFromHead $csprojGit $Version $expected
     }
 
-    # 4.8 全部产物与校验生成通过后，原子交付到 releases\（交付失败时自动还原上一套可用产物）
+    # 4.8 全部产物与校验生成通过后，原子交付到 releases\（交付失败时完整回滚上一套；若回滚也失败则保留已校验备份路径）
     New-Item -ItemType Directory -Force releases | Out-Null
     $deliverNames = @($stagedArtifacts | ForEach-Object { Split-Path -Leaf $_ }) + @($sumsName)
+    $backupDirAbs = [IO.Path]::GetFullPath($backupDir)
     if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
     New-Item -ItemType Directory -Force $backupDir | Out-Null
     $backedUp = @()
+    $backupHashes = @{}
+    $newlyCreated = @()
     foreach ($name in $deliverNames) {
         $dst = Join-Path "releases" $name
         if (Test-Path -LiteralPath $dst -PathType Leaf) {
-            Copy-Item -LiteralPath $dst -Destination (Join-Path $backupDir $name) -Force
+            $bak = Join-Path $backupDir $name
+            $origHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
+            Copy-Item -LiteralPath $dst -Destination $bak -Force
+            $bakHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bak).Hash.ToLowerInvariant()
+            if ($bakHash -ne $origHash) { throw "备份旧产物校验失败，已停止交付：$name" }
             $backedUp += $name
+            $backupHashes[$name] = $origHash
+        }
+        else {
+            $newlyCreated += $name
         }
     }
+    $keepBackupDir = $false
     try {
         foreach ($name in $deliverNames) {
             $src = Join-Path $stageDirAbs $name
@@ -246,16 +258,51 @@ try {
             $actualH = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
             if ($actualH -ne $expectedHashes[$leaf]) { throw "交付后哈希校验不一致：$leaf" }
         }
+        $sumsDst = Join-Path "releases" $sumsName
+        $expectedSumsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stageSums).Hash.ToLowerInvariant()
+        $actualSumsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sumsDst).Hash.ToLowerInvariant()
+        if ($actualSumsHash -ne $expectedSumsHash) { throw "交付后校验清单不一致：$sumsName" }
     }
     catch {
+        $deliverErr = $_.Exception.Message
+        $rollbackErrors = @()
+        foreach ($name in $newlyCreated) {
+            $dst = Join-Path "releases" $name
+            if (Test-Path -LiteralPath $dst -PathType Leaf) {
+                try {
+                    Remove-Item -LiteralPath $dst -Force
+                    if (Test-Path -LiteralPath $dst -PathType Leaf) {
+                        $rollbackErrors += "无法移除未完成新增文件 $name"
+                    }
+                }
+                catch {
+                    $rollbackErrors += "移除未完成新增文件 $name 失败：$($_.Exception.Message)"
+                }
+            }
+        }
         foreach ($name in $backedUp) {
             $bak = Join-Path $backupDir $name
             $dst = Join-Path "releases" $name
-            if (Test-Path -LiteralPath $bak -PathType Leaf) {
-                Copy-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $bak -PathType Leaf)) {
+                $rollbackErrors += "缺少备份 $name"
+                continue
+            }
+            try {
+                Copy-Item -LiteralPath $bak -Destination $dst -Force
+                $restoredH = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
+                if ($restoredH -ne $backupHashes[$name]) {
+                    $rollbackErrors += "回写 $name 后 SHA-256 与旧备份不一致"
+                }
+            }
+            catch {
+                $rollbackErrors += "回写 $name 失败：$($_.Exception.Message)"
             }
         }
-        throw
+        if ($rollbackErrors.Count -gt 0) {
+            $keepBackupDir = $true
+            throw "交付失败（$deliverErr），且回滚旧产物失败（$($rollbackErrors -join '; ')）；上一套已校验备份完整保留在：$backupDirAbs"
+        }
+        throw "交付失败（$deliverErr），已完整回滚上一套产物"
     }
 
     $zip = "releases\$zipName"
@@ -269,7 +316,7 @@ catch {
 }
 finally {
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ((-not $keepBackupDir) -and (Test-Path -LiteralPath $backupDir)) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($DryRun) {
     Restore-Csproj

@@ -1468,6 +1468,7 @@ internal static class Program
         public bool AcceptUac { get; set; } = true;
         public bool DenyTaskDelete { get; set; }
         public bool DenyRunDelete { get; set; }
+        public bool DenyStateWrite { get; set; }
         public int UacPromptCount { get; set; }
 
         public static string BuildTaskXml(string exe) =>
@@ -1483,7 +1484,13 @@ internal static class Program
         public string TaskXmlTempPath => Path.Combine(dataDir, "autostart-task.xml");
         public bool FileExists(string path) => state.ExistingFiles.Contains(path) || state.FileContents.ContainsKey(path);
         public string? ReadFile(string path) => state.FileContents.TryGetValue(path, out var v) ? v : null;
-        public void WriteFile(string path, string content) { state.ExistingFiles.Add(path); state.FileContents[path] = content; }
+        public void WriteFile(string path, string content)
+        {
+            if (state.DenyStateWrite && string.Equals(path, StatePath, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("simulated autostart.state write failure");
+            state.ExistingFiles.Add(path);
+            state.FileContents[path] = content;
+        }
         public void WriteUnicodeBomFile(string path, string content) { state.ExistingFiles.Add(path); state.FileContents[path] = content; }
         public void DeleteFile(string path) { state.ExistingFiles.Remove(path); state.FileContents.Remove(path); }
         public string? ReadRunValue() => state.RunValue;
@@ -1711,6 +1718,31 @@ internal static class Program
             && AutostartOffPolicy.StateFor(state.FileContents[stateFile], exeA) != PerInstallAutostartFlag.Disabled,
             "Run 删除失败时保持 Enabled=True 且不误记 Disabled");
         state.DenyRunDelete = false;
+
+        // 5e. 开启自启时写 autostart.state 失败：绝不能遗留新建且无效的 Task / Run（否则 --autostart 仍被旧关闭记录拦下）
+        state.FileContents.Clear();
+        state.ExistingFiles.Remove(stateFile);
+        state.RunValue = null;
+        state.TaskXml = null;
+        state.AcceptUac = true;
+        Assert(a.Set(false).Ok && a.IsExplicitlyDisabledForCurrent(), "5e 前置：A 已记入关闭状态");
+        state.DenyStateWrite = true;
+        var resTaskSaveFail = a.Set(true);
+        Assert(!resTaskSaveFail.Ok && !resTaskSaveFail.Enabled && !resTaskSaveFail.TaskActive && !a.TaskOk() && !a.RunOk()
+            && a.IsExplicitlyDisabledForCurrent(),
+            "开启计划任务时写 autostart.state 失败：回滚新建任务且 Enabled=False，不遗留无效任务");
+        state.AcceptUac = false;
+        var resRunSaveFail = a.Set(true);
+        Assert(!resRunSaveFail.Ok && !resRunSaveFail.Enabled && !resRunSaveFail.RunActive && !a.RunOk() && state.RunValue == null
+            && a.IsExplicitlyDisabledForCurrent(),
+            "开启 Run 回退时写 autostart.state 失败：回滚新建 Run 项且 Enabled=False，不遗留无效 Run");
+        state.DenyStateWrite = false;
+        // 即使旧版全局 autostart.off 仍在，A 再次开启并写入 on|A 后，--autostart 也不再被旧全局标记拦截
+        state.FileContents[legacyOffFile] = exeA + "\r\n";
+        state.ExistingFiles.Add(legacyOffFile);
+        var resReEnableOk = a.Set(true);
+        Assert(resReEnableOk.Ok && resReEnableOk.Enabled && a.RunOk() && !a.IsExplicitlyDisabledForCurrent(),
+            "解除阻塞重新开启后，on|A 落盘成功且 --autostart 不再被遗留 autostart.off 拦截");
     }
 
     private static byte[] MakeValidAppZip(string version, bool selfContained, bool extraJunk = false, string? customEntryName = null, int zeroFileMb = 0)
@@ -1954,18 +1986,24 @@ internal static class Program
                         return Task.FromResult(resp);
                     }
                 };
+                var helperProcesses = new List<Process>();
                 var upd = new Updater(store, new HttpClient(apiHandler), () => quitCalled = true, new HttpClient(dlHandler), appDir, dataDir,
                     currentVersion: "1.0.0", selfContained: isFull, releasesApiUrl: "https://api.test/releases", mirrors: ["https://mirror.test/"],
                     isAppDirWritable: _ => true, openUrl: _ => { },
-                    startUpdater: (_, from, target, _, _, ver, _, _, _) =>
+                    startUpdater: (_, from, target, _, _, ver, manifestFile, _, updateId) =>
                     {
                         startArgs = $"{ver}|{File.Exists(Path.Combine(from, "hostfxr.dll"))}|{target}";
-                        return Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!;
+                        var ackFile = Updater.UpdaterAckPath(Path.GetDirectoryName(manifestFile)!, updateId);
+                        File.WriteAllText(ackFile, $"qisland-update-ack/1|{updateId}|9999|{target}", Encoding.UTF8);
+                        var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"Start-Sleep -Milliseconds 1500\"") { CreateNoWindow = true })!;
+                        helperProcesses.Add(p);
+                        return p;
                     },
                     dispatch: a => a());
                 Assert(WaitWithPump(upd.Check(manual: false)), $"合法 {(isFull ? "full" : "win")} 检查成功");
                 upd.Open(store.Get("update")!);
                 WaitWithPump(upd.LastInstallTask!);
+                foreach (var hp in helperProcesses) { try { if (!hp.HasExited) hp.Kill(); hp.Dispose(); } catch { } }
                 Assert(quitCalled && startArgs.StartsWith($"{realVer}|{isFull}|", StringComparison.Ordinal),
                     $"合法 {(isFull ? "full-x64" : "win-x64")} 通过 SHA-256 校验与镜像兼容后启动替换并请求退出: {startArgs}");
             }
@@ -2318,7 +2356,7 @@ internal static class Program
                     Assert(!quitZip7 && cardZip7.Kind == Qisland.Core.ActivityKind.Error && cardZip7.Body.Contains("7"),
                         "ZIP 辅助进程提前以 7 退出时绝不调用退出，卡片转为 Error 并报出退出码: " + cardZip7.Body);
 
-                    // 7d. 退出后 Setup 失败（setup-handoff.json + setup-result.txt）在下次启动显示真实结果
+                    // 7d. 退出后 Setup 失败（setup-handoff.json + setup-result.txt）与状态区分矩阵
                     var handoffTmp = Updater.UpdateTempFor(appExit7);
                     Directory.CreateDirectory(handoffTmp);
                     var resFile = Path.Combine(handoffTmp, "setup-result.txt");
@@ -2332,6 +2370,169 @@ internal static class Program
                     updPost.ReportPendingSetupOutcome(setupFailedArg: true);
                     Assert(stPostFail.Get("update")?.Kind == Qisland.Core.ActivityKind.Error && !File.Exists(Path.Combine(handoffTmp, "setup-handoff.json")),
                         "应用退出后 Setup 失败在重启时于岛上展示真实失败状态并清理交接记录");
+
+                    // 7e. Setup / ZIP 子进程未发接手确认即以 0 退出 -> 绝不退出，卡片报 Error
+                    {
+                        var stNoopSetup = new ActivityStore();
+                        var quitNoopSetup = false;
+                        var uNoopSetup = new Updater(stNoopSetup,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                            () => quitNoopSetup = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeSetupBytes) }; r.Content.Headers.ContentLength = fakeSetupBytes.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            startSetupAttempt: (_, _, _, _) => Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!);
+                        WaitWithPump(uNoopSetup.Check(manual: false));
+                        uNoopSetup.Open(stNoopSetup.Get("update")!);
+                        WaitWithPump(uNoopSetup.LastInstallTask!);
+                        Assert(!quitNoopSetup && stNoopSetup.Get("update")?.Kind == Qisland.Core.ActivityKind.Error,
+                            "Setup 子进程以 0 退出但无接手确认与结果时：绝不退出旧应用，卡片报 Error");
+
+                        var stNoopZip = new ActivityStore();
+                        var quitNoopZip = false;
+                        var uNoopZip = new Updater(stNoopZip,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(portableV) }) }),
+                            () => quitNoopZip = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) }; r.Content.Headers.ContentLength = winZip.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: "1.0.0", selfContained: false,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            startUpdater: (_, _, _, _, _, _, _, _, _) => Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0") { CreateNoWindow = true })!,
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(false, null));
+                        WaitWithPump(uNoopZip.Check(manual: false));
+                        uNoopZip.Open(stNoopZip.Get("update")!);
+                        WaitWithPump(uNoopZip.LastInstallTask!);
+                        Assert(!quitNoopZip && stNoopZip.Get("update")?.Kind == Qisland.Core.ActivityKind.Error,
+                            "ZIP 辅助进程以 0 退出但无接手确认与结果时：绝不退出旧应用，卡片报 Error");
+                    }
+
+                    // 7f. 超过 600ms（约 800ms）后以 7 退出且无结果文件 -> 同样拦截，绝不调用 _quit
+                    {
+                        var stSlowSetup7 = new ActivityStore();
+                        var quitSlowSetup7 = false;
+                        var uSlowSetup7 = new Updater(stSlowSetup7,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                            () => quitSlowSetup7 = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeSetupBytes) }; r.Content.Headers.ContentLength = fakeSetupBytes.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            startSetupAttempt: (_, _, _, _) => Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"Start-Sleep -Milliseconds 800; exit 7\"") { CreateNoWindow = true })!,
+                            handoffTimeout: TimeSpan.FromSeconds(5));
+                        WaitWithPump(uSlowSetup7.Check(manual: false));
+                        uSlowSetup7.Open(stSlowSetup7.Get("update")!);
+                        WaitWithPump(uSlowSetup7.LastInstallTask!);
+                        Assert(!quitSlowSetup7 && stSlowSetup7.Get("update")?.Kind == Qisland.Core.ActivityKind.Error && stSlowSetup7.Get("update")!.Body.Contains("7"),
+                            "Setup 超过 500ms 后以 7 退出（无结果文件）：仍留在旧实例并报错: " + stSlowSetup7.Get("update")!.Body);
+
+                        var stSlowZip7 = new ActivityStore();
+                        var quitSlowZip7 = false;
+                        var uSlowZip7 = new Updater(stSlowZip7,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(portableV) }) }),
+                            () => quitSlowZip7 = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(winZip) }; r.Content.Headers.ContentLength = winZip.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: "1.0.0", selfContained: false,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            startUpdater: (_, _, _, _, _, _, _, _, _) => Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"Start-Sleep -Milliseconds 800; exit 7\"") { CreateNoWindow = true })!,
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(false, null),
+                            handoffTimeout: TimeSpan.FromSeconds(5));
+                        WaitWithPump(uSlowZip7.Check(manual: false));
+                        uSlowZip7.Open(stSlowZip7.Get("update")!);
+                        WaitWithPump(uSlowZip7.LastInstallTask!);
+                        Assert(!quitSlowZip7 && stSlowZip7.Get("update")?.Kind == Qisland.Core.ActivityKind.Error && stSlowZip7.Get("update")!.Body.Contains("7"),
+                            "ZIP 辅助进程超过 600ms 后以 7 退出（无结果文件）：仍留在旧实例并报错: " + stSlowZip7.Get("update")!.Body);
+                    }
+
+                    // 7g. 慢（约 800ms）但发出了本尝试独有的 ACK 且仍在运行 -> 正常交接 _quit；同时重复点击、取消提权及重启中/尝试绑定结果均正确区分
+                    {
+                        var stSlowOk = new ActivityStore();
+                        var quitSlowOk = false;
+                        var startInvocations = 0;
+                        Process? slowProc = null;
+                        var uSlowOk = new Updater(stSlowOk,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                            () => quitSlowOk = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeSetupBytes) }; r.Content.Headers.ContentLength = fakeSetupBytes.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            startSetupAttempt: (_, dir, attemptId, ackPath) =>
+                            {
+                                startInvocations++;
+                                var script = $"Start-Sleep -Milliseconds 800\n$d = [IO.Path]::GetDirectoryName('{ackPath.Replace("'", "''")}')\n[IO.Directory]::CreateDirectory($d) | Out-Null\n[IO.File]::WriteAllText('{ackPath.Replace("'", "''")}', \"Format=qisland-setup-ack/1`nAttemptId={attemptId}`nAppDir={dir.Replace("'", "''")}\")\nStart-Sleep -Milliseconds 1500\n";
+                                var enc = UpdateScript.Encode(script);
+                                slowProc = Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -EncodedCommand {enc}") { CreateNoWindow = true })!;
+                                return slowProc;
+                            },
+                            handoffTimeout: TimeSpan.FromSeconds(5));
+                        WaitWithPump(uSlowOk.Check(manual: false));
+                        var cardSlow = stSlowOk.Get("update")!;
+                        uSlowOk.Open(cardSlow);
+                        uSlowOk.Open(cardSlow); // 重复点击在 _busy 期间必须被防重
+                        WaitWithPump(uSlowOk.LastInstallTask!);
+                        try { if (slowProc != null && !slowProc.HasExited) slowProc.Kill(); slowProc?.Dispose(); } catch { }
+                        Assert(quitSlowOk && startInvocations == 1, "慢但真实的安装程序收到唯一 ACK 后正确完成交接，且重复点击只触发 1 次");
+
+                        // Setup 仍在运行时重启启动：保留交接记录，显示 Running，不提前消费或误报失败；遇到其他尝试旧结果也不误覆盖
+                        var runningHandoffDir = Updater.UpdateTempFor(appExit7);
+                        var resPath7g = Path.Combine(runningHandoffDir, "setup-result.txt");
+                        Directory.CreateDirectory(runningHandoffDir);
+                        File.WriteAllText(Path.Combine(runningHandoffDir, "setup-handoff.json"),
+                            JsonSerializer.Serialize(new { Tag = setupTag, TargetVersion = setupVer, PreviousVersion = "5.2.0", ResultFile = resPath7g, StartedUtc = DateTimeOffset.UtcNow, AttemptId = "att-cur-123", AppDir = appExit7, SetupPid = 424242, IsRepairSetup = true }));
+                        File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-old-999\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=ok\n");
+                        var stRunning = new ActivityStore();
+                        var uRunning = new Updater(stRunning, new HttpClient(new MockUpdateHandler()), () => { }, new HttpClient(new MockUpdateHandler()),
+                            appExit7, dataExit7, currentVersion: "5.2.0", selfContained: true, dispatch: a => a(),
+                            detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            isProcessAlive: pid => pid == 424242);
+                        uRunning.ReportPendingSetupOutcome();
+                        Assert(uRunning.LastPendingOutcomeState == "running" && stRunning.Get("update")?.Kind == Qisland.Core.ActivityKind.Running
+                            && File.Exists(Path.Combine(runningHandoffDir, "setup-handoff.json")),
+                            "Setup 仍在运行且仅有旧尝试结果时：忽略过期结果、保留交接记录、状态为仍在运行");
+
+                        // 写入匹配 AttemptId 的仅卸载器回滚结果 -> 不得声称原程序保持不变
+                        File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-cur-123\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=rolled-back-uninstaller-only\n");
+                        var stPartialRb = new ActivityStore();
+                        var uPartialRb = new Updater(stPartialRb, new HttpClient(new MockUpdateHandler()), () => { }, new HttpClient(new MockUpdateHandler()),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true, dispatch: a => a(),
+                            detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            isProcessAlive: _ => false);
+                        uPartialRb.ReportPendingSetupOutcome(setupFailedArg: true);
+                        var partialBody = stPartialRb.Get("update")?.Body ?? "";
+                        Assert(uPartialRb.LastPendingOutcomeState == "rolled-back-uninstaller-only"
+                            && partialBody.Contains("程序文件已被覆盖") && !partialBody.Contains("原程序、卸载入口"),
+                            "仅恢复旧卸载器但覆盖了程序文件时如实报告部分状态，绝不声称原程序保持不变: " + partialBody);
+
+                        // 写入匹配 AttemptId 的修复成功 -> 区分修复成功
+                        File.WriteAllText(Path.Combine(runningHandoffDir, "setup-handoff.json"),
+                            JsonSerializer.Serialize(new { Tag = setupTag, TargetVersion = setupVer, PreviousVersion = setupVer, ResultFile = resPath7g, StartedUtc = DateTimeOffset.UtcNow, AttemptId = "att-ok-1", AppDir = appExit7, SetupPid = 424242, IsRepairSetup = true }));
+                        File.WriteAllText(resPath7g, $"Format=qisland-setup-result/2\nAttemptId=att-ok-1\nAppDir={appExit7}\nVersion={setupVer}\nOutcome=ok\n");
+                        var stRepaired = new ActivityStore();
+                        var uRepaired = new Updater(stRepaired, new HttpClient(new MockUpdateHandler()), () => { }, new HttpClient(new MockUpdateHandler()),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true, dispatch: a => a(),
+                            detectSetupInstall: _ => new Updater.SetupInstallStatus(true, setupVer),
+                            isProcessAlive: _ => false);
+                        uRepaired.ReportPendingSetupOutcome();
+                        Assert(uRepaired.LastPendingOutcomeState == "repaired" && (stRepaired.Get("update")?.Title.Contains("修复成功") ?? false),
+                            "正确区分卸载器修复成功与程序更新成功");
+
+                        // UAC 取消（1223）
+                        var stUac = new ActivityStore();
+                        var quitUac = false;
+                        var uUac = new Updater(stUac,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentReleaseJson) }) }),
+                            () => quitUac = true,
+                            new HttpClient(new MockUpdateHandler { Handler = (_, _) => { var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeSetupBytes) }; r.Content.Headers.ContentLength = fakeSetupBytes.Length; return Task.FromResult(r); } }),
+                            appExit7, dataExit7, currentVersion: setupVer, selfContained: true,
+                            releasesApiUrl: "https://api.test/releases", mirrors: [], isAppDirWritable: _ => true, openUrl: _ => { },
+                            dispatch: a => a(), detectSetupInstall: _ => new Updater.SetupInstallStatus(true, null),
+                            startSetupAttempt: (_, _, _, _) => throw new System.ComponentModel.Win32Exception(1223));
+                        WaitWithPump(uUac.Check(manual: false));
+                        uUac.Open(stUac.Get("update")!);
+                        WaitWithPump(uUac.LastInstallTask!);
+                        Assert(!quitUac && stUac.Get("update")?.Kind == Qisland.Core.ActivityKind.Error && stUac.Get("update")!.Body.Contains("取消"),
+                            "取消安装提权后留在旧版本并明确提示取消");
+                    }
                 }
 
                 // 未来新版本（1.0.0 -> 5.2.1）：Setup 安装优先用 Setup.exe，便携版仍优先用 ZIP
@@ -2769,7 +2970,7 @@ internal static class Program
                         && Directory.GetFiles(Path.Combine(tmpTxLock, "plugins"), ".tx-*.json").Length == 0,
                         "事务日志解锁后重启恢复完成一致提交并清理旧备份与日志");
 
-                    // 损坏的 .tx-*.json：同样必须保留日志、旧备份与暂存
+                    // 损坏的 .tx-*.json（语法损坏 & 可解析但 BackupDir / StagingDir 含非法路径字符）：同样必须保留现场且不抛异常阻断其他正常插件加载
                     var tmpTxBad = Path.Combine(tmp, "tx-corrupt");
                     Directory.CreateDirectory(Path.Combine(tmpTxBad, "plugins"));
                     File.WriteAllBytes(Path.Combine(tmpTxBad, "plugins-state.json"), snapOldState!);
@@ -2784,6 +2985,47 @@ internal static class Program
                         && Directory.GetDirectories(Path.Combine(tmpTxBad, "plugins"), ".staging-*").Length == 1
                         && Directory.GetFiles(Path.Combine(tmpTxBad, "plugins"), ".tx-*.json").Length == 1,
                         "事务日志内容损坏时：保留旧备份、暂存目录与日志，绝不盲目删掉");
+
+                    // 2G. 可解析但字段含非法路径字符 / 越界路径（BackupDir / StagingDir），且同目录有另一正常插件：Reload 不抛异常、正常插件可用、损坏现场保留
+                    foreach (var badKind in new[] { "BackupDirInvalidChars", "StagingDirInvalidChars" })
+                    {
+                        var tmpFieldBad = Path.Combine(tmp, "tx-badfield-" + badKind);
+                        Directory.CreateDirectory(Path.Combine(tmpFieldBad, "plugins"));
+                        File.WriteAllBytes(Path.Combine(tmpFieldBad, "plugins-state.json"), snapOldState!);
+                        CopyDirectory(snapTargetDir!, Path.Combine(tmpFieldBad, "plugins", id), []);
+                        CopyDirectory(snapBackupDir!, Path.Combine(tmpFieldBad, "plugins", txLockBName), []);
+                        Directory.CreateDirectory(Path.Combine(tmpFieldBad, "plugins", ".staging-keep5678"));
+                        // 同目录下另一个正常独立插件
+                        var healthyDir = Path.Combine(tmpFieldBad, "plugins", "healthy-coexist-plugin");
+                        Directory.CreateDirectory(healthyDir);
+                        File.WriteAllText(Path.Combine(healthyDir, "plugin.json"),
+                            """{"id":"healthy-coexist-plugin","name":"Healthy","version":"1.0.0","author":"tester","description":"coexist","icon":"◈","accent":"#0A84FF","tier":"process","entry":"run.ps1","interval_seconds":60,"permissions":{"domains":[]},"card":[{"type":"header","title":"1.0.0","subtitle":"ok","status":"ok"}]}""",
+                            new UTF8Encoding(false));
+                        File.WriteAllText(Path.Combine(healthyDir, "run.ps1"), "# ok\n", new UTF8Encoding(false));
+                        var journalBadObj = new Dictionary<string, object?>
+                        {
+                            ["Id"] = id,
+                            ["NewVersion"] = "2.0.0",
+                            ["TargetDir"] = Path.Combine(tmpFieldBad, "plugins", id),
+                            ["BackupDir"] = badKind == "BackupDirInvalidChars" ? Path.Combine(tmpFieldBad, "plugins", "bad\0backup<name>") : Path.Combine(tmpFieldBad, "plugins", txLockBName),
+                            ["StagingDir"] = badKind == "StagingDirInvalidChars" ? Path.Combine(tmpFieldBad, "plugins", "bad\0stage|name") : Path.Combine(tmpFieldBad, "plugins", ".staging-keep5678"),
+                            ["Phase"] = "prepared",
+                            ["ContentDigest"] = "dummy",
+                            ["ClearVerifiedInstall"] = false
+                        };
+                        File.WriteAllText(Path.Combine(tmpFieldBad, "plugins", ".tx-badfield.json"),
+                            JsonSerializer.Serialize(journalBadObj), new UTF8Encoding(false));
+
+                        var hostFieldBad = new PluginHost(ui, tmpFieldBad);
+                        hostFieldBad.Reload();
+                        var healthyEntry = hostFieldBad.Find("healthy-coexist-plugin");
+                        Assert(healthyEntry != null && healthyEntry.Manifest.IsValid
+                            && !hostFieldBad.IsCommunityVerified(hostFieldBad.Find(id)!)
+                            && Directory.GetDirectories(Path.Combine(tmpFieldBad, "plugins"), ".backup-*").Length == 1
+                            && Directory.GetDirectories(Path.Combine(tmpFieldBad, "plugins"), ".staging-*").Length == 1
+                            && Directory.GetFiles(Path.Combine(tmpFieldBad, "plugins"), ".tx-*.json").Length == 1,
+                            $"{badKind}: Reload 不因 Path.GetFullPath 抛异常，正常插件照常加载，损坏现场全部保留");
+                    }
                 }
             }
 

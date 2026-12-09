@@ -223,8 +223,11 @@ internal sealed class AutostartService(IAutostartEnv env)
     internal bool IsExplicitlyDisabledForCurrent()
     {
         var stateContent = env.ReadFile(env.StatePath);
-        if (AutostartOffPolicy.StateFor(stateContent, env.ExePath) == PerInstallAutostartFlag.Disabled)
+        var perInstall = AutostartOffPolicy.StateFor(stateContent, env.ExePath);
+        if (perInstall == PerInstallAutostartFlag.Disabled)
             return true;
+        if (perInstall == PerInstallAutostartFlag.Enabled)
+            return false;
         if (env.FileExists(env.LegacyOffFlagPath))
         {
             var (_, legacyEntries) = AutostartOffPolicy.ParseLegacyOffFile(env.ReadFile(env.LegacyOffFlagPath));
@@ -291,11 +294,25 @@ internal sealed class AutostartService(IAutostartEnv env)
     {
         if (on)
         {
+            var hadTaskBefore = TaskOk();
+            var hadRunBefore = RunOk();
             var (taskCreated, uacCancelled) = CreateTaskWithStatus();
             if (taskCreated)
             {
+                if (!TryMarkStateForCurrent(enabled: true) || IsExplicitlyDisabledForCurrent())
+                {
+                    if (!hadTaskBefore && TaskOk())
+                        _ = env.RunElevatedSchtasksWithResult($"/delete /tn \\{TaskName} /f");
+                    var taskNow = TaskOk();
+                    var runNow = RunOk();
+                    var activeNow = taskNow || runNow;
+                    var errMsg = taskNow
+                        ? "无法保存开机自启状态，且清理新建计划任务失败，当前与开关可能不一致"
+                        : "无法保存开机自启状态（原关闭记录仍会拦截自动启动），已取消本次开启";
+                    env.Log("自启开启失败: " + errMsg);
+                    return new(false, Enabled: activeNow, TaskActive: taskNow, RunActive: runNow, UacCancelled: false, errMsg);
+                }
                 _ = SetRun(false);
-                _ = TryMarkStateForCurrent(enabled: true);
                 env.Log("自启：已改为登录计划任务");
                 return new(true, Enabled: true, TaskActive: true, RunActive: RunOk(), UacCancelled: false, "已开启开机自启（登录计划任务）");
             }
@@ -303,7 +320,17 @@ internal sealed class AutostartService(IAutostartEnv env)
             var runOk = SetRun(true);
             if (runOk)
             {
-                _ = TryMarkStateForCurrent(enabled: true);
+                if (!TryMarkStateForCurrent(enabled: true) || IsExplicitlyDisabledForCurrent())
+                {
+                    if (!hadRunBefore && RunOk())
+                        _ = SetRun(false);
+                    var taskNow = TaskOk();
+                    var runNow = RunOk();
+                    var activeNow = taskNow || runNow;
+                    var errMsg = "无法保存开机自启状态（原关闭记录仍会拦截自动启动），未保留无效 Run 启动项";
+                    env.Log("自启开启失败: " + errMsg);
+                    return new(false, Enabled: activeNow, TaskActive: taskNow, RunActive: runNow, UacCancelled: uacCancelled, errMsg);
+                }
                 return new(true, Enabled: true, TaskActive: false, RunActive: true, UacCancelled: uacCancelled,
                     uacCancelled ? "已取消提权，已改为 Run 项开机自启" : "已开启开机自启（Run 项）");
             }

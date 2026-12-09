@@ -112,7 +112,7 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:Gro
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupExtras}"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: CanInstallStageProceed; AfterInstall: MarkFilesInstalled
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
@@ -136,6 +136,8 @@ const
   INVALID_FILE_ATTRIBUTES_U32 = $FFFFFFFF;
   FILE_SHARE_ALL = $00000007;
   FILE_FLAG_BACKUP_SEMANTICS = $02000000;
+  MOVEFILE_REPLACE_EXISTING = $00000001;
+  MOVEFILE_WRITE_THROUGH = $00000008;
   InstallManifestName = 'qisland-files.json';
   AutostartStateName = 'autostart.state';
 
@@ -206,6 +208,13 @@ var
   PreRollbackFileCands: TArrayOfString;
   PreRollbackRegItems: TRegBackupItemList;
   SetupSucceededAll: Boolean;
+  InstallStageAborted: Boolean;
+  AppClosedBySetup: Boolean;
+  FilesInstalledAny: Boolean;
+  HandoffAckWritten: Boolean;
+  PreInstallFailureDetail: String;
+  PreInstallAppExeExisted: Boolean;
+  PreInstallAppExeSha256: String;
   UniqueStageCounter: Integer;
 
 function CreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle;
@@ -234,6 +243,10 @@ function GetFileAttributesW(lpFileName: String): DWORD;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 function GetFinalPathNameByHandleW(hFile: THandle; lpszFilePath: String; cchFilePath, dwFlags: DWORD): DWORD;
   external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
+function MoveFileExW(lpExistingFileName, lpNewFileName: String; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+function GetCurrentProcessId(): DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
 
 function DataDir(): String;
 begin
@@ -419,30 +432,87 @@ end;
 function IsExistingInstallation(): Boolean; forward;
 procedure ResetPreRollbackSnapshot(); forward;
 function PrepareRollbackSnapshotAndVerify(var ErrMsg: String): Boolean; forward;
+function SaveUtf8LinesAtomic(const Dir, TargetPath: String; const Lines: TArrayOfString): Boolean; forward;
+function TrySafeSha256(const FilePath: String; var ShaOut: String): Boolean; forward;
+procedure CleanupPersistentRecoveryDir(const RecDir: String); forward;
+
+procedure WriteSetupHandoffAck();
+var
+  AckPath, AttemptId, DirParam, AckDir: String;
+  Lines: TArrayOfString;
+begin
+  if HandoffAckWritten then Exit;
+  AckPath := Trim(ExpandConstant('{param:QISLAND_HANDOFF_ACK|}'));
+  AttemptId := Trim(ExpandConstant('{param:QISLAND_ATTEMPT|}'));
+  if (AckPath = '') or (AttemptId = '') then Exit;
+  DirParam := NormalizeFullPath(ExpandConstant('{param:DIR|}'));
+  AckDir := ExtractFileDir(AckPath);
+  if AckDir <> '' then ForceDirectories(AckDir);
+  SetArrayLength(Lines, 4);
+  Lines[0] := 'Format=qisland-setup-ack/1';
+  Lines[1] := 'AttemptId=' + AttemptId;
+  Lines[2] := 'AppDir=' + DirParam;
+  Lines[3] := 'SetupPid=' + IntToStr(GetCurrentProcessId());
+  if SaveUtf8LinesAtomic(AckDir, AckPath, Lines) then
+    HandoffAckWritten := True;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  HandoffAckWritten := False;
+  WriteSetupHandoffAck();
+end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  SnapErr: String;
+  SnapErr, AppExePath, ExeSha: String;
+  Canceled: Boolean;
 begin
   Result := '';
   EnteredInstallStep := False;
-  if IsAppRunning() then
+  InstallStageAborted := False;
+  AppClosedBySetup := False;
+  FilesInstalledAny := False;
+  PreInstallFailureDetail := '';
+  PreInstallAppExeExisted := False;
+  PreInstallAppExeSha256 := '';
+  AppExePath := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+  if (AppExePath <> '') and FileExists(AppExePath) then
   begin
-    if not WizardSilent() then
-      if MsgBox(CustomMessage('AppRunning'), mbConfirmation, MB_OKCANCEL) <> IDOK then
-      begin
-        Result := CustomMessage('AppRunning');
-        Exit;
-      end;
-    CloseRunningApp();
+    PreInstallAppExeExisted := True;
+    if TrySafeSha256(AppExePath, ExeSha) then
+      PreInstallAppExeSha256 := ExeSha;
   end;
+
+  WriteSetupHandoffAck();
 
   PreInstallWasExisting := IsExistingInstallation();
   PreInstallEvaluated := True;
   if not PrepareRollbackSnapshotAndVerify(SnapErr) then
   begin
+    { Stop BEFORE closing running app or modifying files when pre-install snapshot/recovery fails }
+    PreInstallFailureDetail := SnapErr;
     Result := SnapErr;
     Exit;
+  end;
+
+  if IsAppRunning() then
+  begin
+    Canceled := False;
+    if not WizardSilent() then
+      if MsgBox(CustomMessage('AppRunning'), mbConfirmation, MB_OKCANCEL) <> IDOK then
+        Canceled := True;
+    if Canceled then
+    begin
+      PreInstallFailureDetail := 'cancelled_by_user';
+      if PreRollbackValid and (PreRollbackPhase = 'snapshot') then
+        CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+      Result := CustomMessage('AppRunning');
+      Exit;
+    end;
+    CloseRunningApp();
+    AppClosedBySetup := True;
   end;
 end;
 
@@ -578,14 +648,24 @@ begin
   end;
 end;
 
+function CanInstallStageProceed(): Boolean;
+begin
+  Result := not InstallStageAborted;
+end;
+
+procedure MarkFilesInstalled();
+begin
+  FilesInstalledAny := True;
+end;
+
 function DidSetupSucceed(): Boolean;
 begin
-  Result := SetupSucceededAll;
+  Result := SetupSucceededAll and (not InstallStageAborted);
 end;
 
 function ShouldRelaunchAfterSilentUpdate(): Boolean;
 begin
-  Result := SetupSucceededAll and (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1');
+  Result := SetupSucceededAll and (not InstallStageAborted) and (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1');
 end;
 
 function ReadUtf8FileText(const Path: String; var Text: String): Boolean;
@@ -667,18 +747,20 @@ begin
   Valid := LineExe <> '';
 end;
 
-procedure AutostartStateSetOurExe(Enable: Boolean);
+function TryAutostartStateSetOurExe(Enable: Boolean): Boolean;
 var
-  StatePath, Exe, Content, Prefix, LineExe: String;
+  StatePath, Exe, Content, Prefix, LineExe, DataDirPath: String;
   Lines, OutLines: TArrayOfString;
   I, OutCount: Integer;
   Already, LineOn, LineValid: Boolean;
 begin
-  StatePath := DataDir() + '\' + AutostartStateName;
+  Result := False;
+  DataDirPath := DataDir();
+  StatePath := DataDirPath + '\' + AutostartStateName;
   Exe := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
   if Exe = '' then Exit;
   if Enable then Prefix := 'on|' else Prefix := 'off|';
-  ForceDirectories(DataDir());
+  if not ForceDirectories(DataDirPath) then Exit;
   SetArrayLength(OutLines, 0);
   OutCount := 0;
   Already := False;
@@ -711,7 +793,7 @@ begin
     SetArrayLength(OutLines, OutCount + 1);
     OutLines[OutCount] := Prefix + Exe;
   end;
-  SaveStringsToUTF8File(StatePath, OutLines, False);
+  Result := SaveUtf8LinesAtomic(DataDirPath, StatePath, OutLines);
 end;
 
 procedure AutostartStateRemoveOurExe();
@@ -946,7 +1028,7 @@ end;
 
 function ShouldWriteRunAutostart(): Boolean;
 begin
-  if PreserveExistingAutostart() then
+  if InstallStageAborted or PreserveExistingAutostart() then
   begin
     Result := False;
     Exit;
@@ -955,18 +1037,22 @@ begin
 end;
 
 { 仅在主动勾选任务（或非静默覆盖）时写入自启选择；静默覆盖升级保留用户当前真实自启设置，并写入新版 autostart.state 绝不写旧版 autostart.off }
-procedure ApplyAutostartChoice();
+function ApplyAutostartChoice(): Boolean;
 begin
+  Result := True;
   if PreserveExistingAutostart() then Exit;
   if WizardIsTaskSelected('autostart') then
   begin
-    AutostartStateSetOurExe(True);
+    Result := TryAutostartStateSetOurExe(True);
   end
   else
   begin
-    AutostartStateSetOurExe(False);
-    RemoveRunValueIfOurs();
-    RemoveLogonTaskIfOurs();
+    Result := TryAutostartStateSetOurExe(False);
+    if Result then
+    begin
+      RemoveRunValueIfOurs();
+      RemoveLogonTaskIfOurs();
+    end;
   end;
 end;
 
@@ -1835,14 +1921,13 @@ begin
   end;
 end;
 
-function SaveAndVerifyUtf8Lines(const FilePath: String; const Lines: TArrayOfString): Boolean;
+function VerifyUtf8LinesMatch(const FilePath: String; const Lines: TArrayOfString): Boolean;
 var
   Expected, Actual: String;
   I: Integer;
 begin
   Result := False;
   if FilePath = '' then Exit;
-  if not SaveStringsToUTF8File(FilePath, Lines, False) then Exit;
   if not ReadUtf8FileText(FilePath, Actual) then Exit;
   Expected := '';
   for I := 0 to GetArrayLength(Lines) - 1 do
@@ -1852,9 +1937,17 @@ begin
   Result := Expected = Actual;
 end;
 
+function SaveAndVerifyUtf8Lines(const FilePath: String; const Lines: TArrayOfString): Boolean;
+begin
+  Result := False;
+  if FilePath = '' then Exit;
+  if not SaveStringsToUTF8File(FilePath, Lines, False) then Exit;
+  Result := VerifyUtf8LinesMatch(FilePath, Lines);
+end;
+
 function SaveUtf8LinesAtomic(const Dir, TargetPath: String; const Lines: TArrayOfString): Boolean;
 var
-  TmpPath, BakPath: String;
+  TmpPath: String;
 begin
   Result := False;
   TmpPath := CreateUniqueStagingPath(Dir, '.qisland-state-tmp-', '.tmp');
@@ -1864,23 +1957,16 @@ begin
     DeleteFile(TmpPath);
     Exit;
   end;
-  BakPath := '';
-  if FileExists(TargetPath) then
+  if MoveFileExW(TmpPath, TargetPath, MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
   begin
-    BakPath := CreateUniqueStagingPath(Dir, '.qisland-state-bak-', '.bak');
-    if BakPath = '' then begin DeleteFile(TmpPath); Exit; end;
-    if not RenameFile(TargetPath, BakPath) then begin DeleteFile(TmpPath); Exit; end;
-  end;
-  if RenameFile(TmpPath, TargetPath) then
-  begin
-    if (BakPath <> '') and FileExists(BakPath) then DeleteFile(BakPath);
-    Result := True;
+    if VerifyUtf8LinesMatch(TargetPath, Lines) then
+      Result := True
+    else
+      Log('SaveUtf8LinesAtomic: post-replace readback mismatch at ' + TargetPath);
   end
   else
   begin
     DeleteFile(TmpPath);
-    if (BakPath <> '') and FileExists(BakPath) and (not FileExists(TargetPath)) then
-      RenameFile(BakPath, TargetPath);
   end;
 end;
 
@@ -2347,7 +2433,8 @@ end;
 
 procedure CleanupPersistentRecoveryDir(const RecDir: String);
 var
-  JournalPath: String;
+  JournalPath, CandPath: String;
+  FindRec: TFindRec;
 begin
   if RecDir = '' then Exit;
   JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
@@ -2356,6 +2443,20 @@ begin
   if (PreRollbackBakMsg <> '') and FileExists(PreRollbackBakMsg) then DeleteFile(PreRollbackBakMsg);
   if (PreRollbackBakManifest <> '') and FileExists(PreRollbackBakManifest) then DeleteFile(PreRollbackBakManifest);
   if FileExists(JournalPath) then DeleteFile(JournalPath);
+  if DirExists(RecDir) and FindFirst(AddBackslash(RecDir) + '.qisland-state-*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          CandPath := AddBackslash(RecDir) + FindRec.Name;
+          DeleteFile(CandPath);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
   if DirExists(RecDir) then RemoveDir(RecDir);
 end;
 
@@ -2871,10 +2972,121 @@ begin
   Result := True;
 end;
 
+function JournalPhaseRank(const PhaseStr: String): Integer;
+begin
+  if PhaseStr = 'rolledback-incomplete' then Result := 4
+  else if PhaseStr = 'postinstall' then Result := 3
+  else if PhaseStr = 'installing' then Result := 2
+  else if PhaseStr = 'snapshot' then Result := 1
+  else Result := 0;
+end;
+
+function QuickParseJournalCandidate(const CandidatePath, ExpectedAppNorm: String; var RankOut: Integer): Boolean;
+var
+  Content, Line, Key, Val, AppIdRead, AppDirRead, PhaseRead: String;
+  Lines: TArrayOfString;
+  I, EqPos: Integer;
+begin
+  Result := False;
+  RankOut := 0;
+  if not ReadUtf8FileText(CandidatePath, Content) then Exit;
+  SplitNonEmptyLines(Content, Lines);
+  if GetArrayLength(Lines) < 22 then Exit;
+  AppIdRead := '';
+  AppDirRead := '';
+  PhaseRead := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[I];
+    EqPos := Pos('=', Line);
+    if EqPos <= 1 then Continue;
+    Key := Copy(Line, 1, EqPos - 1);
+    Val := Copy(Line, EqPos + 1, Length(Line) - EqPos);
+    if (Key = 'Format') and (Val <> 'qisland-recovery/1') then Exit
+    else if Key = 'AppId' then AppIdRead := Val
+    else if Key = 'AppDir' then AppDirRead := UnescapeLineField(Val)
+    else if Key = 'Phase' then PhaseRead := UnescapeLineField(Val);
+  end;
+  if CompareText(AppIdRead, '{#AppIdGuid}') <> 0 then Exit;
+  if not IsSameExePath(AddBackslash(AppDirRead) + '{#AppExe}', AddBackslash(ExpectedAppNorm) + '{#AppExe}') then Exit;
+  RankOut := JournalPhaseRank(PhaseRead);
+  Result := RankOut > 0;
+end;
+
+{ Returns: 1 = JournalPath ready, 0 = no journal or backup found, -1 = found unrecoverable journal leftovers }
+function ResolveRecoveryJournalInDir(const RecDir, ExpectedAppNorm, JournalPath: String; var ErrDetail: String): Integer;
+var
+  FindRec: TFindRec;
+  BestPath, CandPath, LowerName, BestSha, RestoredSha: String;
+  SawStateArtifact: Boolean;
+  BestRank, CandRank: Integer;
+begin
+  Result := 0;
+  ErrDetail := '';
+  if (RecDir = '') or (not DirExists(RecDir)) then Exit;
+  if FileExists(JournalPath) then
+  begin
+    Result := 1;
+    Exit;
+  end;
+
+  BestPath := '';
+  BestRank := 0;
+  SawStateArtifact := False;
+  if FindFirst(AddBackslash(RecDir) + '.qisland-state-*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          SawStateArtifact := True;
+          CandPath := AddBackslash(RecDir) + FindRec.Name;
+          LowerName := Lowercase(FindRec.Name);
+          if (Pos('.qisland-state-bak-', LowerName) = 1) or (Pos('.qisland-state-tmp-', LowerName) = 1) then
+          begin
+            if QuickParseJournalCandidate(CandPath, ExpectedAppNorm, CandRank) then
+            begin
+              if CandRank > BestRank then
+              begin
+                BestRank := CandRank;
+                BestPath := CandPath;
+              end;
+            end;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  if BestPath <> '' then
+  begin
+    if TrySafeSha256(BestPath, BestSha)
+      and CopyFile(BestPath, JournalPath, False)
+      and TrySafeSha256(JournalPath, RestoredSha)
+      and (RestoredSha = BestSha) then
+    begin
+      Log('Recovered interrupted journal file ' + ExtractFileName(BestPath) + ' -> recovery-state.txt');
+      Result := 1;
+      Exit;
+    end;
+    ErrDetail := 'cannot restore verified backup recovery journal: ' + ExtractFileName(BestPath);
+    Result := -1;
+    Exit;
+  end;
+
+  if SawStateArtifact then
+  begin
+    ErrDetail := 'interrupted recovery journal staging/backup files are unreadable';
+    Result := -1;
+  end;
+end;
+
 function PrepareRollbackSnapshotAndVerify(var ErrMsg: String): Boolean;
 var
-  AppNorm, OldExe, OldDat, OldMsg, ErrDetail, RecDir, JournalPath, PersistedPhase: String;
-  OldRoot: Integer;
+  AppNorm, OldExe, OldDat, OldMsg, ErrDetail, RecDir, JournalPath, PersistedPhase, RestoredSha: String;
+  OldRoot, JournalResolve: Integer;
 begin
   Result := True;
   ErrMsg := '';
@@ -2885,7 +3097,16 @@ begin
 
   RecDir := GetPersistentRecoveryDir(AppNorm);
   JournalPath := AddBackslash(RecDir) + 'recovery-state.txt';
-  if (RecDir <> '') and FileExists(JournalPath) then
+  JournalResolve := ResolveRecoveryJournalInDir(RecDir, AppNorm, JournalPath, ErrDetail);
+  if JournalResolve < 0 then
+  begin
+    ResetPreRollbackSnapshot();
+    ErrMsg := FmtMessage(CustomMessage('SnapshotFailed'), [ErrDetail]);
+    Log('Existing interrupted journal artifacts cannot be restored safely: ' + ErrDetail);
+    Result := False;
+    Exit;
+  end;
+  if JournalResolve > 0 then
   begin
     if LoadPersistentRecoverySnapshot(RecDir, AppNorm, PersistedPhase, ErrDetail) then
     begin
@@ -2899,13 +3120,37 @@ begin
           Result := False;
           Exit;
         end;
-        if PreRollbackHadExe and (not FileExists(PreRollbackExe)) and FileExists(PreRollbackBakExe) then
-          CopyFile(PreRollbackBakExe, PreRollbackExe, False);
+        if PreRollbackHadExe and FileExists(PreRollbackBakExe) then
+          if (not FileExists(PreRollbackExe)) or (not (TrySafeSha256(PreRollbackExe, RestoredSha) and (RestoredSha = PreRollbackExeSha256))) then
+          begin
+            if (not CopyFile(PreRollbackBakExe, PreRollbackExe, False))
+              or (not TrySafeSha256(PreRollbackExe, RestoredSha))
+              or (RestoredSha <> PreRollbackExeSha256) then
+            begin
+              ResetPreRollbackSnapshot();
+              ErrDetail := 'failed to restore/verify uninstaller exe from recovery snapshot';
+              ErrMsg := FmtMessage(CustomMessage('SnapshotFailed'), [ErrDetail]);
+              Log(ErrDetail);
+              Result := False;
+              Exit;
+            end;
+          end;
         if PreRollbackHadDat and FileExists(PreRollbackBakDat) then
           if (not FileExists(PreRollbackDat)) or (not ParseAndVerifyDatLog(PreRollbackDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands)) then
           begin
             Log('Restoring corrupted or missing live uninstall log from persisted recovery snapshot before re-install: ' + PreRollbackDat);
-            CopyFile(PreRollbackBakDat, PreRollbackDat, False);
+            if (not CopyFile(PreRollbackBakDat, PreRollbackDat, False))
+              or (not TrySafeSha256(PreRollbackDat, RestoredSha))
+              or (RestoredSha <> PreRollbackDatSha256)
+              or (not ParseAndVerifyDatLog(PreRollbackDat, PreRollbackParsedRaw, PreRollbackParsedStream, PreRollbackNumRecs, PreRollbackCodeCnt, PreRollbackHasLegacy, PreRollbackFileCands)) then
+            begin
+              ResetPreRollbackSnapshot();
+              ErrDetail := 'failed to restore/verify uninstall log from recovery snapshot';
+              ErrMsg := FmtMessage(CustomMessage('SnapshotFailed'), [ErrDetail]);
+              Log(ErrDetail);
+              Result := False;
+              Exit;
+            end;
           end;
         PreInstallOwnedUninstaller := True;
         Log('Adopted persisted recovery snapshot (phase=' + PersistedPhase + ', exe=' + PreRollbackExe + ', hadExe=' + IntToStr(Integer(PreRollbackHadExe)) + ', hadDat=' + IntToStr(Integer(PreRollbackHadDat)) + ')');
@@ -3323,25 +3568,60 @@ end;
 
 procedure WriteSetupResultHint(const TextLine: String);
 var
-  ResultPath: String;
+  ResultPath, ResultDir, AttemptId, AppNorm: String;
+  Lines: TArrayOfString;
 begin
   ResultPath := Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}'));
   if ResultPath = '' then Exit;
-  ForceDirectories(ExtractFileDir(ResultPath));
-  SaveStringToFile(ResultPath, TextLine, False);
+  ResultDir := ExtractFileDir(ResultPath);
+  if ResultDir <> '' then ForceDirectories(ResultDir);
+  AttemptId := Trim(ExpandConstant('{param:QISLAND_ATTEMPT|}'));
+  if AttemptId <> '' then
+  begin
+    AppNorm := NormalizeFullPath(ExpandConstant('{app}'));
+    if AppNorm = '' then AppNorm := NormalizeFullPath(ExpandConstant('{param:DIR|}'));
+    SetArrayLength(Lines, 5);
+    Lines[0] := 'Format=qisland-setup-result/2';
+    Lines[1] := 'AttemptId=' + AttemptId;
+    Lines[2] := 'AppDir=' + AppNorm;
+    Lines[3] := 'Version=' + '{#AppVersion}';
+    Lines[4] := 'Outcome=' + TextLine;
+    if not SaveUtf8LinesAtomic(ResultDir, ResultPath, Lines) then
+      SaveStringsToUTF8File(ResultPath, Lines, False);
+  end
+  else
+  begin
+    SaveStringToFile(ResultPath, TextLine, False);
+  end;
+end;
+
+procedure RelaunchOnSetupFailure();
+var
+  AppExePath: String;
+  DummyCode: Integer;
+begin
+  if (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1') or AppClosedBySetup then
+  begin
+    if Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}')) <> '' then
+    begin
+      AppExePath := ExpandConstant('{app}\{#AppExe}');
+      if FileExists(AppExePath) and (not IsAppRunning()) then
+        Exec(AppExePath, '--setup-failed', '', SW_SHOWNORMAL, ewNoWait, DummyCode);
+    end;
+  end;
 end;
 
 procedure DeinitializeSetup();
 var
-  I, VNum, VCode, DummyCode: Integer;
+  I, VNum, VCode: Integer;
   Item: TRegBackupItem;
-  ManifestPath, ExpectedUninsStr, ExpectedQuietStr, ReadS, ReadUnins, ReadQuiet, FailedItems, PreserveDir, CurSha, AppExePath: String;
+  ManifestPath, ExpectedUninsStr, ExpectedQuietStr, ReadS, ReadUnins, ReadQuiet, FailedItems, PreserveDir, CurSha, AppExePath, NowAppSha: String;
   ReadD: Cardinal;
-  ExeOk, DatOk, RegItemOk, HadQuietBackup, UninsEntryOk, QuietEntryOk, AllRecoveredOk, VLegacy, CleanupOrphanOk: Boolean;
+  ExeOk, DatOk, RegItemOk, HadQuietBackup, UninsEntryOk, QuietEntryOk, AllRecoveredOk, VLegacy, CleanupOrphanOk, AppIntact: Boolean;
   VRaw, VStream: AnsiString;
   VCands: TArrayOfString;
 begin
-  if SetupSucceededAll then
+  if SetupSucceededAll and (not InstallStageAborted) then
   begin
     WriteSetupResultHint('ok');
     CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
@@ -3352,19 +3632,21 @@ begin
   begin
     if PreRollbackValid and (PreRollbackPhase = 'snapshot') then
       CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+    if PreInstallFailureDetail <> '' then
+    begin
+      WriteSetupResultHint('failed|' + PreInstallFailureDetail);
+      RelaunchOnSetupFailure();
+    end;
     Exit;
   end;
 
   if (not PreInstallOwnedUninstaller) or (not PreRollbackValid) then
   begin
-    WriteSetupResultHint('failed|install_did_not_complete');
-    if (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1')
-      and (Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}')) <> '') then
-    begin
-      AppExePath := ExpandConstant('{app}\{#AppExe}');
-      if FileExists(AppExePath) and (not IsAppRunning()) then
-        Exec(AppExePath, '--setup-failed', '', SW_SHOWNORMAL, ewNoWait, DummyCode);
-    end;
+    if PreInstallFailureDetail <> '' then
+      WriteSetupResultHint('failed|' + PreInstallFailureDetail)
+    else
+      WriteSetupResultHint('failed|install_did_not_complete');
+    RelaunchOnSetupFailure();
     Exit;
   end;
 
@@ -3566,7 +3848,19 @@ begin
   begin
     Log('Pre-install rollback verification succeeded: restored files, registry entries, and uninstall entrypoints.');
     CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
-    WriteSetupResultHint('rolled-back');
+    AppExePath := NormalizeFullPath(ExpandConstant('{app}\{#AppExe}'));
+    AppIntact := not FilesInstalledAny;
+    if AppIntact then
+    begin
+      if PreInstallAppExeExisted then
+        AppIntact := (PreInstallAppExeSha256 <> '') and TrySafeSha256(AppExePath, NowAppSha) and (NowAppSha = PreInstallAppExeSha256)
+      else
+        AppIntact := not FileExists(AppExePath);
+    end;
+    if AppIntact then
+      WriteSetupResultHint('rolled-back')
+    else
+      WriteSetupResultHint('rolled-back-uninstaller-only');
   end
   else
   begin
@@ -3586,18 +3880,12 @@ begin
     end;
   end;
 
-  if (ExpandConstant('{param:QISLAND_RELAUNCH|0}') = '1')
-    and (Trim(ExpandConstant('{param:QISLAND_SETUP_RESULT|}')) <> '') then
-  begin
-    AppExePath := ExpandConstant('{app}\{#AppExe}');
-    if FileExists(AppExePath) and (not IsAppRunning()) then
-      Exec(AppExePath, '--setup-failed', '', SW_SHOWNORMAL, ewNoWait, DummyCode);
-  end;
+  RelaunchOnSetupFailure();
 end;
 
 function GetCustomSetupExitCode(): Integer;
 begin
-  if EnteredInstallStep and (not SetupSucceededAll) then
+  if EnteredInstallStep and ((not SetupSucceededAll) or InstallStageAborted) then
     Result := 17
   else
     Result := 0;
@@ -3605,14 +3893,22 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  RecWriteOk: Boolean;
+  RecWriteOk, AutostartOk: Boolean;
 begin
   if CurStep = ssInstall then
   begin
     EnteredInstallStep := True;
     SetupSucceededAll := False;
     if PreInstallOwnedUninstaller and PreRollbackValid then
-      WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'installing', '');
+    begin
+      if not WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'installing', '') then
+      begin
+        InstallStageAborted := True;
+        PreInstallFailureDetail := 'cannot_persist_installing_state';
+        Log('CurStepChanged(ssInstall): failed to persist installing recovery journal; aborting before file copy');
+        Exit;
+      end;
+    end;
     if not PreInstallEvaluated then
     begin
       PreInstallWasExisting := IsExistingInstallation();
@@ -3622,19 +3918,42 @@ begin
   end;
   if CurStep = ssPostInstall then
   begin
+    if InstallStageAborted then
+    begin
+      SetupSucceededAll := False;
+      Exit;
+    end;
     if PreInstallOwnedUninstaller and PreRollbackValid then
-      WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'postinstall', '');
-    ApplyAutostartChoice();
+    begin
+      if not WritePersistentRecoveryJournal(PreRollbackRecoveryDir, 'postinstall', '') then
+      begin
+        SetupSucceededAll := False;
+        PreInstallFailureDetail := 'cannot_persist_postinstall_state';
+        Log('CurStepChanged(ssPostInstall): failed to persist postinstall recovery journal; rolling back with non-zero exit');
+        Exit;
+      end;
+    end;
     RecWriteOk := WriteUninstallerRecord();
     if RecWriteOk then
     begin
-      SetupSucceededAll := True;
-      WriteSetupResultHint('ok');
-      CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+      AutostartOk := ApplyAutostartChoice();
+      if AutostartOk then
+      begin
+        SetupSucceededAll := True;
+        WriteSetupResultHint('ok');
+        CleanupPersistentRecoveryDir(PreRollbackRecoveryDir);
+      end
+      else
+      begin
+        SetupSucceededAll := False;
+        PreInstallFailureDetail := 'cannot_persist_autostart_state';
+        Log('ApplyAutostartChoice failed in ssPostInstall; keeping SetupSucceededAll=False for rollback and non-zero exit code');
+      end;
     end
     else
     begin
       SetupSucceededAll := False;
+      PreInstallFailureDetail := 'cannot_write_uninstaller_record';
       Log('WriteUninstallerRecord failed in ssPostInstall; keeping SetupSucceededAll=False for rollback and non-zero exit code');
     end;
   end;
