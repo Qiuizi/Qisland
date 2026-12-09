@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Reflection;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -11,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Qisland.App;
 using Qisland.Core;
@@ -32,6 +34,17 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        var snapshotArg = Array.IndexOf(args, "--snapshots");
+        if (snapshotArg >= 0)
+        {
+            if (snapshotArg + 1 >= args.Length)
+            {
+                Console.WriteLine("用法: Qisland.App.Tests --snapshots <输出目录>");
+                return 0;
+            }
+            return RunSnapshots(args[snapshotArg + 1]);
+        }
+
         var root = FindRepoRoot();
         var pluginsRepo = FindPluginsRepoRoot(root);
         Console.WriteLine($"[Qisland.App.Tests] RepoRoot = {root}");
@@ -3192,5 +3205,195 @@ internal static class Program
         {
             try { Directory.Delete(tmpSkip, true); } catch { }
         }
+    }
+
+    // ───────────── 离屏快照（--snapshots <目录>，只导出 PNG，不跑其它测试） ─────────────
+
+    private static int RunSnapshots(string dir)
+    {
+        Console.WriteLine($"[Qisland.App.Tests] 快照模式 → {dir}");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            foreach (var look in new[] { Theme.Look.Light, Theme.Look.Dark })
+            {
+                var tag = look.ToString().ToLowerInvariant();
+                Theme.Apply(look);
+                Theme.NotifyThemeChanged();
+                PumpUi();
+                SnapshotSettings(dir, tag);
+                SnapshotTray(dir, tag);
+            }
+            VerifyNoShownSnapshotWindows();
+            Console.WriteLine("APPTEST_SNAPSHOTS_OK");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("SNAPSHOT_FAIL " + ex);
+        }
+        return 0;
+    }
+
+    private static void PumpUi() =>
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+    private static readonly List<Window> SnapshotWindows = [];
+
+    private const double SettingsCardWidth = 744; // DialogKit.Shell：DockPanel 宽 700 + 左右各 22 边距
+
+    private static void SnapshotSettings(string dir, string look)
+    {
+        var app = SharedApp();
+        using var tray = new System.Windows.Forms.ContextMenuStrip();
+        var catsField = typeof(SettingsWindow).GetField("_cats", BindingFlags.NonPublic | BindingFlags.Instance);
+        try
+        {
+            // 只构造、不 Show：SettingsWindow 的 Loaded 会 Activate，离屏 Show 仍会抢走用户当前前台窗口焦点
+            var probe = TrackForSnapshot(new SettingsWindow(app, tray, 0));
+            var cats = catsField?.GetValue(probe) as System.Collections.IList;
+            var count = cats?.Count ?? 0;
+            if (count == 0)
+            {
+                Console.WriteLine($"SNAPSHOT_SETTINGS_FAIL {look}: 读取不到导航分类");
+                return;
+            }
+            var names = new string[count];
+            for (var i = 0; i < count; i++) names[i] = CategoryName(cats![i]!);
+
+            for (var i = 0; i < count; i++)
+            {
+                var prefix = Path.Combine(dir, $"settings-{look}-{i:00}-{SafeFileName(names[i])}");
+                try
+                {
+                    var win = i == 0 ? probe : TrackForSnapshot(new SettingsWindow(app, tray, i));
+                    SnapshotSettingsPage(win, prefix);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"SNAPSHOT_PAGE_FAIL {look} {i:00} {names[i]}: {ex.Message}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SNAPSHOT_SETTINGS_FAIL {look}: {ex.Message}");
+        }
+    }
+
+    private static void SnapshotSettingsPage(SettingsWindow win, string prefix)
+    {
+        if (win.Content is not FrameworkElement root)
+        {
+            Console.WriteLine($"SNAPSHOT_PAGE_FAIL {Path.GetFileName(prefix)}: 读取不到窗口内容");
+            return;
+        }
+        // 整窗图：内容 Grid 固定 500 高，按「500 + 头部」的自然高度排版（不 Show）
+        LayoutOffscreen(root, SettingsCardWidth, double.PositiveInfinity);
+        if (root.ActualWidth < 1 || root.ActualHeight < 1)
+        {
+            Console.WriteLine($"SNAPSHOT_PAGE_FAIL {Path.GetFileName(prefix)}: 离屏排版后尺寸为 {root.ActualWidth}x{root.ActualHeight}，跳过");
+            return;
+        }
+        SavePng(root, prefix + ".png");
+
+        // 右侧 ScrollViewer 的内容：解除视口高度限制后完整渲染
+        var scroll = typeof(SettingsWindow).GetField("_scroll", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(win) as ScrollViewer;
+        if (scroll?.Content is not FrameworkElement body)
+        {
+            Console.WriteLine($"SNAPSHOT_FULL_FAIL {Path.GetFileName(prefix)}: 读取不到右侧内容");
+            return;
+        }
+        var width = body.ActualWidth > 0 ? body.ActualWidth : scroll.ViewportWidth;
+        if (width <= 0) width = scroll.ActualWidth - scroll.Padding.Left - scroll.Padding.Right;
+        if (width <= 0) width = 520;
+        LayoutOffscreen(body, width, double.PositiveInfinity);
+        SavePng(body, prefix + "-full.png", DialogKit.Surface);
+    }
+
+    private static void SnapshotTray(string dir, string look)
+    {
+        var app = SharedApp();
+        try
+        {
+            // 同样只构造、不 Show；直接渲染 Window.Content（TrayControls.xaml 的 Surface 边框）
+            var tc = TrackForSnapshot(new TrayControls(app));
+            if (tc.Content is not FrameworkElement root)
+            {
+                Console.WriteLine($"SNAPSHOT_TRAY_FAIL {look}: 读取不到托盘内容");
+                return;
+            }
+            LayoutOffscreen(root, tc.Width, tc.Height);
+            SavePng(root, Path.Combine(dir, $"tray-{look}.png"));
+
+            tc.ShowMore(app.FoundUpdateTag);
+            LayoutOffscreen(root, tc.Width, tc.Height);
+            SavePng(root, Path.Combine(dir, $"tray-{look}-more.png"));
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SNAPSHOT_TRAY_FAIL {look}: {ex.Message}");
+        }
+    }
+
+    private static T TrackForSnapshot<T>(T window) where T : Window
+    {
+        SnapshotWindows.Add(window);
+        return window;
+    }
+
+    /// <summary>离屏测量 + 排列；高度传 PositiveInfinity 时按内容自然高度排列，全程不依赖 Show()。</summary>
+    private static void LayoutOffscreen(FrameworkElement element, double width, double height)
+    {
+        element.Measure(new Size(width, height));
+        var arrangeWidth = double.IsInfinity(width) ? Math.Max(1, element.DesiredSize.Width) : width;
+        var arrangeHeight = double.IsInfinity(height) ? Math.Max(1, element.DesiredSize.Height) : height;
+        element.Arrange(new Rect(0, 0, Math.Max(1, arrangeWidth), Math.Max(1, arrangeHeight)));
+        element.UpdateLayout();
+    }
+
+    private static void VerifyNoShownSnapshotWindows()
+    {
+        var shown = SnapshotWindows.Where(w => w.IsVisible).Select(w => w.GetType().Name).ToList();
+        var appWindows = System.Windows.Application.Current?.Windows.OfType<Window>().Where(w => w.IsVisible).Select(w => w.GetType().Name).ToList() ?? [];
+        if (shown.Count > 0 || appWindows.Count > 0)
+            Console.WriteLine("SNAPSHOT_WINDOW_LEAK " + string.Join(", ", shown.Concat(appWindows).Distinct()));
+        else
+            Console.WriteLine("SNAPSHOT_WINDOWS_CLEAN: 快照模式没有 Show 任何窗口");
+    }
+
+    private static string CategoryName(object category) =>
+        category.GetType().GetField("Item1")?.GetValue(category) as string ?? "page";
+
+    private static string SafeFileName(string name)
+    {
+        foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        return name;
+    }
+
+    private static void SavePng(FrameworkElement element, string path, Brush? background = null)
+    {
+        var width = Math.Max(1, element.ActualWidth);
+        var height = Math.Max(1, element.ActualHeight);
+        // 背景不改控件属性：在一个 DrawingVisual 里先铺 Surface 色矩形，再用 VisualBrush 叠上控件本身
+        var composed = new DrawingVisual();
+        using (var dc = composed.RenderOpen())
+        {
+            if (background != null) dc.DrawRectangle(background, null, new Rect(0, 0, width, height));
+            dc.DrawRectangle(new VisualBrush(element)
+            {
+                Stretch = Stretch.None,
+                AlignmentX = AlignmentX.Left,
+                AlignmentY = AlignmentY.Top,
+            }, null, new Rect(0, 0, width, height));
+        }
+        var bitmap = new RenderTargetBitmap(
+            Math.Max(1, (int)Math.Ceiling(width * 2)),
+            Math.Max(1, (int)Math.Ceiling(height * 2)),
+            192, 192, PixelFormats.Pbgra32);
+        bitmap.Render(composed);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(path);
+        encoder.Save(file);
     }
 }
