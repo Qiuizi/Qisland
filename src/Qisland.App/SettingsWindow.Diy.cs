@@ -5,6 +5,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Qisland.App.Design;
 using Qisland.Core;
 using Forms = System.Windows.Forms;
 
@@ -38,11 +39,12 @@ public sealed partial class SettingsWindow
 
     private static TextBlock Small(string s, Brush? fg = null) { var t = DialogKit.Text(s, 11.5, FontWeights.Normal, fg ?? DialogKit.Sub); return t; }
 
-    /// <summary>圆形小图标按钮（上移 / 下移 / 删除）。</summary>
+    /// <summary>圆形小图标按钮（上移 / 下移 / 删除）：28×28、R=14，图标按墨迹居中。</summary>
     private static Border IconBtn(string glyph, string tip, Action click, bool enabled = true, Brush? fg = null)
     {
-        var t = new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, FontSize = 11, Foreground = fg ?? DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var b = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Background = Brushes.Transparent, Child = t, ToolTip = tip, Cursor = enabled ? Cursors.Hand : Cursors.Arrow, Opacity = enabled ? 1 : 0.28, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var t = new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, Foreground = fg ?? DialogKit.Fg, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Align.Icon(t, 13);
+        var b = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.Transparent, Child = t, ToolTip = tip, Cursor = enabled ? Cursors.Hand : Cursors.Arrow, Opacity = enabled ? 1 : 0.28, Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         DragList.SetNoDrag(b, true);
         if (enabled)
         {
@@ -57,14 +59,15 @@ public sealed partial class SettingsWindow
     private static Border SlotPicker(CapsuleSlot cur, bool locked, Action<CapsuleSlot> changed)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        var host = new Border { Background = DialogKit.Faint, CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = sp, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
+        var host = new Border { Background = DialogKit.Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
         DragList.SetNoDrag(host, true);
         foreach (var (slot, name) in new[] { (CapsuleSlot.Left, "左"), (CapsuleSlot.Center, "中"), (CapsuleSlot.Right, "右") })
         {
             var on = slot == cur;
             var t = DialogKit.Text(name, 11.5, FontWeights.SemiBold, on ? Brushes.White : DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap; t.HorizontalAlignment = HorizontalAlignment.Center;
-            var c = new Border { Width = 28, Height = 22, CornerRadius = new CornerRadius(6), Background = on ? DialogKit.Accent : Brushes.Transparent, Child = t };
+            var c = new Border { Width = 28, Height = 24, CornerRadius = new CornerRadius(12), Background = on ? DialogKit.Accent : Brushes.Transparent, Child = t };
             t.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(t);
             if (!locked && !on)
             {
                 c.Cursor = Cursors.Hand;
@@ -181,8 +184,11 @@ public sealed partial class SettingsWindow
         var g = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.Children.Add(new TextBlock { Text = "\uE76F", FontFamily = DialogKit.Icons, FontSize = 13, Foreground = DialogKit.Accent, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 6, 0) });
+        var icon = new TextBlock { Text = "\uE76F", FontFamily = DialogKit.Icons, Foreground = DialogKit.Accent, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, DesignMetrics.IconTextGap(11.5, tile: false), 0) };
+        Align.Icon(icon, 11.5);
+        g.Children.Add(icon);
         var t = Small(s); t.TextWrapping = TextWrapping.Wrap; t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
         Grid.SetColumn(t, 1); g.Children.Add(t);
         return g;
     }
@@ -291,7 +297,8 @@ public sealed partial class SettingsWindow
                 case "weather":
                 {
                     var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    var gl = T("\u2600", 12.5, FontWeights.Normal, Theme.Secondary); gl.FontFamily = Theme.Symbols; gl.Margin = new Thickness(0, 1, 5, 0);
+                    var gl = T("\u2600", 12.5, FontWeights.Normal, Theme.Secondary); gl.FontFamily = Theme.Symbols; gl.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
+                    Align.Icon(gl, 13);
                     sp.Children.Add(gl); sp.Children.Add(T("23°", 13, FontWeights.Medium, Theme.Secondary));
                     return sp;
                 }
@@ -324,7 +331,8 @@ public sealed partial class SettingsWindow
                 }
                 case "title":
                 {
-                    var t = new TextBlock { FontFamily = Theme.Text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(10, 0, 10, 1), HorizontalAlignment = HorizontalAlignment.Center };
+                    var t = new TextBlock { FontFamily = Theme.Text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap, Margin = new Thickness(10, 0, 10, 0), HorizontalAlignment = HorizontalAlignment.Center };
+                    Align.Text(t);
                     t.Inlines.Add(new Run("示例曲目") { Foreground = Theme.Primary, FontWeight = FontWeights.SemiBold });
                     t.Inlines.Add(new Run("  示例歌手") { Foreground = Theme.Secondary, FontWeight = FontWeights.Medium });
                     return t;
@@ -371,9 +379,12 @@ public sealed partial class SettingsWindow
         if (place != null) WirePreviewDrag(grid, h, st, items, place);
         var pill = new Border { CornerRadius = new CornerRadius(h / 2), Background = Theme.Pill, Child = grid, SnapsToDevicePixels = true };
         if (Theme.Rim != null) { pill.BorderBrush = Theme.Rim; pill.BorderThickness = new Thickness(1); }
-        pill.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.35, Color = Colors.Black };
         pill.Opacity = Theme.IslandOpacity;
-        return pill;
+        // E2 叠层阴影做成兄弟元素，不再用 DropShadowEffect（避免预览内容被转位图发糊）
+        var shadowHost = new Grid();
+        shadowHost.Children.Add(Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E2, new CornerRadius(h / 2), new Thickness(0), DialogKit.Dark, 1.0));
+        shadowHost.Children.Add(pill);
+        return shadowHost;
     }
 
     // ───────────── 二、展开组件 ─────────────

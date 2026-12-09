@@ -50,7 +50,7 @@ public static class Elevation
                     margin.Left - spread,
                     margin.Top - spread + drop,
                     margin.Right - spread,
-                    margin.Bottom - spread),
+                    margin.Bottom - spread - drop),
             });
         }
 

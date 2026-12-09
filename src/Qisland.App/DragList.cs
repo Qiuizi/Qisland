@@ -4,8 +4,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Shapes;
+using Qisland.App.Design;
 
 namespace Qisland.App;
 
@@ -41,6 +41,7 @@ internal sealed class DragList : Grid
     private double _startY, _pendingY;
     private double[] _tops = [], _pitch = [];
     private FrameworkElement? _active;
+    private FrameworkElement? _dragShadow, _dragSurface;
 
     /// <summary>拖完一行：从第 from 位挪到第 to 位（from != to 时才触发）。</summary>
     public event Action<int, int>? Moved;
@@ -145,7 +146,17 @@ internal sealed class DragList : Grid
             _tops[i] = acc; acc += _pitch[i];
         }
         SetZIndex(row, 10);
-        row.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = 0.35, Color = Colors.Black };
+        // E4 叠层阴影：作为行内不包文字的兄弟层；拖动行本身透明，再垫一层不透明 Surface 让阴影只从边缘露出
+        if (row is Grid host)
+        {
+            // 阴影和垫底 Surface 用同一份 Margin，两层才严格重合、阴影只从 Surface 边缘露出
+            var body = new Thickness(-4, 1, -4, 1);
+            _dragShadow = Elevation.Build(Qisland.Core.Elevation.E4, new CornerRadius(9), body, DialogKit.Dark, 1.0);
+            _dragSurface = new Border { CornerRadius = new CornerRadius(9), Background = DialogKit.Surface, Margin = body, IsHitTestVisible = false };
+            SetColumnSpan(_dragShadow, 99); SetColumnSpan(_dragSurface, 99);
+            host.Children.Insert(0, _dragSurface);
+            host.Children.Insert(0, _dragShadow);
+        }
         row.RenderTransformOrigin = new Point(0.5, 0.5);
         row.RenderTransform = new TransformGroup { Children = { new ScaleTransform(1, 1), new TranslateTransform() } };
         if (Still) { Scale(row).ScaleX = Scale(row).ScaleY = 1.015; row.Opacity = 0.78; }
@@ -255,7 +266,12 @@ internal sealed class DragList : Grid
         if (!row.IsMouseOver) { Fade(hover, 0, 160); Tint(grip, DialogKit.Sub); } else Tint(grip, DialogKit.Fg);
         Animate(t, target, 140, () =>
         {
-            row.Effect = null;
+            if (row is Grid host)
+            {
+                if (_dragShadow != null) host.Children.Remove(_dragShadow);
+                if (_dragSurface != null) host.Children.Remove(_dragSurface);
+            }
+            _dragShadow = _dragSurface = null;
             SetZIndex(row, 0);
             row.BeginAnimation(OpacityProperty, null); row.Opacity = 1;
             foreach (var e in new UIElement[] { _slot, _bar, _dot }) e.Visibility = Visibility.Collapsed;

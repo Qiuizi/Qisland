@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -253,8 +254,10 @@ public sealed partial class SettingsWindow
         };
         if (stateText.Length > 0)
         {
-            var s = DialogKit.Text(stateText, 11, FontWeights.SemiBold, Br(stateColor)); s.TextWrapping = TextWrapping.NoWrap;
-            var sb = new Border { Child = s, CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 2.5, 8, 3), Background = Br(stateColor, 0x1E), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 1, 0, 0) };
+            var s = DialogKit.Text(stateText, 11, FontWeights.SemiBold, Br(stateColor)); s.TextWrapping = TextWrapping.NoWrap; s.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(s);
+            var sb = new Border { Child = s, Background = Br(stateColor, 0x1E), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 1, 0, 0) };
+            Capsule.Apply(sb, DesignMetrics.ControlHeight.XS, leadingIcon: false);
             Grid.SetColumn(sb, 2);
             top.Children.Add(sb);
         }

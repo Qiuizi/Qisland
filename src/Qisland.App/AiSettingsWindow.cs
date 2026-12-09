@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -34,7 +35,8 @@ public sealed class AiSettingsWindow : Window
         var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 520 };
         var head = new Grid();
         head.Children.Add(new TextBlock { Text = "翻译与 AI 设置", FontFamily = Theme.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = _fg });
-        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = _sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Foreground = _sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        Align.Icon(close, 12);
         close.MouseLeftButtonUp += (_, _) => Close();
         head.Children.Add(close);
         sp.Children.Add(head);

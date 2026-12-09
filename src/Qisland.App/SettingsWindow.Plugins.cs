@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 using Forms = System.Windows.Forms;
 
@@ -38,25 +39,38 @@ public sealed partial class SettingsWindow
         var c = l2 ? L2Color : L3Color;
         var fg = ReadableAccent(c);
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        sp.Children.Add(new TextBlock { Text = l2 ? "\uEA18" : "\uE7BA", FontFamily = DialogKit.Icons, FontSize = 10.5, Foreground = Br(fg), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 5, 0) });
+        sp.Children.Add(new TextBlock { Text = l2 ? "\uEA18" : "\uE7BA", FontFamily = DialogKit.Icons, Foreground = Br(fg), VerticalAlignment = VerticalAlignment.Center });
+        Align.Icon((TextBlock)sp.Children[^1], 11);
         var t = DialogKit.Text(l2 ? (compact ? "安全卡片 · L2" : "安全卡片 · L2 · 纯配置") : (compact ? "高级插件 · L3" : "高级插件 · L3 · 未沙箱"), 11, FontWeights.SemiBold, Br(fg));
         t.TextWrapping = TextWrapping.NoWrap;
+        t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
         sp.Children.Add(t);
-        return new Border
+        var badge = new Border
         {
-            Child = sp, CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2.5, 8, 3), Margin = new Thickness(0, 0, 6, 4),
+            Child = sp, Margin = new Thickness(0, 0, 6, 4),
             Background = Br(c, DialogKit.Dark ? (byte)0x22 : (byte)0x1E), BorderBrush = Br(fg, 0x55), BorderThickness = new Thickness(0.8),
             ToolTip = l2 ? "无代码：Qisland 只按 plugin.json 的声明去拉数据、画卡片，只能访问它声明的 ≤3 个 HTTPS 域名" : "会在你的电脑上运行脚本或程序，没有沙箱，只安装你信任来源的插件",
         };
+        Capsule.Apply(badge, DesignMetrics.ControlHeight.XS, leadingIcon: true);
+        return badge;
     }
 
     private static Border Chip(string glyph, string text, Brush? fg = null, Brush? bg = null)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        if (glyph.Length > 0) sp.Children.Add(new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, FontSize = 10, Foreground = fg ?? DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 5, 0) });
+        if (glyph.Length > 0)
+        {
+            sp.Children.Add(new TextBlock { Text = glyph, FontFamily = DialogKit.Icons, Foreground = fg ?? DialogKit.Sub, VerticalAlignment = VerticalAlignment.Center });
+            Align.Icon((TextBlock)sp.Children[^1], 11);
+        }
         var t = DialogKit.Text(text, 11, FontWeights.Medium, fg ?? DialogKit.Sub); t.TextWrapping = TextWrapping.NoWrap;
+        t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
         sp.Children.Add(t);
-        return new Border { Child = sp, CornerRadius = new CornerRadius(7), Padding = new Thickness(7, 2.5, 8, 3), Margin = new Thickness(0, 0, 6, 4), Background = bg ?? DialogKit.Faint };
+        var chip = new Border { Child = sp, Margin = new Thickness(0, 0, 6, 4), Background = bg ?? DialogKit.Faint };
+        Capsule.Apply(chip, DesignMetrics.ControlHeight.XS, leadingIcon: glyph.Length > 0);
+        return chip;
     }
 
     private void PluginsPage(StackPanel p)
@@ -251,8 +265,10 @@ public sealed partial class SettingsWindow
         // 展开：预览 + 参数 + 刷新 / 删除
         var toggle = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left };
         var tt = DialogKit.Text(open ? "收起" : "预览与设置", 11.5, FontWeights.SemiBold, DialogKit.Accent);
+        Align.Text(tt);
         toggle.Children.Add(tt);
-        toggle.Children.Add(new TextBlock { Text = open ? "\uE70E" : "\uE70D", FontFamily = DialogKit.Icons, FontSize = 9, Foreground = DialogKit.Accent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 2, 0, 0) });
+        toggle.Children.Add(new TextBlock { Text = open ? "\uE70E" : "\uE70D", FontFamily = DialogKit.Icons, Foreground = DialogKit.Accent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(DesignMetrics.IconTextGap(11.5, tile: false), 0, 0, 0) });
+        Align.Icon((TextBlock)toggle.Children[^1], 11.5);
         toggle.MouseLeftButtonUp += (_, _) => { _plOpen = open ? null : e.Id; Render(); };
         if (m.IsValid) inner.Children.Add(toggle);
         if (open && m.IsValid) inner.Children.Add(PluginDetail(host, e));

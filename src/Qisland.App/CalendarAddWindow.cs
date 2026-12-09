@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 
 namespace Qisland.App;
 
@@ -26,7 +27,8 @@ public sealed class CalendarAddWindow : Window
         var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 420 };
         var head = new Grid();
         head.Children.Add(new TextBlock { Text = "添加日历订阅", FontFamily = Theme.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = fg });
-        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Foreground = sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        Align.Icon(close, 12);
         close.MouseLeftButtonUp += (_, _) => Close();
         head.Children.Add(close);
         sp.Children.Add(head);
@@ -54,7 +56,7 @@ public sealed class CalendarAddWindow : Window
             var (ok, msg) = await cal.Add(_box.Text);
             _status.Text = msg;
             _ok.IsEnabled = true;
-            if (ok) { _done = true; if (_ok.Child is TextBlock tb) tb.Text = "完成"; }
+            if (ok) { _done = true; if (_ok.Child is TextBlock tb) { tb.Text = "完成"; Align.Text(tb); } }
         }, primary: true);
         _ok.Margin = new Thickness(0, 12, 0, 0); _ok.HorizontalAlignment = HorizontalAlignment.Right;
         sp.Children.Add(_ok);

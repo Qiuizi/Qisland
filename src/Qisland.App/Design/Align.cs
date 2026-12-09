@@ -24,6 +24,7 @@ public static class Align
         public Thickness Base;
         public double TextSize;
         public bool Cjk;
+        public bool BesideUncorrectedText;
     }
 
     private static readonly ConditionalWeakTable<TextBlock, TextState> Texts = new();
@@ -73,27 +74,37 @@ public static class Align
     }
 
     /// <summary>
-    /// 图标（Fluent 字形）按墨迹包围盒居中，并与相邻文字共用同一条参考线。
+    /// 图标（Fluent 字形）按墨迹包围盒居中。相邻文字若已调用 <see cref="Text"/>（默认），
+    /// 它的光学中心已经落在几何中线上，图标就不再叠加文字 nudge；只有旁边文字
+    /// 没有校正时才传 besideUncorrectedText=true 让图标跟它同一条参考线。
     /// textSize 是旁边文字的字号，不是图标自己的字号；cjk 用来选文字的参考线。
     /// </summary>
-    public static void Icon(TextBlock glyph, double textSize, bool cjk = false)
+    public static void Icon(TextBlock glyph, double textSize, bool cjk = false, bool besideUncorrectedText = false)
     {
         if (glyph == null) return;
         if (!Icons.TryGetValue(glyph, out var state))
         {
-            state = new IconState { Base = glyph.Margin, TextSize = textSize, Cjk = cjk };
+            state = new IconState
+            {
+                Base = glyph.Margin,
+                TextSize = textSize,
+                Cjk = cjk,
+                BesideUncorrectedText = besideUncorrectedText,
+            };
             Icons.Add(glyph, state);
             glyph.Loaded += (_, _) =>
             {
-                if (Icons.TryGetValue(glyph, out var s)) ApplyIcon(glyph, s.TextSize, s.Cjk);
+                if (Icons.TryGetValue(glyph, out var s))
+                    ApplyIcon(glyph, s.TextSize, s.Cjk, s.BesideUncorrectedText);
             };
         }
         state.TextSize = textSize;
         state.Cjk = cjk;
-        ApplyIcon(glyph, textSize, cjk);
+        state.BesideUncorrectedText = besideUncorrectedText;
+        ApplyIcon(glyph, textSize, cjk, besideUncorrectedText);
     }
 
-    private static void ApplyIcon(TextBlock glyph, double textSize, bool cjk)
+    private static void ApplyIcon(TextBlock glyph, double textSize, bool cjk, bool besideUncorrectedText)
     {
         if (!Icons.TryGetValue(glyph, out var state)) return;
         var optical = Optical(glyph.Text);
@@ -103,8 +114,8 @@ public static class Align
 
         var (inkX, inkY) = InkOffset(glyph, size);
         var dpi = Dpi(glyph);
-        var nudgeY = DesignMetrics.Snap(
-            NudgeFor(Theme.Text, textSize, cjk) + inkY + optical.dy * size, dpi);
+        var textNudge = besideUncorrectedText ? NudgeFor(Theme.Text, textSize, cjk) : 0;
+        var nudgeY = DesignMetrics.Snap(textNudge + inkY + optical.dy * size, dpi);
         var nudgeX = DesignMetrics.Snap(inkX + optical.dx * size, dpi);
 
         glyph.Margin = new Thickness(
@@ -190,7 +201,7 @@ public static class Align
             0xE753 => (0, -0.02, 1.0),       // 云 / 天气
             0xEA8F => (0, 0.02, 1.0),        // 铃铛
             0xE72B or 0xE76C => (0, 0, 1.0), // 箭头 / 返回 / 雪佛龙
-            0xE823 or 0xE77B => (0, 0, 1.06),// 时钟 / 头像等圆形图标：放大 6% 与方形并排更平衡
+            0xE823 or 0xE77B or 0xE916 => (0, 0, 1.06), // 时钟 / 头像等圆形图标：放大 6% 与方形并排更平衡
             _ => (0, 0, 1.0),
         };
     }

@@ -4,8 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using Qisland.App.Design;
 
 namespace Qisland.App;
 
@@ -46,7 +46,8 @@ public sealed class QrLoginWindow : Window
 
         var head = new Grid();
         head.Children.Add(new TextBlock { Text = title, FontFamily = Theme.Text, FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = fg });
-        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        var close = new TextBlock { Text = "\uE711", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Foreground = sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand };
+        Align.Icon(close, 12);
         close.MouseLeftButtonUp += (_, _) => Close();
         head.Children.Add(close);
         sp.Children.Add(head);
@@ -59,13 +60,17 @@ public sealed class QrLoginWindow : Window
         sp.Children.Add(_status);
         sp.Children.Add(new TextBlock { Text = "只读取作业和截止时间 · 登录状态加密保存在本机", FontFamily = Theme.Text, FontSize = 11, Foreground = sub, Opacity = 0.8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) });
 
-        Content = new Border
+        var card = new Border
         {
             Margin = new Thickness(20), CornerRadius = new CornerRadius(22), Child = sp,
             Background = new SolidColorBrush(dark ? Color.FromRgb(0x1C, 0x1C, 0x1E) : Color.FromRgb(0xF7, 0xF7, 0xF8)),
             BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0, 0, 0)), BorderThickness = new Thickness(1),
-            Effect = new DropShadowEffect { BlurRadius = 28, ShadowDepth = 6, Opacity = 0.35, Color = Colors.Black },
         };
+        // E3 叠层阴影做成卡片的兄弟元素，不再用 DropShadowEffect
+        var stage = new Grid();
+        stage.Children.Add(Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E3, new CornerRadius(22), new Thickness(20), dark, 1.0));
+        stage.Children.Add(card);
+        Content = stage;
         DialogKit.DragFromBlank(this);
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Loaded += (_, _) => _ = Start();

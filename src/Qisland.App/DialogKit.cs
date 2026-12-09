@@ -4,6 +4,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using Qisland.App.Design;
+using Qisland.Core;
 
 namespace Qisland.App;
 
@@ -13,9 +15,8 @@ namespace Qisland.App;
 /// </summary>
 public static class DialogKit
 {
-    private const double CardInset = 20, CardCorner = 18;
-    private const int ShadowLayers = 6;
-    private const double ShadowSpread = 14, ShadowDrop = 4;
+    private const double CardInset = DesignMetrics.Space.Xxl;
+    private const double CardCorner = DesignMetrics.Radius.Sheet;
 
     public static bool Dark =>
         Theme.Pack is { } p ? p.DarkBase :
@@ -48,7 +49,10 @@ public static class DialogKit
         var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
         var titleText = Text(title, 17, FontWeights.SemiBold, Fg);
         head.Children.Add(titleText);
-        var close = new TextBlock { Text = "\uE711", FontFamily = Icons, FontSize = 12, Foreground = Sub, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, Padding = new Thickness(6) };
+        var closeGlyph = new TextBlock { Text = "\uE711", FontFamily = Icons, Foreground = Sub, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        Align.Icon(closeGlyph, 13);
+        var close = new Border { Child = closeGlyph, Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, ToolTip = "关闭" };
+        close.MouseLeftButtonDown += (_, e) => e.Handled = true;
         close.MouseLeftButtonUp += (_, _) => w.Close();
         head.Children.Add(close);
         DockPanel.SetDock(head, Dock.Top);
@@ -63,6 +67,7 @@ public static class DialogKit
         // 改为和岛体同思路的叠层圆角矩形，做成卡片后面的独立兄弟元素，不包住内容；
         // 卡片底色不透明，阴影只会从圆角边缘露出来，不会透进设置内容里。
         Grid? shadow = null;
+        Grid? stage = null;
         if (opaque)
         {
             card.Margin = new Thickness(0);
@@ -72,8 +77,8 @@ public static class DialogKit
         }
         else
         {
-            shadow = BuildShadow();
-            var stage = new Grid();
+            shadow = BuildShadow(Dark);
+            stage = new Grid();
             stage.Children.Add(shadow);
             stage.Children.Add(card);
             w.Content = stage;
@@ -84,8 +89,17 @@ public static class DialogKit
             card.Background = Surface;
             card.BorderBrush = Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
             titleText.Foreground = Fg;
-            close.Foreground = Sub;
+            closeGlyph.Foreground = Sub;
             ApplyWindowResources(w);
+            // 深浅主题的阴影浓度不同：主题切换时重建阴影层，替换 stage 里的旧层（卡片仍是最后一个子元素）
+            if (stage != null && shadow != null)
+            {
+                var old = shadow;
+                var index = stage.Children.IndexOf(old);
+                shadow = BuildShadow(Dark);
+                stage.Children.Remove(old);
+                stage.Children.Insert(index < 0 ? 0 : index, shadow);
+            }
             if (opaque)
             {
                 w.Background = Surface;
@@ -142,31 +156,11 @@ public static class DialogKit
     }
 
     /// <summary>
-    /// 卡片投影：和 IslandWindow 同思路，6 层同心圆角矩形叠出四周均匀的软影。
-    /// 每层比卡片多扩一圈，叠到卡片边缘约 0.14 浓度，再向外 14 DIP 线性变淡，整体下移 4 DIP；
-    /// 观感对标原 DropShadowEffect（BlurRadius 24 / ShadowDepth 4 / Opacity 0.28）的可见边缘。
-    /// 返回的是独立层，不包住设置内容。
+    /// 卡片投影：E3（6 层、扩展 14、下移 4；浅色边缘浓度 0.14，深色按主题取更浓的一档）。
+    /// 返回独立兄弟层，不包住设置内容。
     /// </summary>
-    private static Grid BuildShadow()
-    {
-        var host = new Grid { IsHitTestVisible = false };
-        // 原 DropShadowEffect 的 0.28 是卡片底下的峰值，可见的边缘处约是一半；n 层叠到边缘约 0.14。
-        var perLayer = (byte)Math.Clamp(Math.Round(255 * (1 - Math.Pow(1 - 0.14, 1.0 / ShadowLayers))), 1, 255);
-        var brush = new SolidColorBrush(Color.FromArgb(perLayer, 0, 0, 0));
-        brush.Freeze();
-        for (var i = 0; i < ShadowLayers; i++)
-        {
-            var k = ShadowSpread * (i + 1) / ShadowLayers;
-            host.Children.Add(new Border
-            {
-                Background = brush,
-                CornerRadius = new CornerRadius(CardCorner + k),
-                Margin = new Thickness(CardInset - k, CardInset - k + ShadowDrop, CardInset - k, CardInset - k - ShadowDrop),
-                IsHitTestVisible = false,
-            });
-        }
-        return host;
-    }
+    private static Grid BuildShadow(bool dark) =>
+        Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E3, new CornerRadius(CardCorner), new Thickness(CardInset), dark, dpiScale: 1.0);
 
     internal static void ApplyWindowResources(Window w)
     {
@@ -365,12 +359,15 @@ public static class DialogKit
         return s;
     }
 
-    /// <summary>圆角按钮；primary = 蓝底白字。</summary>
+    /// <summary>真胶囊按钮（H=28、R=14）；primary = 蓝底白字。</summary>
     public static Border Button(string text, Action click, bool primary = false, bool danger = false)
     {
         var t = Text(text, 12.5, FontWeights.SemiBold, primary ? Brushes.White : danger ? Danger : Fg);
         t.TextWrapping = TextWrapping.NoWrap;
-        var b = new Border { Child = t, CornerRadius = new CornerRadius(9), Padding = new Thickness(14, 6, 14, 6), Cursor = Cursors.Hand, Background = primary ? Accent : Faint, Margin = new Thickness(8, 0, 0, 0) };
+        t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
+        var b = new Border { Child = t, Cursor = Cursors.Hand, Background = primary ? Accent : Faint, Margin = new Thickness(8, 0, 0, 0) };
+        Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
         b.MouseEnter += (_, _) => b.Opacity = 0.85;
         b.MouseLeave += (_, _) => b.Opacity = 1;
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (b.IsEnabled) click(); };
@@ -378,13 +375,17 @@ public static class DialogKit
         return b;
     }
 
-    /// <summary>iOS 风格开关：滑块用阻尼弹簧过去（和岛同一套弹簧参数），精简动效时直接跳。</summary>
+    /// <summary>iOS 风格开关：滑块用阻尼弹簧过去（和岛同一套弹簧参数），精简动效时直接跳。滑块垫 E1 阴影。</summary>
     public static Border Switch(bool on, Action<bool> changed)
     {
-        var knob = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 0, 0, 0) };
+        var knob = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Brushes.White };
+        var knobShadow = Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E1, new CornerRadius(9), new Thickness(0), Dark, 1.0);
+        var knobHost = new Grid { Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 0, 0, 0) };
+        knobHost.Children.Add(knobShadow);
+        knobHost.Children.Add(knob);
         var tt = new TranslateTransform(on ? 16 : 0, 0);
-        knob.RenderTransform = tt;
-        var track = new Border { Width = 38, Height = 22, CornerRadius = new CornerRadius(11), Background = on ? Accent : Line, Child = knob, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Tag = on };
+        knobHost.RenderTransform = tt;
+        var track = new Border { Width = 38, Height = 22, CornerRadius = new CornerRadius(11), Background = on ? Accent : Line, Child = knobHost, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Tag = on };
         track.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -410,11 +411,11 @@ public static class DialogKit
         tt.BeginAnimation(TranslateTransform.XProperty, SpringEase.Animation(to, 0.32, 0.72));
     }
 
-    /// <summary>分段选择（单选），返回容器；选中项变蓝。</summary>
+    /// <summary>分段选择（单选），返回容器；选中项变蓝。外框 R=14、内块 R=12，同心。</summary>
     public static Border Segmented(string[] items, int selected, Action<int> changed)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal };
-        var host = new Border { Background = Faint, CornerRadius = new CornerRadius(9), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
+        var host = new Border { Background = Faint, CornerRadius = new CornerRadius(14), Padding = new Thickness(2), Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
         var cells = new List<Border>();
         void Paint(int sel)
         {
@@ -428,7 +429,9 @@ public static class DialogKit
         {
             var idx = i;
             var t = Text(items[i], 12.5, FontWeights.SemiBold, Fg); t.TextWrapping = TextWrapping.NoWrap;
-            var c = new Border { Child = t, CornerRadius = new CornerRadius(7), Padding = new Thickness(12, 4, 12, 5), Cursor = Cursors.Hand };
+            t.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(t);
+            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Height = 24, Padding = new Thickness(10, 0, 10, 0), Cursor = Cursors.Hand };
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; Paint(idx); changed(idx); };
             cells.Add(c);
             sp.Children.Add(c);
@@ -445,7 +448,10 @@ public static class DialogKit
         {
             var idx = i;
             var t = Text(items[i], 11.5, FontWeights.Normal, Sub); t.TextWrapping = TextWrapping.NoWrap;
-            var c = new Border { Child = t, CornerRadius = new CornerRadius(12), Padding = new Thickness(9, 3, 9, 4), Margin = new Thickness(0, 0, 6, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            t.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(t);
+            var c = new Border { Child = t, Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 6, 0) };
+            Capsule.Apply(c, DesignMetrics.ControlHeight.XS, leadingIcon: false);
             c.MouseEnter += (_, _) => { c.Background = Faint; t.Foreground = Fg; };
             c.MouseLeave += (_, _) => { c.Background = Brushes.Transparent; t.Foreground = Sub; };
             c.MouseLeftButtonUp += (_, e) => { e.Handled = true; jump(idx); };
@@ -454,13 +460,14 @@ public static class DialogKit
         return new Border { Child = sp, HorizontalAlignment = HorizontalAlignment.Left };
     }
 
-    /// <summary>可多选的小圆片（星期选择用）。</summary>
+    /// <summary>可多选的小圆片（星期选择用），真胶囊 H=28。</summary>
     public static Border Chip(string text, bool on, Action<bool> changed)
     {
         var t = Text(text, 12.5, FontWeights.SemiBold, on ? Brushes.White : Fg);
         t.HorizontalAlignment = HorizontalAlignment.Center;
-        var b = new Border { Width = 32, Height = 30, CornerRadius = new CornerRadius(15), Background = on ? Accent : Faint, Child = t, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 6, 0), Tag = on };
+        var b = new Border { Width = 32, Height = DesignMetrics.ControlHeight.S, CornerRadius = new CornerRadius(14), Background = on ? Accent : Faint, Child = t, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 6, 0), Tag = on };
         t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
         b.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;

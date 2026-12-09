@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -456,14 +457,17 @@ internal sealed class PluginWorkshopWindow : Window
         _permBar.Children.Clear();
         foreach (var p in PluginAuthoring.BuildPermissionsSummary(m))
         {
-            _permBar.Children.Add(new Border
+            var pt = DialogKit.Text(p, 11, FontWeights.Medium, DialogKit.Sub);
+            pt.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(pt);
+            var chip = new Border
             {
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(7, 3, 8, 3),
                 Margin = new Thickness(0, 0, 6, 4),
                 Background = DialogKit.Faint,
-                Child = DialogKit.Text(p, 11, FontWeights.Medium, DialogKit.Sub),
-            });
+                Child = pt,
+            };
+            Capsule.Apply(chip, DesignMetrics.ControlHeight.XS, leadingIcon: false);
+            _permBar.Children.Add(chip);
         }
 
         if (!m.IsValid)

@@ -2215,8 +2215,15 @@ void Eq<T>(T actual, T expected, string name)
             "DialogKit 的代码里不再挂 DropShadowEffect / BlurEffect / 其他 Effect");
         var shadowAt = dialogKit.IndexOf("stage.Children.Add(shadow);", StringComparison.Ordinal);
         var cardAt = dialogKit.IndexOf("stage.Children.Add(card);", StringComparison.Ordinal);
-        Check(dialogKit.Contains("shadow = BuildShadow();", StringComparison.Ordinal) && shadowAt >= 0 && cardAt > shadowAt,
+        var shadowBuildAt = dialogKit.IndexOf("shadow = BuildShadow(Dark);", StringComparison.Ordinal);
+        Check(shadowBuildAt >= 0 && shadowAt >= 0 && cardAt > shadowAt,
             "卡片阴影是独立兄弟层，不包住设置内容");
+        // 源码契约：BuildShadow 在 Shell 里出现两次（首次建窗 + ApplyChrome 主题切换重建），
+        // 重建之后再执行 stage.Children.Insert(...)，即阴影层被按主题浓度原位替换而不是新加一层。
+        var shadowRebuildAt = shadowBuildAt < 0 ? -1 : dialogKit.IndexOf("shadow = BuildShadow(Dark);", shadowBuildAt + 1, StringComparison.Ordinal);
+        var shadowInsertAt = dialogKit.IndexOf("stage.Children.Insert(", StringComparison.Ordinal);
+        Check(shadowRebuildAt > shadowBuildAt && shadowInsertAt > shadowRebuildAt,
+            "ApplyChrome 在主题切换时按主题浓度重建阴影并原位替换");
         Check(dialogKit.Contains("card.RenderTransform = null;", StringComparison.Ordinal) &&
               dialogKit.Contains("card.Opacity = 1;", StringComparison.Ordinal), "开场动画结束后清掉临时变换并固定不透明");
     }

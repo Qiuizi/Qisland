@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -45,12 +46,15 @@ public sealed partial class SettingsWindow
         p.Children.Add(Card(b));
     }
 
-    /// <summary>可多选的文字圆角片（和分段选择同一套配色）。</summary>
+    /// <summary>可多选的文字胶囊（H=28、R=14，和分段选择同一套配色）。</summary>
     private static Border Pill(string text, bool on, Action<bool> changed)
     {
         var t = DialogKit.Text(text, 12.5, FontWeights.SemiBold, on ? Brushes.White : DialogKit.Fg);
         t.TextWrapping = TextWrapping.NoWrap;
-        var b = new Border { Child = t, CornerRadius = new CornerRadius(9), Padding = new Thickness(12, 4, 12, 5), Margin = new Thickness(6, 0, 0, 0), Background = on ? DialogKit.Accent : DialogKit.Faint, Cursor = Cursors.Hand, Tag = on };
+        t.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(t);
+        var b = new Border { Child = t, Margin = new Thickness(6, 0, 0, 0), Background = on ? DialogKit.Accent : DialogKit.Faint, Cursor = Cursors.Hand, Tag = on };
+        Capsule.Apply(b, DesignMetrics.ControlHeight.S, leadingIcon: false);
         b.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;

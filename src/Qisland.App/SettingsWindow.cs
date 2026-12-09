@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Qisland.App.Design;
 using Qisland.Core;
 using Forms = System.Windows.Forms;
 
@@ -147,11 +148,15 @@ public sealed partial class SettingsWindow : Window
             {
                 var idx = i;
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
-                var glyph = new TextBlock { FontFamily = DialogKit.Icons, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Width = 22 };
+                var iconSize = DesignMetrics.IconSize(13);
+                var glyph = new TextBlock { Text = _cats[i].Glyph, FontFamily = DialogKit.Icons, VerticalAlignment = VerticalAlignment.Center, Width = iconSize + DesignMetrics.IconTextGap(13, tile: false), TextAlignment = TextAlignment.Center };
+                Align.Icon(glyph, 13);
                 sp.Children.Add(glyph);
                 var t = DialogKit.Text(_cats[i].Name, 13, FontWeights.Normal, DialogKit.Fg); t.TextWrapping = TextWrapping.NoWrap;
+                Align.Text(t);
                 sp.Children.Add(t);
-                var b = new Border { Child = sp, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+                var b = new Border { Child = sp, Margin = new Thickness(0, 0, 0, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+                Capsule.Apply(b, DesignMetrics.ControlHeight.M, leadingIcon: true);   // 32 高可点行按 2.4 用真胶囊 R=16
                 b.MouseEnter += (_, _) => { if (idx != _cat) b.Background = DialogKit.Faint; };
                 b.MouseLeave += (_, _) => { if (idx != _cat) b.Background = Brushes.Transparent; };
                 b.MouseLeftButtonUp += (_, _) => { if (_cat == idx) return; _cat = idx; _pendingGroup = null; PaintNav(); Render(); _scroll.ScrollToTop(); };
@@ -235,7 +240,7 @@ public sealed partial class SettingsWindow : Window
 
     private static TextBlock Section(string s) { var t = DialogKit.Text(s, 12, FontWeights.SemiBold, DialogKit.Sub); t.Margin = new Thickness(0, 14, 0, 6); return t; }
 
-    private static Border Card(UIElement child) => new() { Background = DialogKit.Faint, CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 12, 14, 4), Margin = new Thickness(0, 0, 0, 8), Child = child };
+    private static Border Card(UIElement child) => new() { Background = DialogKit.Faint, CornerRadius = new CornerRadius(DesignMetrics.Radius.Card), Padding = new Thickness(14, 12, 14, 4), Margin = new Thickness(0, 0, 0, 8), Child = child };
 
     // ───────────── 托盘镜像 ─────────────
 
@@ -506,6 +511,7 @@ public sealed partial class SettingsWindow : Window
         var v = po.Seconds;
         var val = DialogKit.Text("", 13, FontWeights.SemiBold, DialogKit.Fg);
         val.Width = 66; val.TextAlignment = TextAlignment.Center; val.VerticalAlignment = VerticalAlignment.Center; val.TextWrapping = TextWrapping.NoWrap;
+        Align.Numeric(val);
         void Paint()
         {
             val.Text = Math.Abs(v) < 0.05 ? "0.0 秒" : $"{v:+0.0;-0.0} 秒";
