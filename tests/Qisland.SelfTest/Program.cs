@@ -2271,6 +2271,68 @@ void Eq<T>(T actual, T expected, string name)
             "旧 index 映射表覆盖 0–14 共 15 项");
     }
 }
+// ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────
+{
+    Eq(DesignMetrics.CapsulePadding(36, false), 14.0, "胶囊文字侧内边距 H=36 → 14");
+    Eq(DesignMetrics.CapsulePadding(36, true), 11.0, "胶囊图标侧内边距 H=36 → 11");
+    Eq(DesignMetrics.CapsulePadding(24, false), 10.0, "胶囊文字侧内边距 H=24 → 10");
+    Eq(DesignMetrics.CapsulePadding(28, false), 11.0, "胶囊文字侧内边距 H=28 → 11");
+    Eq(DesignMetrics.CapsulePadding(32, false), 13.0, "胶囊文字侧内边距 H=32 → 13");
+
+    Eq(DesignMetrics.IconTextGap(13, false), 5.0, "字形图标与 13 号文字间距 → 5");
+    Eq(DesignMetrics.IconTextGap(11, false), 4.0, "字形图标与 11 号文字间距 → 4");
+    Eq(DesignMetrics.IconTextGap(13, true), 8.0, "方块图标与 13 号文字间距 → 8");
+    Eq(DesignMetrics.IconSize(13), 14.0, "13 号文字 → 14 号图标");
+    Eq(DesignMetrics.IconSize(12.5), 13.5, "12.5 号文字 → 13.5 号图标");
+    Eq(DesignMetrics.IconSize(11), 12.0, "11 号文字 → 12 号图标");
+
+    Eq(DesignMetrics.Get(Elevation.E0), new ElevationSpec(0, 0, 0, 0, 0), "E0 平铺规格");
+    Eq(DesignMetrics.Get(Elevation.E1), new ElevationSpec(2, 2, 1, 0.16, 0.30), "E1 规格与文档 3.2 一致");
+    Eq(DesignMetrics.Get(Elevation.E2), new ElevationSpec(4, 5, 1.5, 0.14, 0.28), "E2 规格与文档 3.2 一致");
+    Eq(DesignMetrics.Get(Elevation.E3), new ElevationSpec(6, 14, 4, 0.14, 0.28), "E3 规格与文档 3.2 一致");
+    Eq(DesignMetrics.Get(Elevation.E4), new ElevationSpec(8, 16, 4, 0.18, 0.36), "E4 规格与文档 3.2 一致");
+
+    foreach (var level in new[] { Elevation.E1, Elevation.E2, Elevation.E3, Elevation.E4 })
+    {
+        var spec = DesignMetrics.Get(level);
+        var light = DesignMetrics.LayerAlpha(level, false);
+        var dark = DesignMetrics.LayerAlpha(level, true);
+        Check(Math.Abs(1 - Math.Pow(1 - light, spec.N) - spec.ALight) < 0.01,
+            $"{level} 浅色 {spec.N} 层叠加浓度 ≈ {spec.ALight}");
+        Check(Math.Abs(1 - Math.Pow(1 - dark, spec.N) - spec.ADark) < 0.01,
+            $"{level} 深色 {spec.N} 层叠加浓度 ≈ {spec.ADark}");
+    }
+
+    Eq(DesignMetrics.EffectiveLayers(Elevation.E3, 1.0), 6, "E3 @100% → 6 层");
+    Eq(DesignMetrics.EffectiveLayers(Elevation.E2, 1.0), 3, "E2 @100% → 3 层");
+    Eq(DesignMetrics.EffectiveLayers(Elevation.E1, 1.0), 2, "E1 @100% → 2 层");
+    Eq(DesignMetrics.EffectiveLayers(Elevation.E0, 1.0), 0, "E0 → 0 层");
+
+    Eq(DesignMetrics.Concentric(36, 24), (6.0, 12.0), "紧凑态 36 高内嵌 24：inset 6、内圆角 12");
+
+    var e3 = DesignMetrics.Get(Elevation.E3);
+    var layers = new List<(double spread, double drop)>();
+    for (var i = 0; i < e3.N; i++) layers.Add(DesignMetrics.ShadowLayer(i, e3));
+    Check(layers.Zip(layers.Skip(1)).All(p => p.First.spread < p.Second.spread && p.First.drop < p.Second.drop),
+        "阴影层 spread / drop 随层号单调递增");
+    Eq(layers[^1], (e3.S, e3.D), "最后一层正好扩展到 S、下移 D");
+
+    Check(Math.Abs(DesignMetrics.TextNudge(13, false, 1.079, 0.700, 1.330) - (-0.832)) < 1e-9,
+        "拉丁 13 号上移 0.064f");
+    Check(Math.Abs(DesignMetrics.TextNudge(13, true) - (-0.442)) < 1e-9,
+        "中文 13 号上移 0.034f");
+    Check(Math.Abs(DesignMetrics.TextNudge(13, false) - (-0.832)) < 1e-9,
+        "无字体度量时用文档实测常量 0.064");
+
+    Eq(DesignMetrics.Snap(1.2, 2.0), 1.0, "Snap 吸附到物理像素（1.2 → 1.0）");
+    Eq(DesignMetrics.Snap(1.25, 2.0), 1.5, "Snap 半像素四舍五入（2.5 → 3）");
+
+    Check(DesignMetrics.Motion.PressResponse == 0.18 && DesignMetrics.Motion.PressDampingRatio == 0.80 &&
+          DesignMetrics.Motion.ToggleDampingRatio == 0.78 && DesignMetrics.Motion.PageMilliseconds == 200 &&
+          DesignMetrics.Motion.SheetMilliseconds == 260 && DesignMetrics.Motion.IslandResponse == 0.32 &&
+          DesignMetrics.Motion.IslandDampingRatio == 0.72,
+        "动效 tokens 与文档第 6 节一致");
+}
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");

@@ -1,0 +1,71 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using Qisland.Core;
+
+namespace Qisland.App.Design;
+
+/// <summary>
+/// 真胶囊规则：R = H/2，左右内边距按公式（图标侧收紧），上下不手写。
+/// 文档：docs/design/capsule-alignment-and-elevation.md 第 2.4 节。
+/// </summary>
+public static class Capsule
+{
+    /// <summary>
+    /// 把 Border 变成高为 height 的胶囊：高度、圆角 H/2、左右 Padding 按公式；上下 0。
+    /// leadingIcon / trailingIcon 表示哪一侧紧贴图标，那一侧用更小的 padding。
+    /// </summary>
+    public static Border Apply(Border border, double height, bool leadingIcon, bool trailingIcon = false)
+    {
+        var textPad = DesignMetrics.CapsulePadding(height, false);
+        var iconPad = DesignMetrics.CapsulePadding(height, true);
+
+        border.Height = height;
+        border.CornerRadius = new CornerRadius(DesignMetrics.Radius.Capsule(height));
+        border.Padding = new Thickness(leadingIcon ? iconPad : textPad, 0, trailingIcon ? iconPad : textPad, 0);
+        border.SnapsToDevicePixels = true;
+        return border;
+    }
+
+    /// <summary>
+    /// 构造「字形图标 + 文字」的水平排列：图标字号随文字、间距按图标类型取公式值，
+    /// 两侧都走 Align 的光学对齐（共用文字参考线）。返回的 StackPanel 可直接放进胶囊。
+    /// </summary>
+    public static StackPanel IconLabel(
+        string glyph,
+        string text,
+        double fontSize,
+        bool tile = false,
+        Brush? foreground = null)
+    {
+        var icon = new TextBlock
+        {
+            Text = glyph,
+            FontFamily = Theme.Icons,
+            FontSize = DesignMetrics.IconSize(fontSize),
+            Foreground = foreground,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Align.Icon(icon, fontSize, Align.IsCjk(text));
+
+        var label = new TextBlock
+        {
+            Text = text,
+            FontFamily = Theme.Text,
+            FontSize = fontSize,
+            Foreground = foreground,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(DesignMetrics.IconTextGap(fontSize, tile), 0, 0, 0),
+        };
+        Align.Text(label);
+
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(icon);
+        panel.Children.Add(label);
+        return panel;
+    }
+}
