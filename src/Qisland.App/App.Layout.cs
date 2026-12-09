@@ -38,15 +38,13 @@ public sealed partial class App
     internal WorkBuddyCheckinService? WorkBuddyService => _workBuddy;
     internal IslandWindow? Island => _window;
 
-    /// <summary>用实际托盘视图生成首页和有更新时的更多页。</summary>
+    /// <summary>用实际托盘视图生成首页（单页，更新可用时底栏自带「跳过 vX」）。</summary>
     internal void SnapshotTray(string dir)
     {
         var panel = new TrayControls(this);
         try
         {
             panel.SavePreview(Path.Combine(dir, "50-tray-menu.png"));
-            panel.ShowMore("v9.9.9");
-            panel.SavePreview(Path.Combine(dir, "51-tray-menu-update.png"));
         }
         finally { panel.Close(); }
     }

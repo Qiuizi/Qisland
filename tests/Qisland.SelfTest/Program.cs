@@ -2452,6 +2452,8 @@ void Eq<T>(T actual, T expected, string name)
         }
 
         var trayXaml = ReadGlass("TrayControls.xaml");
+        Check(!trayXaml.Contains("x:Name=\"MorePage\"", StringComparison.Ordinal),
+            "TrayControls.xaml 不再含「更多操作」二级页");
         Check(!trayXaml.Contains("TextFormattingMode=\"Display\"", StringComparison.Ordinal),
             "TrayControls.xaml 不再使用 Display 文字格式");
         Check(trayXaml.Contains("TextFormattingMode=\"Ideal\"", StringComparison.Ordinal) &&

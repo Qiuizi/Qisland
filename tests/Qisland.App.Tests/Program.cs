@@ -58,7 +58,7 @@ internal static class Program
         Run("Autostart isolation: A/B dual-install, spaces, similar paths, UAC cancel, upgrade & toggle", () => VerifyAutostartTwoInstallIsolation());
         Run("Updater security & lifecycle: SHA-256, size/zip limits, withdrawal, skip & race", () => VerifyUpdaterSecurityAndNotifications());
         Run("PluginHost swap rollback, crash recovery, legacy backup exclusion & receipt consistency", () => VerifyPluginSwapRollbackAndRecovery());
-        Run("TrayControls & SettingsWindow: light/dark swatches, focus, More/Back, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
+        Run("TrayControls & SettingsWindow: light/dark swatches, focus, single-page tray, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -3136,23 +3136,20 @@ internal static class Program
                     Assert(surface.R < 0x30 && tile.R < 0x35 && primary.R < 0x35 && selected.G > selected.R && focusRing.B > focusRing.R,
                         "深色主题下 TrayControls 使用深色轻量色块与亮焦点框");
 
-                tc.Measure(new Size(284, 242));
-                tc.Arrange(new Rect(0, 0, 284, 242));
+                tc.Measure(new Size(tc.Width, tc.Height));
+                tc.Arrange(new Rect(0, 0, tc.Width, tc.Height));
                 tc.UpdateLayout();
-                var homeGrid = (Grid)tc.FindName("Home");
-                var morePage = (StackPanel)tc.FindName("MorePage");
+                var timerIdle = (FrameworkElement)tc.FindName("TimerIdle");
+                var timerRunning = (FrameworkElement)tc.FindName("TimerRunning");
                 var skipBtn = (System.Windows.Controls.Button)tc.FindName("Skip");
                 var verTb = (TextBlock)tc.FindName("Version");
-                Assert(homeGrid.Visibility == Visibility.Visible && morePage.Visibility == Visibility.Collapsed, "默认停在首页");
-
-                tc.ShowMore("v9.9.9");
-                Assert(homeGrid.Visibility == Visibility.Collapsed && morePage.Visibility == Visibility.Visible
-                    && skipBtn.Visibility == Visibility.Visible && verTb.Text == "新版 v9.9.9",
-                    "ShowMore(v9.9.9) 切换到更多页并显示跳过按钮");
-
-                tc.ShowMore(null);
+                Assert(timerIdle.Visibility == Visibility.Visible && timerRunning.Visibility == Visibility.Collapsed,
+                    "托盘单页默认显示四个计时预设");
                 Assert(skipBtn.Visibility == Visibility.Collapsed && verTb.Text == $"v{Updater.Current}",
-                    "ShowMore(null) 隐藏跳过按钮并显示当前版本");
+                    "无新版本时底栏不显示跳过按钮，右上角显示当前版本");
+                Assert(tc.FindName("MorePage") == null && tc.FindName("More") == null,
+                    "托盘面板是一页结构，没有「更多操作」二级页和返回按钮");
+                Assert(tc.Height < 420 && tc.Width <= 320, "托盘窗口宽度不超过 320、高度随内容收敛");
             }
             finally
             {
@@ -3161,7 +3158,7 @@ internal static class Program
         }
         Theme.Apply(Theme.Look.Dark);
 
-        // 2. P2 托盘「更多操作」跳过按钮版本绑定回归：打开更多页显示 A -> 后台候选变成 B -> 点击跳过 -> B 不被误跳过，且手动检查可重新发现
+        // 2. P2 托盘底栏「跳过 vX」版本绑定回归：面板显示 A -> 后台候选变成 B -> 点击跳过 -> B 不被误跳过，且手动检查可重新发现
         var tmpSkip = Path.Combine(Path.GetTempPath(), "qisland-tc-skip-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmpSkip);
         try
@@ -3178,21 +3175,20 @@ internal static class Program
 
             var tcSkip = new TrayControls(app) { ShowInTaskbar = false, Left = -32000, Top = -32000 };
             tcSkip.Show();
-            var moreBtn = (System.Windows.Controls.Button)tcSkip.FindName("More");
             var skipBtn = (System.Windows.Controls.Button)tcSkip.FindName("Skip");
             var verTb = (TextBlock)tcSkip.FindName("Version");
-            moreBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Assert(verTb.Text == "新版 v9.0.0" && (skipBtn.Content as string)?.Contains("v9.0.0") == true, "更多页显示候选 A (v9.0.0)");
+            Assert(verTb.Text == $"v{Updater.Current}" && skipBtn.Visibility == Visibility.Visible
+                && (skipBtn.Content as string)?.Contains("v9.0.0") == true, "托盘底栏显示候选 A (v9.0.0)");
 
-            // 后台检查把候选替换为 B (v9.1.0)：在 Dispatcher 刷新 MorePage 前直接用旧显示标签跳过 → 不得误跳过 B
+            // 后台检查把候选替换为 B (v9.1.0)：在 Dispatcher 刷新跳过按钮前直接用旧显示标签跳过 → 不得误跳过 B
             payload = ReleasesJson("v9.1.0", "Qisland-9.1.0-win-x64.zip", "https://example.test/9.1.zip", 123, "sha256:" + new string('b', 64));
             WaitWithPump(upd.Check(manual: false));
             Assert(upd.FoundTag == "v9.1.0", "后台检查已切换为候选 B (v9.1.0)");
             Assert(!app.SkipUpdate("v9.0.0") && upd.FoundTag == "v9.1.0", "点击过时的 v9.0.0 跳过动作绝不误跳过当前候选 B");
 
-            // 等 Dispatcher 刷新后，MorePage 同步变成 B (v9.1.0)；此时在 UI 上点「跳过」真正跳过 B，随后手动检查仍能重新发现 B
+            // 等 Dispatcher 刷新后，底栏跳过按钮同步变成 B (v9.1.0)；此时在 UI 上点「跳过」真正跳过 B，随后手动检查仍能重新发现 B
             WaitWithPump(Task.Delay(50));
-            Assert(verTb.Text == "新版 v9.1.0" && (skipBtn.Content as string)?.Contains("v9.1.0") == true, "候选变更后已打开的更多页同步刷新为 B");
+            Assert((skipBtn.Content as string)?.Contains("v9.1.0") == true, "候选变更后已打开的托盘面板同步刷新为 B");
             skipBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Assert(upd.FoundTag == null && File.ReadAllText(Path.Combine(tmpSkip, "update-skip.txt")).Trim() == "v9.1.0",
                 "同步刷新后再点击跳过正确跳过 B");
@@ -3347,10 +3343,6 @@ internal static class Program
             }
             LayoutOffscreen(root, tc.Width, tc.Height);
             SavePng(root, Path.Combine(dir, $"tray-{look}.png"));
-
-            tc.ShowMore(app.FoundUpdateTag);
-            LayoutOffscreen(root, tc.Width, tc.Height);
-            SavePng(root, Path.Combine(dir, $"tray-{look}-more.png"));
         }
         catch (Exception ex)
         {

@@ -879,6 +879,13 @@ public sealed partial class App : Application
     private static GlassMode LoadGlass() { try { return File.Exists(GlassFile) ? GlassPref.Parse(File.ReadAllText(GlassFile)) : GlassMode.System; } catch { return GlassMode.System; } }
     internal static void SaveGlass(GlassMode m) { try { File.WriteAllText(GlassFile, GlassPref.Serialize(m)); } catch { } }
 
+    /// <summary>托盘菜单与托盘面板共用的计时预设：25 / 50 分钟为「专注」，5 / 10 分钟为「计时」。</summary>
+    internal void StartTimer(int minutes) =>
+        Dispatcher.BeginInvoke(() => _timer?.Start(minutes, minutes is 25 or 50 ? "专注" : "计时"));
+
+    /// <summary>取消当前计时（同托盘菜单的「取消计时」）。</summary>
+    internal void CancelTimer() => Dispatcher.BeginInvoke(() => _timer?.Cancel());
+
     /// <summary>构建托盘菜单（设置页镜像的数据模型）。不创建 NotifyIcon，快照模式也能离屏调用。</summary>
     internal System.Windows.Forms.ContextMenuStrip BuildTrayMenu()
     {
@@ -888,9 +895,9 @@ public sealed partial class App : Application
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         var focus = new System.Windows.Forms.ToolStripMenuItem("计时");
         foreach (var (m, label) in new[] { (25, "专注 25 分钟"), (50, "专注 50 分钟"), (5, "计时 5 分钟"), (10, "计时 10 分钟") })
-            focus.DropDownItems.Add(label, null, (_, _) => Dispatcher.BeginInvoke(() => _timer?.Start(m, label.StartsWith("专注") ? "专注" : "计时")));
+            focus.DropDownItems.Add(label, null, (_, _) => StartTimer(m));
         focus.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
-        focus.DropDownItems.Add("取消计时", null, (_, _) => Dispatcher.BeginInvoke(() => _timer?.Cancel()));
+        focus.DropDownItems.Add("取消计时", null, (_, _) => CancelTimer());
         menu.Items.Add(focus);
         var look = new System.Windows.Forms.ToolStripMenuItem("外观");
         foreach (var l in new[] { Theme.Look.Dark, Theme.Look.Light, Theme.Look.Glass, Theme.Look.Liquid })
