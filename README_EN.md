@@ -96,11 +96,11 @@ Windows 10 or 11 (x64). Pick one of three assets from the [latest release](https
 
 | File | For | Notes |
 |---|---|---|
-| `Qisland-<version>-full-x64.zip` | Most people | Bundles the .NET 8 runtime. Unzip and run `Qisland.exe`. About 80 MB |
-| `Qisland-<version>-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 9 MB |
-| `Qisland-<version>-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 57 MB |
+| `Qisland-<version>-full-x64.zip` | Most people | Bundles the .NET 8 runtime. Unzip and run `Qisland.exe`. About 87 MB |
+| `Qisland-<version>-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 10 MB |
+| `Qisland-<version>-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
 
-For the zips, unzip into a folder you can write to and run `Qisland.exe`. When a new version is out the island tells you; one click updates in place, each package type updating from the same type, with automatic rollback on failure.
+Extract a ZIP to a writable folder and run `Qisland.exe`. The island notifies you when an update is available. Portable editions use an update package of the same type and attempt recovery if the update fails. An installed edition can hand off to Setup, which reports the recovery outcome on failure.
 
 - Codex approval: tray → Codex → "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).

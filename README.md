@@ -19,7 +19,7 @@
 
 ---
 
-Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的安装包约 9 MB，全部在本机运行。
+Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的安装包约 10 MB，全部在本机运行。
 
 ## 亮点
 
@@ -110,11 +110,11 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| `Qisland-<版本>-full-x64.zip` | 大多数人 | 自带 .NET 8 运行时，解压后直接运行 `Qisland.exe`，约 80 MB |
-| `Qisland-<版本>-win-x64.zip` | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 体积小，约 9 MB |
-| `Qisland-<版本>-Setup.exe` | 想一路「下一步」安装的 | 5.0 起提供，自带运行时，不要管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland`，约 57 MB |
+| `Qisland-<版本>-full-x64.zip` | 大多数人 | 自带 .NET 8 运行时，解压后直接运行 `Qisland.exe`，约 87 MB |
+| `Qisland-<版本>-win-x64.zip` | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 体积小，约 10 MB |
+| `Qisland-<版本>-Setup.exe` | 想一路「下一步」安装的 | 5.0 起提供，自带运行时，不要管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland`，约 61 MB |
 
-zip 解压到一个你有写权限的文件夹（比如 `文档` 下），运行 `Qisland.exe`。有新版时岛上会提示，点一下自动更新：两种包各自只用同一种包更新，更新失败会回滚到旧版。
+ZIP 解压到一个有写权限的文件夹（比如 `文档` 下），运行 `Qisland.exe`。有新版时岛上会提示。便携版按包类型更新，覆盖失败时会尝试恢复。安装版可由新版 Setup 接手，失败时会显示恢复结果。
 
 - Codex 审批：托盘 → Codex → 「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。
