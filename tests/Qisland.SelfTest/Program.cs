@@ -2523,7 +2523,13 @@ void Eq<T>(T actual, T expected, string name)
         string ReadGlass(string rel) => StripCommentsGlass(File.ReadAllText(Path.Combine(appDir, rel)));
 
         Check(File.Exists(Path.Combine(appDir, "Design", "Glass.cs")),
-            "Design/Glass.cs 存在（DWM Acrylic + 回退）");
+            "Design/Glass.cs 存在（DWM Mica / Acrylic + 回退）");
+        Check(ReadGlass("Design/Glass.cs").Contains("Mica = 2", StringComparison.Ordinal),
+            "Glass.cs 含 DWMSBT_MAINWINDOW 常量 2（长驻窗口用 Mica）");
+        Check(ReadGlass("DialogKit.cs").Contains("GlassKind.Mica", StringComparison.Ordinal),
+            "DialogKit.Shell 的玻璃路径传 GlassKind.Mica（设置窗）");
+        Check(ReadGlass("TrayControls.xaml.cs").Contains("Glass.TryApply(this, DialogKit.Dark)", StringComparison.Ordinal),
+            "托盘继续走默认 Acrylic（Glass.TryApply 不传 kind）");
         Check(ReadGlass("SettingsWindow.cs").Contains("glass: true", StringComparison.Ordinal),
             "SettingsWindow 以 glass: true 打开玻璃候选");
         Check(!ReadGlass("DialogKit.cs").Contains("BlurEffect", StringComparison.Ordinal),
@@ -2552,6 +2558,8 @@ void Eq<T>(T actual, T expected, string name)
         Check(trayXaml.Contains("TextFormattingMode=\"Ideal\"", StringComparison.Ordinal) &&
               trayXaml.Contains("TextRenderingMode=\"Grayscale\"", StringComparison.Ordinal),
             "TrayControls.xaml 统一 Ideal + Grayscale（透明背景不能用 ClearType）");
+        Check(!trayXaml.Contains("CornerRadius=\"16\"", StringComparison.Ordinal),
+            "TrayControls.xaml 不再含 R16 大胶囊（圆角层级 R0–R3）");
     }
 }
 // ───────────── 动效 tokens / Motion helper 源码契约（2b-2） ─────────────

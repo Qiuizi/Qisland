@@ -148,7 +148,7 @@ public static class DialogKit
 
     /// <summary>
     /// 把窗口做成圆角卡片：标题 + 关闭叉 + 内容。默认不强制置顶，避免设置与创作窗口挡住其他程序；随外观实时刷新底色。
-    /// <paramref name="glass"/> 只在 <paramref name="opaque"/> 为 true 时生效：尝试套 DWM Acrylic，失败自动落回不透明 Surface。
+    /// <paramref name="glass"/> 只在 <paramref name="opaque"/> 为 true 时生效：尝试套 DWM Mica（长驻窗口），失败自动落回不透明 Surface。
     /// </summary>
     public static void Shell(Window w, string title, UIElement body, double width, bool topmost = false, bool opaque = false, bool glass = false)
     {
@@ -210,11 +210,13 @@ public static class DialogKit
 
         void ApplyChrome()
         {
-            // 每次主题切换都重试：DWM 会记住新窗口的深浅色和 Acrylic 类型。没有 HWND 时先不碰 DWM。
-            if (wantsGlass && sourceReady) glassActive = Glass.TryApply(w, Dark);
+            // 每次主题切换都重试：DWM 会记住新窗口的深浅色和背景类型。没有 HWND 时先不碰 DWM。
+            // 走 Shell 的 glass 窗口都是长驻窗口（当前只有设置窗），用 Mica；托盘不经过 Shell，继续 Acrylic。
+            if (wantsGlass && sourceReady) glassActive = Glass.TryApply(w, Dark, GlassKind.Mica);
             // 只有真正拿到 HWND 才知道玻璃是否可用；设置页据此重建内容卡片、Sub 浓度也据此切换。
             if (wantsGlass && sourceReady) GlassMode = glassActive;
-            card.Background = glassActive ? Glass.Tint(Dark) : Surface;
+            // Mica 本身已带系统着色，整窗 card 不再叠 Glass.Tint；失败时回落到不透明 Surface。
+            card.Background = glassActive ? Brushes.Transparent : Surface;
             card.BorderBrush = glassActive ? Glass.Hairline(Dark) : Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
             titleText.Foreground = Fg;
             FluentIcons.SetFill(closeGlyph, Sub);

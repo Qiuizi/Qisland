@@ -1,7 +1,9 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -14,8 +16,6 @@ namespace Qisland.App;
 
 internal partial class TrayControls : Window
 {
-    // XAML 的 Action 样式写死 32 高 / R16；这里与 DesignMetrics 的同一个 token 对齐（XAML 不能直接调用 C#）。
-    internal static double ActionHeight => DesignMetrics.ControlHeight.M;
     private readonly App _app;
     private readonly Action _onThemeChanged;
     private FocusTimer? _timer;
@@ -103,47 +103,63 @@ internal partial class TrayControls : Window
 
     private void ApplyPalette()
     {
-        Brush ColorFor(string light, string dark) =>
-            (SolidColorBrush)new BrushConverter().ConvertFromString(DialogKit.Dark ? dark : light)!;
         Resources["Surface"] = Background = DialogKit.Surface;
         Resources["Ink"] = Foreground = DialogKit.Fg;
-        Resources["Hint"] = ColorFor("#515D68", "#BFCDD9");
-        Resources["Tile"] = ColorFor("#EDEEF1", "#27282C");
-        Resources["Primary"] = ColorFor("#E7EDF4", "#292F39");
-        Resources["Selected"] = ColorFor("#DDEDE6", "#253B34");
-        Resources["Hover"] = ColorFor("#0E223752", "#12FFFFFF");
-        Resources["Pressed"] = ColorFor("#19223752", "#1FFFFFFF");
-        Resources["FocusRing"] = ColorFor("#396B9A", "#93C6FA");
-        // 底栏分隔线：玻璃上按文档 4.2 用 Glass.Hairline；没套上玻璃时回退为描边色（ApplyGlass 会再覆盖）。
-        Resources["Line"] = Glass.Hairline(DialogKit.Dark);
+        // 颜色全部取 DialogKit 令牌；深浅主题切换沿用现有的 Theme.ThemeChanged → ApplyPalette 刷新入口。
+        Resources["Hint"] = DialogKit.Sub;
+        Resources["CardFill"] = DialogKit.CardFill;
+        Resources["CardStroke"] = DialogKit.CardStroke;
+        Resources["Divider"] = DialogKit.Divider;
+        Resources["ControlFill"] = DialogKit.ControlFill;
+        Resources["ControlFillHover"] = DialogKit.ControlFillHover;
+        Resources["ControlStroke"] = DialogKit.ControlStroke;
+        Resources["Hover"] = DialogKit.SubtleHover;
+        Resources["Pressed"] = DialogKit.SubtlePressed;
+        Resources["Accent"] = DialogKit.Accent;
+        Resources["AccentHover"] = DialogKit.AccentHover;
+        Resources["SwitchOffStroke"] = DialogKit.SwitchOffStroke;
+        Resources["SwitchOffKnob"] = DialogKit.SwitchOffKnob;
+        // 旧的 FocusRing 是蓝色；焦点环统一用强调色。
+        Resources["FocusRing"] = DialogKit.Accent;
+        SetRowIcons();
         FontFamily = Theme.Text;
+    }
+
+    /// <summary>三行开关的 Fluent 图标（16，Secondary）；主题切换时随 ApplyPalette 重建以换色。</summary>
+    private void SetRowIcons()
+    {
+        var size = DesignMetrics.Space.Xl;
+        ThroughIcon.Content = FluentIcons.Create(FluentIcon.CursorClick, size, DialogKit.Sub);
+        MinimalIcon.Content = FluentIcons.Create(FluentIcon.ArrowMinimize, size, DialogKit.Sub);
+        CaptureIcon.Content = FluentIcons.Create(FluentIcon.EyeOff, size, DialogKit.Sub);
     }
 
     /// <summary>成功套上 Acrylic 时 Surface 换成半透明 Tint；失败保持原来的不透明表面。</summary>
     private void ApplyGlass()
     {
+        // 托盘是瞬时浮层，按微软材质分工继续用 Acrylic（长驻的设置窗走 Mica，不经过这里）。
         var ok = Glass.TryApply(this, DialogKit.Dark);
         // 窗口本身透明，Surface 这一层负责 Tint，只叠一层，避免浓度翻倍。
         Background = ok ? Brushes.Transparent : DialogKit.Surface;
         Resources["Surface"] = ok ? Glass.Tint(DialogKit.Dark) : DialogKit.Surface;
-        // 玻璃上分隔线用半透明白/黑；回退到不透明表面时改用 DialogKit.Line，避免线在实色底上过淡。
-        Resources["Line"] = ok ? Glass.Hairline(DialogKit.Dark) : DialogKit.Line;
     }
 
     private void RefreshSwitches()
     {
         var locked = _app.Island?.ClickLocked == true;
         Through.IsChecked = locked;
-        Through.Background = (Brush)Resources[locked ? "Selected" : "Primary"];
         ThroughState.Text = locked ? "鼠标操作下方窗口" : "鼠标可以操作岛";
         Through.ToolTip = _app.Island?.ClickLockHotkeyActive == true ? IslandWindow.ClickLockHotkeyText : null;
-        Track.Background = locked ? Brushes.SeaGreen : Brushes.SlateGray;
-        Thumb.HorizontalAlignment = locked ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        SetStatus(Through, locked);
         Minimal.IsChecked = IslandWindow.Minimal;
-        MinimalState.Text = IslandWindow.Minimal ? "已开启" : "已关闭";
+        SetStatus(Minimal, IslandWindow.Minimal);
         Capture.IsChecked = Features.On(Features.HideFromCapture);
-        CaptureState.Text = Capture.IsChecked == true ? "已开启" : "已关闭";
+        SetStatus(Capture, Capture.IsChecked == true);
     }
+
+    /// <summary>视觉上不再写「已开启 / 已关闭」，但无障碍信息保留在 ItemStatus 上。</summary>
+    private static void SetStatus(ToggleButton row, bool on) =>
+        AutomationProperties.SetItemStatus(row, on ? "已开启" : "已关闭");
 
     /// <summary>计时运行中只留「取消计时」；空闲时显示四个预设。</summary>
     private void RefreshTimerGroup()

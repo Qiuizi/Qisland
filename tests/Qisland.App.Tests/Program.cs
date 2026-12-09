@@ -3125,16 +3125,20 @@ internal static class Program
                     && KeyboardNavigation.GetTabNavigation(tc) == KeyboardNavigationMode.Cycle,
                     $"TrayControls ({look}) 保留像素对齐、Ideal + Grayscale 文字渲染和循环键盘焦点");
                 var surface = ((SolidColorBrush)tc.Resources["Surface"]).Color;
-                var tile = ((SolidColorBrush)tc.Resources["Tile"]).Color;
-                var primary = ((SolidColorBrush)tc.Resources["Primary"]).Color;
-                var selected = ((SolidColorBrush)tc.Resources["Selected"]).Color;
+                var cardFill = ((SolidColorBrush)tc.Resources["CardFill"]).Color;
+                var cardStroke = ((SolidColorBrush)tc.Resources["CardStroke"]).Color;
+                var controlFill = ((SolidColorBrush)tc.Resources["ControlFill"]).Color;
                 var focusRing = ((SolidColorBrush)tc.Resources["FocusRing"]).Color;
                 if (look == Theme.Look.Light)
-                    Assert(surface.R > 0xD0 && tile.R > 0xD0 && primary.R > 0xD0 && selected.G > selected.R && focusRing.B > focusRing.R,
-                        "浅色主题下 TrayControls 使用轻量色块与高对比焦点框");
+                    Assert(surface.R > 0xD0 && cardFill.A > 0x80 && cardFill.R > 0xD0
+                           && controlFill.A > 0x80 && controlFill.R > 0xD0
+                           && cardStroke.A > 0 && cardStroke.A < 0x20
+                           && focusRing.B > focusRing.R,
+                        "浅色主题下 TrayControls 使用卡片填充 / 控件填充与强调色焦点框");
                 else
-                    Assert(surface.R < 0x30 && tile.R < 0x35 && primary.R < 0x35 && selected.G > selected.R && focusRing.B > focusRing.R,
-                        "深色主题下 TrayControls 使用深色轻量色块与亮焦点框");
+                    Assert(surface.R < 0x30 && cardFill.A < 0x20 && controlFill.A < 0x20
+                           && cardStroke.A < 0x30 && focusRing.B > focusRing.R,
+                        "深色主题下 TrayControls 使用低透明度卡片 / 控件填充与亮焦点框");
 
                 tc.Measure(new Size(tc.Width, tc.Height));
                 tc.Arrange(new Rect(0, 0, tc.Width, tc.Height));
