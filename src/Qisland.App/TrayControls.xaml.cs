@@ -20,7 +20,6 @@ internal partial class TrayControls : Window
     private readonly Action _onThemeChanged;
     private readonly IReadOnlyList<BitmapFrame> _logoFrames;
     private const double PanelWidth = 320;
-    private FocusTimer? _timer;
     private string? _skipTag;
     private System.Drawing.Point? _anchor;
 
@@ -35,7 +34,6 @@ internal partial class TrayControls : Window
         ApplyPalette();
         Version.Text = $"v{Updater.Current}";
         RefreshSwitches();
-        RefreshTimerGroup();
         RefreshUpdateAffordance();
         FitHeight();
         SourceInitialized += (_, _) =>
@@ -73,13 +71,11 @@ internal partial class TrayControls : Window
         Features.Changed += OnFeatureChanged;
         _app.AppearanceChanged += OnAppearanceChanged;
         _app.UpdateStateChanged += OnUpdateStateChanged;
-        AttachTimer();
         Deactivated += Dismiss;
         Closing += (_, _) => Deactivated -= Dismiss;
         Loaded += (_, _) =>
         {
             if (app.Island is { } island) island.ClickLockChanged += RefreshSwitches;
-            AttachTimer();
             UpdateLogo(VisualTreeHelper.GetDpi(this).DpiScaleX);
             Through.Focus();
         };
@@ -90,29 +86,7 @@ internal partial class TrayControls : Window
             _app.AppearanceChanged -= OnAppearanceChanged;
             Features.Changed -= OnFeatureChanged;
             Theme.ThemeChanged -= _onThemeChanged;
-            DetachTimer();
         };
-    }
-
-    /// <summary>计时结束事件跟着 FocusTimer 走：面板开着时把预设组换回空闲态。</summary>
-    private void AttachTimer()
-    {
-        var timer = _app.Island?.Timer;
-        if (ReferenceEquals(_timer, timer)) return;
-        DetachTimer();
-        _timer = timer;
-        if (_timer != null) _timer.Finished += OnTimerFinished;
-    }
-
-    private void DetachTimer()
-    {
-        if (_timer != null) _timer.Finished -= OnTimerFinished;
-        _timer = null;
-    }
-
-    private void OnTimerFinished(string label, string? task)
-    {
-        try { Dispatcher.BeginInvoke(() => { RefreshTimerGroup(); FitHeight(); }); } catch { }
     }
 
     private void OnUpdateStateChanged() => RefreshUpdateAffordance();
@@ -285,14 +259,6 @@ internal partial class TrayControls : Window
     private static void SetStatus(ToggleButton row, bool on) =>
         AutomationProperties.SetItemStatus(row, on ? "已开启" : "已关闭");
 
-    /// <summary>计时运行中只留「取消计时」；空闲时显示四个预设。</summary>
-    private void RefreshTimerGroup()
-    {
-        var running = _app.Island?.Timer is { Active: true };
-        TimerIdle.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        TimerRunning.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-    }
-
     /// <summary>底栏的「跳过 vX」跟着现有 FoundUpdateTag 走，隐藏时不占高度。</summary>
     private void RefreshUpdateAffordance()
     {
@@ -344,25 +310,6 @@ internal partial class TrayControls : Window
         var toggle = (ToggleButton)sender;
         Features.Set((string)toggle.Tag, toggle.IsChecked == true);
         RefreshSwitches();
-    }
-
-    // 四个预设与托盘右键菜单调用同一组 App.StartTimer / App.CancelTimer，不复制计时逻辑。
-    private void StartTimer25(object sender, RoutedEventArgs e) => StartTimer(25);
-    private void StartTimer50(object sender, RoutedEventArgs e) => StartTimer(50);
-    private void StartTimer5(object sender, RoutedEventArgs e) => StartTimer(5);
-    private void StartTimer10(object sender, RoutedEventArgs e) => StartTimer(10);
-
-    private void StartTimer(int minutes)
-    {
-        _app.StartTimer(minutes);
-        // App.StartTimer 自己也 post 到 Dispatcher；同一优先级排队，先启动再刷新状态。
-        Dispatcher.BeginInvoke(() => { RefreshTimerGroup(); FitHeight(); });
-    }
-
-    private void CancelTimer(object sender, RoutedEventArgs e)
-    {
-        _app.CancelTimer();
-        Dispatcher.BeginInvoke(() => { RefreshTimerGroup(); FitHeight(); });
     }
 
     private void OpenSettings(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(); }

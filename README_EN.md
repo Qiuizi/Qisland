@@ -110,7 +110,7 @@ Extract a ZIP to a writable folder and run `Qisland.exe`. The island notifies yo
 
 ## Tray controls
 
-- Right-click the tray icon to open Quick Controls (`随手控制`). Use the quick switches for click-through, minimal mode and hiding from screen capture. The panel also has timer presets and buttons for Settings, Check for Updates and Quit. Double-click the tray icon with the left button to open Settings directly.
+- Right-click the tray icon to open Quick Controls (`随手控制`). Use the quick switches for click-through, minimal mode and hiding from screen capture. The panel also has buttons for Appearance, Settings, Check for Updates and Quit. Double-click the tray icon with the left button to open Settings directly.
 - In Quick Controls → Appearance (`外观`), preview the four themes, choose a dock position (top / left / right), and adjust minimal mode, the 12-hour clock, OLED burn-in protection and motion (Full / Follow system / Reduced). Layout & Widgets (`排布与组件…`) opens Layout & DIY in Settings.
 
 ## Island API

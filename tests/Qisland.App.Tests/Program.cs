@@ -3869,12 +3869,10 @@ internal static class Program
                 tc.Measure(new Size(tc.Width, tc.Height));
                 tc.Arrange(new Rect(0, 0, tc.Width, tc.Height));
                 tc.UpdateLayout();
-                var timerIdle = (FrameworkElement)tc.FindName("TimerIdle");
-                var timerRunning = (FrameworkElement)tc.FindName("TimerRunning");
                 var skipBtn = (System.Windows.Controls.Button)tc.FindName("Skip");
                 var verTb = (TextBlock)tc.FindName("Version");
-                Assert(timerIdle.Visibility == Visibility.Visible && timerRunning.Visibility == Visibility.Collapsed,
-                    "托盘首页默认显示四个计时预设");
+                Assert(tc.FindName("TimerIdle") is null && tc.FindName("TimerRunning") is null,
+                    "托盘首页不包含计时预设和取消计时控件");
                 Assert(skipBtn.Visibility == Visibility.Collapsed && verTb.Text == $"v{Updater.Current}",
                     "无新版本时底栏不显示跳过按钮，右上角显示当前版本");
                 Assert(((FrameworkElement)tc.FindName("AppearancePage")).Visibility == Visibility.Collapsed

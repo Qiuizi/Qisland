@@ -76,7 +76,7 @@
             </Setter>
         </Style>
 
-        <!-- 计时 / 跳过：R2 控件填充按钮，高 28，文字 12.5 Normal 居中。 -->
+        <!-- 跳过：R2 控件填充按钮，高 28，文字 12.5 Normal 居中。 -->
         <Style x:Key="ControlButton" TargetType="ButtonBase">
             <Setter Property="Height" Value="28"/>
             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
@@ -214,19 +214,7 @@
                         </DockPanel>
                     </Button>
 
-                    <!-- 计时：空闲时一排 4 个预设，运行中替换为单个「取消计时」 -->
-                    <TextBlock Text="计时" Style="{StaticResource Section}"/>
-                    <UniformGrid x:Name="TimerIdle" Columns="4" Rows="1">
-                        <Button Content="专注 25" Style="{StaticResource ControlButton}" AutomationProperties.Name="专注 25 分钟" Margin="0,0,4,0" Click="StartTimer25"/>
-                        <Button Content="专注 50" Style="{StaticResource ControlButton}" AutomationProperties.Name="专注 50 分钟" Margin="0,0,4,0" Click="StartTimer50"/>
-                        <Button Content="计时 5" Style="{StaticResource ControlButton}" AutomationProperties.Name="计时 5 分钟" Margin="0,0,4,0" Click="StartTimer5"/>
-                        <Button Content="计时 10" Style="{StaticResource ControlButton}" AutomationProperties.Name="计时 10 分钟" Margin="0,0,4,0" Click="StartTimer10"/>
-                    </UniformGrid>
-                    <Grid x:Name="TimerRunning" Visibility="Collapsed">
-                        <Button Content="取消计时" Style="{StaticResource ControlButton}" AutomationProperties.Name="取消计时" Click="CancelTimer"/>
-                    </Grid>
-
-                    <!-- 底栏：与计时组用 1px Divider 拉开层级，线上下各留 8 -->
+                    <!-- 1px 分隔线，上下各留 8。 -->
                     <design:Hairline Divider="True" Margin="0,8,0,0" Background="{DynamicResource Divider}"/>
                     <!-- 有新版本时先多出一枚「跳过 vX」 -->
                     <Button x:Name="Skip" Style="{StaticResource ControlButton}" Visibility="Collapsed" Margin="0,8,0,0" Click="SkipUpdate"/>

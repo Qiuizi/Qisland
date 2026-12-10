@@ -26,3 +26,6 @@ website/
 src/WinIslands/Tencent/
 
 /app/
+
+# 本地设计稿，不入库
+docs/design/
