@@ -18,6 +18,8 @@ internal partial class TrayControls : Window
 {
     private readonly App _app;
     private readonly Action _onThemeChanged;
+    private readonly IReadOnlyList<BitmapFrame> _logoFrames;
+    private const double PanelWidth = 320;
     private FocusTimer? _timer;
     private string? _skipTag;
     private System.Drawing.Point? _anchor;
@@ -26,20 +28,29 @@ internal partial class TrayControls : Window
     {
         _app = app;
         InitializeComponent();
-        ApplyPalette();
         using var stream = typeof(App).Assembly.GetManifestResourceStream("qisland.ico");
-        if (stream != null)
-        {
-            var frames = BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
-            Logo.Source = frames.OrderBy(f => Math.Abs(f.PixelWidth - 64)).First();
-        }
+        _logoFrames = stream == null ? [] : BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+        UpdateLogo(VisualTreeHelper.GetDpi(this).DpiScaleX);
+        BuildAppearanceChoices();
+        ApplyPalette();
         Version.Text = $"v{Updater.Current}";
         RefreshSwitches();
         RefreshTimerGroup();
         RefreshUpdateAffordance();
         FitHeight();
-        // 非 layered 窗口（AllowsTransparency 默认 false）才能用 DWM Acrylic；HWND 就绪后套一次，主题切换时重套。
-        SourceInitialized += (_, _) => ApplyGlass();
+        SourceInitialized += (_, _) =>
+        {
+            DialogKit.ApplyNativeCorners(this);
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var borderColor = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE，客户区已有 1px 描边
+            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+            ApplyGlass();
+        };
+        DpiChanged += (_, e) =>
+        {
+            UpdateLogo(e.NewDpi.DpiScaleX);
+            Dispatcher.BeginInvoke(() => { if (IsLoaded) { ApplyGlass(); FitHeight(); } });
+        };
         // Theme.NotifyThemeChanged 不保证在 UI 线程触发；统一 post 回 UI 线程，窗口已关/Dispatcher 已停时不抛。
         _onThemeChanged = () =>
         {
@@ -51,12 +62,16 @@ internal partial class TrayControls : Window
                     {
                         ApplyPalette();
                         ApplyGlass();
+                        RefreshSwitches();
+                        FitHeight();
                     }
                 });
             }
             catch { }
         };
         Theme.ThemeChanged += _onThemeChanged;
+        Features.Changed += OnFeatureChanged;
+        _app.AppearanceChanged += OnAppearanceChanged;
         _app.UpdateStateChanged += OnUpdateStateChanged;
         AttachTimer();
         Deactivated += Dismiss;
@@ -65,12 +80,15 @@ internal partial class TrayControls : Window
         {
             if (app.Island is { } island) island.ClickLockChanged += RefreshSwitches;
             AttachTimer();
+            UpdateLogo(VisualTreeHelper.GetDpi(this).DpiScaleX);
             Through.Focus();
         };
         Closed += (_, _) =>
         {
             if (app.Island is { } island) island.ClickLockChanged -= RefreshSwitches;
             _app.UpdateStateChanged -= OnUpdateStateChanged;
+            _app.AppearanceChanged -= OnAppearanceChanged;
+            Features.Changed -= OnFeatureChanged;
             Theme.ThemeChanged -= _onThemeChanged;
             DetachTimer();
         };
@@ -99,6 +117,14 @@ internal partial class TrayControls : Window
 
     private void OnUpdateStateChanged() => RefreshUpdateAffordance();
 
+    private void OnFeatureChanged(string key)
+    {
+        if (key is Features.HideFromCapture or Features.Clock12 or Features.OledShift)
+            Dispatcher.BeginInvoke(() => { if (IsLoaded) RefreshSwitches(); });
+    }
+
+    private void OnAppearanceChanged() { RefreshSwitches(); FitHeight(); }
+
     private void Dismiss(object? sender, EventArgs e) => Close();
 
     private void ApplyPalette()
@@ -107,7 +133,7 @@ internal partial class TrayControls : Window
         Resources["Ink"] = Foreground = DialogKit.Fg;
         // 颜色全部取 DialogKit 令牌；深浅主题切换沿用现有的 Theme.ThemeChanged → ApplyPalette 刷新入口。
         Resources["Hint"] = DialogKit.Sub;
-        Resources["CardFill"] = DialogKit.CardFill;
+        Resources["CardFill"] = DialogKit.OpaqueCardFill;
         Resources["CardStroke"] = DialogKit.CardStroke;
         Resources["Divider"] = DialogKit.Divider;
         Resources["ControlFill"] = DialogKit.ControlFill;
@@ -116,11 +142,12 @@ internal partial class TrayControls : Window
         Resources["Hover"] = DialogKit.SubtleHover;
         Resources["Pressed"] = DialogKit.SubtlePressed;
         Resources["Accent"] = DialogKit.Accent;
-        Resources["AccentHover"] = DialogKit.AccentHover;
-        Resources["SwitchOffStroke"] = DialogKit.SwitchOffStroke;
-        Resources["SwitchOffKnob"] = DialogKit.SwitchOffKnob;
-        // 旧的 FocusRing 是蓝色；焦点环统一用强调色。
+        Resources["ChoiceFill"] = DialogKit.AccentSoft;
+        Resources["SegmentTrack"] = DialogKit.SegmentTrack;
+        Resources["PaneStroke"] = Glass.Hairline(DialogKit.Dark);
         Resources["FocusRing"] = DialogKit.Accent;
+        DialogKit.ApplyWindowResources(this);
+        foreach (var card in new[] { QuickCard, ThemeCard, DockCard, MotionCard }) DialogKit.ApplyOpaqueTextSurface(card);
         SetRowIcons();
         FontFamily = Theme.Text;
     }
@@ -132,6 +159,12 @@ internal partial class TrayControls : Window
         ThroughIcon.Content = FluentIcons.Create(FluentIcon.CursorClick, size, DialogKit.Sub);
         MinimalIcon.Content = FluentIcons.Create(FluentIcon.ArrowMinimize, size, DialogKit.Sub);
         CaptureIcon.Content = FluentIcons.Create(FluentIcon.EyeOff, size, DialogKit.Sub);
+        AppearanceIcon.Content = FluentIcons.Create(FluentIcon.PaintBrush, size, DialogKit.Sub);
+        AppearanceChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
+        BackIcon.Content = FluentIcons.Create(FluentIcon.ChevronRight, size, DialogKit.Sub);
+        BackIcon.FlowDirection = FlowDirection.RightToLeft;
+        LayoutIcon.Content = FluentIcons.Create(FluentIcon.PuzzlePiece, size, DialogKit.Sub);
+        LayoutChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
     }
 
     /// <summary>成功套上 Acrylic 时 Surface 换成半透明 Tint；失败保持原来的不透明表面。</summary>
@@ -142,7 +175,86 @@ internal partial class TrayControls : Window
         // 窗口本身透明，Surface 这一层负责 Tint，只叠一层，避免浓度翻倍。
         Background = ok ? Brushes.Transparent : DialogKit.Surface;
         Resources["Surface"] = ok ? Glass.Tint(DialogKit.Dark) : DialogKit.Surface;
+        TextOptions.SetTextRenderingMode(this, ok ? TextRenderingMode.Grayscale : TextRenderingMode.Auto);
     }
+
+    private void BuildAppearanceChoices()
+    {
+        foreach (var (choice, look) in new[]
+        {
+            (DarkChoice, Theme.Look.Dark), (LightChoice, Theme.Look.Light),
+            (FrostedChoice, Theme.Look.Glass), (LiquidChoice, Theme.Look.Liquid),
+        })
+        {
+            (Brush Tile, Brush Pill, Brush Dot) colors = look switch
+            {
+                Theme.Look.Dark => (new SolidColorBrush(Color.FromRgb(47, 48, 52)), Brushes.Black, DialogKit.Accent),
+                Theme.Look.Light => (new SolidColorBrush(Color.FromRgb(229, 232, 237)), Brushes.White, DialogKit.Accent),
+                Theme.Look.Liquid => (
+                    new LinearGradientBrush(Color.FromRgb(232, 241, 249), Color.FromRgb(174, 194, 216), 30),
+                    new LinearGradientBrush(Colors.White, Color.FromArgb(115, 255, 255, 255), 90),
+                    new SolidColorBrush(Color.FromRgb(109, 135, 161))),
+                _ => (new SolidColorBrush(Color.FromRgb(180, 196, 219)), new SolidColorBrush(Color.FromArgb(170, 241, 247, 255)), Brushes.White),
+            };
+            var label = Theme.LookName(look);
+            var preview = new StackPanel { Margin = new Thickness(1, 3, 1, 2) };
+            preview.Children.Add(new Border
+            {
+                Width = 48, Height = 24, CornerRadius = new CornerRadius(5), Background = colors.Tile,
+                Child = new Border
+                {
+                    Width = 33, Height = 11, CornerRadius = new CornerRadius(5.5), Background = colors.Pill,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new System.Windows.Shapes.Ellipse
+                    {
+                        Width = 4, Height = 4, Fill = colors.Dot, HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0),
+                    },
+                },
+            });
+            preview.Children.Add(new TextBlock { Text = label, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) });
+            choice.Tag = look;
+            choice.Content = preview;
+            AutomationProperties.SetName(choice, label);
+        }
+        foreach (var (dock, label) in new[] { (DockSide.Top, "顶部"), (DockSide.Left, "左侧"), (DockSide.Right, "右侧") })
+            AddChoice(DockChoices, "TrayDock", dock, label, () => _app.SetLayout(dock, IslandWindow.Minimal));
+        foreach (var motion in Enum.GetValues<IslandWindow.MotionPref>())
+            AddChoice(MotionChoices, "TrayMotion", motion, IslandWindow.MotionName(motion), () => _app.SetMotion(motion));
+        foreach (var (mode, label) in new[] { (GlassMode.System, "系统模糊"), (GlassMode.Capture, "截屏模糊"), (GlassMode.Off, "不模糊") })
+            AddChoice(GlassChoices, "TrayGlass", mode, label, () => _app.SetGlassBackground(mode)).ToolTip = GlassPref.Name(mode);
+        Clock12.Tag = Features.Clock12;
+        Oled.Tag = Features.OledShift;
+    }
+
+    private RadioButton AddChoice(Panel group, string name, object value, string label, Action select)
+    {
+        var choice = new RadioButton { GroupName = name, Tag = value, Content = label, Style = (Style)FindResource("Choice") };
+        AutomationProperties.SetName(choice, label);
+        choice.Click += (_, _) => select();
+        group.Children.Add(choice);
+        return choice;
+    }
+
+    private static void SelectChoice(Panel group, object selected)
+    {
+        foreach (RadioButton choice in group.Children) choice.IsChecked = Equals(choice.Tag, selected);
+    }
+
+    internal void SetAppearancePage(bool show)
+    {
+        HomePage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        AppearancePage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        RefreshSwitches();
+        PageScroll.ScrollToTop();
+        FitHeight();
+        if (IsLoaded) (show ? Back : AppearanceLink).Focus();
+    }
+
+    private void OpenAppearance(object sender, RoutedEventArgs e) => SetAppearancePage(true);
+    private void ReturnHome(object sender, RoutedEventArgs e) => SetAppearancePage(false);
+    private void SelectLook(object sender, RoutedEventArgs e) =>
+        _app.SetLook((Theme.Look)((RadioButton)sender).Tag);
 
     private void RefreshSwitches()
     {
@@ -153,8 +265,20 @@ internal partial class TrayControls : Window
         SetStatus(Through, locked);
         Minimal.IsChecked = IslandWindow.Minimal;
         SetStatus(Minimal, IslandWindow.Minimal);
+        AppearanceMinimal.IsChecked = IslandWindow.Minimal;
+        SetStatus(AppearanceMinimal, IslandWindow.Minimal);
         Capture.IsChecked = Features.On(Features.HideFromCapture);
         SetStatus(Capture, Capture.IsChecked == true);
+        foreach (var toggle in new[] { Clock12, Oled })
+        {
+            toggle.IsChecked = Features.On((string)toggle.Tag);
+            SetStatus(toggle, toggle.IsChecked == true);
+        }
+        SelectChoice(ThemeChoices, Theme.Current);
+        GlassOptions.Visibility = LiquidChoice.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SelectChoice(GlassChoices, IslandWindow.GlassModePref);
+        SelectChoice(DockChoices, IslandWindow.Dock);
+        SelectChoice(MotionChoices, IslandWindow.MotionMode);
     }
 
     /// <summary>视觉上不再写「已开启 / 已关闭」，但无障碍信息保留在 ItemStatus 上。</summary>
@@ -181,11 +305,20 @@ internal partial class TrayControls : Window
     /// <summary>窗口高度随内容：量一遍内容再设 Height，避免固定高度裁切（跳过按钮显隐时会重算）。</summary>
     private void FitHeight()
     {
-        if (Content is not FrameworkElement root) return;
-        root.Measure(new Size(Width, double.PositiveInfinity));
-        var height = Math.Ceiling(root.DesiredSize.Height);
-        if (height > 0) Height = height;
-        root.InvalidateMeasure();
+        var maxHeight = double.PositiveInfinity;
+        var width = PanelWidth;
+        if (_anchor is { } anchor)
+        {
+            var area = Forms.Screen.FromPoint(anchor).WorkingArea;
+            var scale = MonitorScale(anchor);
+            var gap = Math.Ceiling(4 * scale);
+            width = Math.Min(PanelWidth, Math.Max(1, area.Width - 2 * gap) / scale);
+            maxHeight = Math.Max(1, area.Height - 2 * gap) / scale;
+        }
+        Width = Surface.Width = width;
+        Surface.Measure(new Size(width, maxHeight));
+        Height = Math.Min(maxHeight, Math.Ceiling(Surface.DesiredSize.Height));
+        PlaceWindow();
     }
 
     private void ToggleThrough(object sender, RoutedEventArgs e)
@@ -196,13 +329,20 @@ internal partial class TrayControls : Window
 
     private void ToggleMinimal(object sender, RoutedEventArgs e)
     {
-        _app.SetLayout(IslandWindow.Dock, Minimal.IsChecked == true);
+        _app.SetLayout(IslandWindow.Dock, ((ToggleButton)sender).IsChecked == true);
         RefreshSwitches();
     }
 
     private void ToggleCapture(object sender, RoutedEventArgs e)
     {
         Features.Set(Features.HideFromCapture, Capture.IsChecked == true);
+        RefreshSwitches();
+    }
+
+    private void ToggleFeature(object sender, RoutedEventArgs e)
+    {
+        var toggle = (ToggleButton)sender;
+        Features.Set((string)toggle.Tag, toggle.IsChecked == true);
         RefreshSwitches();
     }
 
@@ -226,6 +366,7 @@ internal partial class TrayControls : Window
     }
 
     private void OpenSettings(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(); }
+    private void OpenLayout(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(SettingsWindow.LayoutCategoryIndex); }
     private void CheckUpdate(object sender, RoutedEventArgs e) { Close(); _app.CheckForUpdate(); }
 
     private void SkipUpdate(object sender, RoutedEventArgs e)
@@ -241,7 +382,8 @@ internal partial class TrayControls : Window
     {
         if (e.Key == Key.Escape)
         {
-            Close();
+            if (AppearancePage.Visibility == Visibility.Visible) SetAppearancePage(false);
+            else Close();
             e.Handled = true;
         }
         base.OnPreviewKeyDown(e);
@@ -251,14 +393,7 @@ internal partial class TrayControls : Window
     {
         _anchor = anchor;
         FitHeight();
-        SourceInitialized += (_, _) =>
-        {
-            DialogKit.ApplyNativeCorners(this);
-            var hwnd = new WindowInteropHelper(this).Handle;
-            var borderColor = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE
-            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
-            PlaceWindow();
-        };
+        SourceInitialized += (_, _) => PlaceWindow();
         SizeChanged += (_, _) => PlaceWindow();
         Show();
         Activate();
@@ -271,15 +406,35 @@ internal partial class TrayControls : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         var area = Forms.Screen.FromPoint(anchor).WorkingArea;
-        var monitor = MonitorFromPoint(new Native.POINT { X = anchor.X, Y = anchor.Y }, 2);
-        var scale = GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1.0;
-        var width = (int)Math.Ceiling((ActualWidth > 0 ? ActualWidth : Width) * scale);
-        var height = (int)Math.Ceiling((ActualHeight > 0 ? ActualHeight : Height) * scale);
+        var scale = MonitorScale(anchor);
+        var width = (int)Math.Ceiling(Width * scale);
+        var height = (int)Math.Ceiling(Height * scale);
         var gap = (int)Math.Ceiling(4 * scale);
-        var x = Math.Clamp(anchor.X - width, area.Left, Math.Max(area.Left, area.Right - width));
+        var bounds = PopupBounds(area, anchor, width, height, gap);
+        SetWindowPos(hwnd, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0004 | 0x0010);
+    }
+
+    internal static System.Drawing.Rectangle PopupBounds(System.Drawing.Rectangle area, System.Drawing.Point anchor, int width, int height, int gap)
+    {
+        width = Math.Min(width, area.Width);
+        height = Math.Min(height, area.Height);
+        var x = anchor.X <= area.Left ? anchor.X + gap : anchor.X - width - gap;
         var y = anchor.Y - height - gap >= area.Top ? anchor.Y - height - gap : anchor.Y + gap;
-        y = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - height));
-        SetWindowPos(hwnd, IntPtr.Zero, x, y, width, height, 0x0004 | 0x0010);
+        if (anchor.X <= area.Left || anchor.X >= area.Right) y = anchor.Y - height / 2;
+        return new System.Drawing.Rectangle(Math.Clamp(x, area.Left, area.Right - width),
+            Math.Clamp(y, area.Top, area.Bottom - height), width, height);
+    }
+
+    private static double MonitorScale(System.Drawing.Point anchor)
+    {
+        var monitor = MonitorFromPoint(new Native.POINT { X = anchor.X, Y = anchor.Y }, 2);
+        return GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1.0;
+    }
+
+    private void UpdateLogo(double scale)
+    {
+        var pixels = Logo.Width * scale;
+        Logo.Source = _logoFrames.OrderBy(f => f.PixelWidth < pixels).ThenBy(f => Math.Abs(f.PixelWidth - pixels)).FirstOrDefault();
     }
 
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Native.POINT point, uint flags);

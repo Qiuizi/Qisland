@@ -154,6 +154,21 @@ public static class Motion
         Tint(b, target, animate, DesignMetrics.Motion.ToggleMilliseconds,
             SpringEaseFor(DesignMetrics.Motion.ToggleResponse, DesignMetrics.Motion.ToggleDampingRatio, DesignMetrics.Motion.ToggleMilliseconds));
 
+    /// <summary>局部尺寸或透明度过渡，精简动效时直接到终值。</summary>
+    internal static void Hover(DependencyObject target, DependencyProperty property, double value, bool animate)
+    {
+        if (Reduced || !animate || Equals(target.GetValue(property), value))
+        {
+            Snap(target, property, value);
+            return;
+        }
+        var animation = new DoubleAnimation(value, TimeSpan.FromMilliseconds(DesignMetrics.Motion.HoverMilliseconds))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Run(target, property, animation, value);
+    }
+
     // ───────────── 设置切页（文档 6：200 ms 淡入 + 上移 8） ─────────────
 
     /// <summary>新页淡入并从下方 8 DIP 升上来；结束后 Opacity=1、RenderTransform 恢复成调用前的对象（通常是 null）。</summary>

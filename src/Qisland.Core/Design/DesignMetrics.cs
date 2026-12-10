@@ -31,6 +31,16 @@ public static class DesignMetrics
         public const double L = 36;
     }
 
+    public static class Switch
+    {
+        public const double Width = 40;
+        public const double Height = 20;
+        public const double Knob = 12;
+        public const double HoverKnob = 14;
+        public const double PressedWidth = 16;
+        public const double Inset = 4;
+    }
+
     /// <summary>圆角。圆角规则见 docs/design/texture-redesign.md §4.1。</summary>
     public static class Radius
     {

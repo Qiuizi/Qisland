@@ -881,6 +881,12 @@ public sealed partial class App : Application
     private static void SaveLook(Theme.Look l) { try { File.WriteAllText(LookFile, l.ToString()); } catch { } }
     internal static Theme.Look CurrentLook => Theme.Current;
 
+    internal void SetLook(Theme.Look look)
+    {
+        _window?.ApplyLook(look);
+        SaveLook(look);
+    }
+
     /// <summary>5.0 主题包：切换（null = 恢复默认）。主题包写了材质就顺带切到对应外观并记住。</summary>
     internal void SetThemePack(string? key)
     {
@@ -891,8 +897,7 @@ public sealed partial class App : Application
         Theme.Look look;
         if (ThemeStore.Active is { } p) look = ThemeStore.LookFor(p, Theme.Current);
         else look = Enum.TryParse<Theme.Look>(DiyFiles.Read(prevFile, 64)?.Trim(), out var prev) ? prev : Theme.Current;
-        _window?.ApplyLook(look);
-        SaveLook(look);
+        SetLook(look);
     }
     private static string GlassFile => Path.Combine(DataDir, "glass.txt");
     private static GlassMode LoadGlass() { try { return File.Exists(GlassFile) ? GlassPref.Parse(File.ReadAllText(GlassFile)) : GlassMode.System; } catch { return GlassMode.System; } }
@@ -931,7 +936,7 @@ public sealed partial class App : Application
         foreach (var l in new[] { Theme.Look.Dark, Theme.Look.Light, Theme.Look.Glass, Theme.Look.Liquid })
         {
             var item = new System.Windows.Forms.ToolStripMenuItem(Theme.LookName(l));
-            item.Click += (_, _) => Dispatcher.BeginInvoke(() => { _window?.ApplyLook(l); SaveLook(l); });
+            item.Click += (_, _) => Dispatcher.BeginInvoke(() => SetLook(l));
             look.DropDownItems.Add(item);
         }
         // 液态玻璃的背景做法（只对液态玻璃外观生效）
@@ -939,7 +944,7 @@ public sealed partial class App : Application
         foreach (var g in new[] { GlassMode.System, GlassMode.Capture, GlassMode.Off })
         {
             var item = new System.Windows.Forms.ToolStripMenuItem("玻璃背景：" + GlassPref.Name(g)) { Tag = g };
-            item.Click += (_, _) => Dispatcher.BeginInvoke(() => _window?.SetGlassMode(g));
+            item.Click += (_, _) => Dispatcher.BeginInvoke(() => SetGlassBackground(g));
             look.DropDownItems.Add(item);
         }
         SetFiller(look, () => RefreshLookMenu(look));
@@ -950,7 +955,7 @@ public sealed partial class App : Application
         foreach (var (p, label) in new[] { (IslandWindow.MotionPref.Full, "完整（默认）"), (IslandWindow.MotionPref.System, "跟随系统"), (IslandWindow.MotionPref.Reduced, "精简") })
         {
             var item = new System.Windows.Forms.ToolStripMenuItem(label) { Tag = p };
-            item.Click += (_, _) => Dispatcher.BeginInvoke(() => _window?.SetMotionPref(p));
+            item.Click += (_, _) => Dispatcher.BeginInvoke(() => SetMotion(p));
             motion.DropDownItems.Add(item);
         }
         SetFiller(motion, () => RefreshMotionMenu(motion));
@@ -1001,6 +1006,7 @@ public sealed partial class App : Application
         {
             var it = new System.Windows.Forms.ToolStripMenuItem(label) { CheckOnClick = true, Checked = Features.On(key), ToolTipText = tip, Tag = key };
             it.CheckedChanged += (_, _) => Features.Set(key, it.Checked);
+            if (key is Features.Clock12 or Features.OledShift) SkipMirror(it);
             hints.DropDownItems.Add(it);
         }
         // 设置窗里也能改这些开关：打开菜单时按实际状态重新勾一遍

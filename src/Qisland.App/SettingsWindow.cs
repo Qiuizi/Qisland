@@ -28,10 +28,11 @@ public sealed partial class SettingsWindow : Window
     private readonly Dictionary<string, FrameworkElement> _groupAnchors = new(StringComparer.Ordinal);
     private bool _navBuilt;
     private bool _navPainted;
-    private int _animatedCat = -1;
     private int _cat;
     private string? _pendingGroup;
-    private Border? _minimalSwitch, _captureSwitch;
+    private Border? _captureSwitch;
+    internal const int LayoutCategoryIndex = 1;
+    internal const int PluginsCategoryIndex = 2;
     internal const int WorkBuddyCategoryIndex = 13;
     private static readonly object SeparatorTag = new();
     private static readonly object CardTag = new();
@@ -40,8 +41,7 @@ public sealed partial class SettingsWindow : Window
     /// <summary>每个新页包含哪些旧分组（和分组标题同名），用来判断「当前页是否包含某个分组」。</summary>
     private static readonly string[][] PageGroups =
     [
-        ["外观与停靠", "布局与 DIY"],
-        ["岛上提示", "隐藏与穿透", "设备与状态"],
+        ["岛上提示", "隐藏与穿透", "设备与状态", "布局与 DIY"],
         ["日历与待办", "课程与作业", "天气", "健康"],
         ["翻译、AI 与快捷键", "AI 额度", "邮箱验证码"],
         ["插件"],
@@ -52,21 +52,21 @@ public sealed partial class SettingsWindow : Window
     /// <summary>旧导航 0–14 → 新页 index + 分组锚点；对外接口继续接受旧 index。</summary>
     private static readonly (int Old, int Page, string Group)[] OldCategoryMap =
     [
-        (0, 0, "外观与停靠"),
+        (0, 0, "布局与 DIY"),
         (1, 0, "布局与 DIY"),
-        (2, 4, "插件"),
-        (3, 1, "隐藏与穿透"),
-        (4, 1, "岛上提示"),
-        (5, 2, "天气"),
-        (6, 2, "健康"),
-        (7, 2, "日历与待办"),
-        (8, 2, "课程与作业"),
-        (9, 3, "翻译、AI 与快捷键"),
-        (10, 3, "AI 额度"),
-        (11, 3, "邮箱验证码"),
-        (12, 1, "设备与状态"),
-        (13, 5, "接入其他软件"),
-        (14, 6, "常用"),
+        (2, 3, "插件"),
+        (3, 0, "隐藏与穿透"),
+        (4, 0, "岛上提示"),
+        (5, 1, "天气"),
+        (6, 1, "健康"),
+        (7, 1, "日历与待办"),
+        (8, 1, "课程与作业"),
+        (9, 2, "翻译、AI 与快捷键"),
+        (10, 2, "AI 额度"),
+        (11, 2, "邮箱验证码"),
+        (12, 0, "设备与状态"),
+        (13, 4, "接入其他软件"),
+        (14, 5, "常用"),
     ];
 
     internal static int PageCount => PageGroups.Length;
@@ -87,27 +87,25 @@ public sealed partial class SettingsWindow : Window
         return (OldCategoryMap[i].Page, OldCategoryMap[i].Group);
     }
 
-    public SettingsWindow(App app, Forms.ContextMenuStrip tray, int category = 0)
+    public SettingsWindow(App app, Forms.ContextMenuStrip tray, int? category = null)
     {
         _app = app; _tray = tray;
         _cats =
         [
-            ("外观", FluentIcon.PaintBrush, p => { Group(p, "外观与停靠", Look); Group(p, "布局与 DIY", Diy); }),
-            ("提示与显示", FluentIcon.Alert, p => { Group(p, "岛上提示", q => Mirror(q, "岛上提示", header: false)); Group(p, "隐藏与穿透", HideAndThrough); Group(p, "设备与状态", DevicesStatus); }),
+            ("提示与显示", FluentIcon.Alert, p => { Group(p, "岛上提示", q => Mirror(q, "岛上提示", header: false)); Group(p, "隐藏与穿透", HideAndThrough); Group(p, "设备与状态", DevicesStatus); Group(p, "布局与 DIY", Diy); }),
             ("日程与生活", FluentIcon.Calendar, p => { Group(p, "日历与待办", CalendarTodo); Group(p, "课程与作业", q => { Mirror(q, "导入课表"); Mirror(q, "作业 DDL"); }); Group(p, "天气", q => Weather(q, mirrorHeader: false)); Group(p, "健康", Health); }),
             ("AI 与效率", FluentIcon.Sparkle, p => { Group(p, "翻译、AI 与快捷键", Ai); Group(p, "AI 额度", AiQuota); Group(p, "邮箱验证码", MailOtpPage); }),
             ("插件", FluentIcon.PuzzlePiece, p => Group(p, "插件", PluginsPage, header: false)),
             ("接入其他软件", FluentIcon.PlugConnected, p => Group(p, "接入其他软件", q => { Mirror(q, "Codex"); WorkBuddyCheckinSection(q); Mirror(q, "接入其他 AI 工具"); Mirror(q, "对其他软件的改动"); }, header: false)),
             ("通用", FluentIcon.Settings, p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); }),
         ];
-        var (page, group) = OldCategory(category);
-        _cat = page; _pendingGroup = group;
-        _animatedCat = page;   // 首次构建不动画：离屏测量/快照和打开窗口时内容直接就位
+        SelectCategory(category);
         var grid = new Grid { Height = 500 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.Children.Add(_nav);
         _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, CanContentScroll = false, IsDeferredScrollingEnabled = false, Content = _body, Margin = new Thickness(24, 0, 0, 0), Padding = new Thickness(0, 0, 8, 0), FocusVisualStyle = null };
+        DialogKit.ApplyOpaqueTextSurface(_body);
         Grid.SetColumn(_scroll, 1);
         grid.Children.Add(_scroll);
         DialogKit.Shell(this, "Qisland 设置", grid, 700, opaque: true, glass: true);
@@ -115,16 +113,16 @@ public sealed partial class SettingsWindow : Window
         Render();
         Loaded += (_, _) =>
         {
-            // 玻璃是否可用要到 SourceInitialized 才知道；可用时内容卡片要按玻璃材质重建一次。
-            if (DialogKit.GlassMode) Render();
             Activate();
             ScrollToPendingGroup();
         };
-        Activated += (_, _) =>
+        void SyncFeatures(string key)
         {
-            if (_minimalSwitch != null) DialogKit.SyncSwitch(_minimalSwitch, IslandWindow.Minimal);
-            if (_captureSwitch != null) DialogKit.SyncSwitch(_captureSwitch, Features.On(Features.HideFromCapture));
-        };
+            if (key == Features.HideFromCapture)
+                Dispatcher.BeginInvoke(() => { if (IsLoaded && _captureSwitch != null) DialogKit.SyncSwitch(_captureSwitch, Features.On(key)); });
+        }
+        Features.Changed += SyncFeatures;
+        Closed += (_, _) => Features.Changed -= SyncFeatures;
         // 快捷键 / 托盘改了穿透锁定：正开着包含「隐藏与穿透」分组的页就跟着刷新开关
         if (_app.Island is { } island)
         {
@@ -137,11 +135,16 @@ public sealed partial class SettingsWindow : Window
         Closed += (_, _) => Theme.ThemeChanged -= syncTheme;
     }
 
-    public void Show(int category)
+    private void SelectCategory(int? category)
+    {
+        if (category is int old) (_cat, _pendingGroup) = OldCategory(old);
+        else (_cat, _pendingGroup) = (0, null);
+    }
+
+    public void Show(int? category)
     {
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        var (page, group) = OldCategory(category);
-        _cat = page; _pendingGroup = group;
+        SelectCategory(category);
         PaintNav();
         Render();
         _scroll.ScrollToTop();
@@ -216,7 +219,8 @@ public sealed partial class SettingsWindow : Window
     {
         _body.Children.Clear();
         _groupAnchors.Clear();
-        _minimalSwitch = _captureSwitch = null;
+        _captureSwitch = null;
+        _body.Background = DialogKit.Surface;
         var h = DialogKit.Text(_cats[_cat].Name, 20, FontWeights.Bold, DialogKit.Fg); h.Margin = new Thickness(0, 0, 0, 16);
         _body.Children.Add(h);
         var content = new StackPanel();
@@ -226,12 +230,6 @@ public sealed partial class SettingsWindow : Window
         foreach (var anchor in _groupAnchors.Values) if (anchor is StackPanel panel) MergeAdjacentCards(panel);
         MergeAdjacentCards(content);
         _body.Children.Add(content);
-        // 只有切分类才做整页淡入上移；同一页的重建（开关回调、主题切换）不重复动，避免闪。
-        if (_animatedCat != _cat)
-        {
-            Motion.PageIn(content);
-            _animatedCat = _cat;
-        }
         ScrollToPendingGroup();
     }
 
@@ -291,14 +289,15 @@ public sealed partial class SettingsWindow : Window
 
     private static Border Card(UIElement child)
     {
-        // 不再分玻璃 / 回退两套：设置窗任何底材下都用同一种半透明卡片，浅色卡片比窗底亮。
         if (child is StackPanel rows) SeparateRows(rows);
-        return new Border
+        var card = new Hairline
         {
-            Background = DialogKit.CardFill, BorderBrush = DialogKit.CardStroke, BorderThickness = new Thickness(1),
+            Background = DialogKit.OpaqueCardFill, BorderBrush = DialogKit.CardStroke,
             CornerRadius = new CornerRadius(DesignMetrics.Radius.Card),
             Padding = new Thickness(16, 4, 16, 4), Margin = new Thickness(0, 0, 0, 12), Child = child, Tag = CardBorderTag,
         };
+        DialogKit.ApplyOpaqueTextSurface(card);
+        return card;
     }
 
     /// <summary>一张卡 = 一个分组：设置行下面若跟着另一块内容，就补一条分隔线；首尾不留线，同卡只处理一次。</summary>
@@ -323,7 +322,7 @@ public sealed partial class SettingsWindow : Window
     /// <summary>
     /// 相邻的单行卡片合成一张：后一张的行搬进第一张，交界处补一条分隔线，空卡片移除。
     /// 只合并 Card() 生成、内容仍是 StackPanel 的卡片；中间隔着 Section / 提示 / 自定义卡片就断开。
-    /// 只搬控件不重建，_minimalSwitch / _captureSwitch 这类引用保持有效。
+    /// 只搬控件不重建，保留开关等控件的引用。
     /// </summary>
     private static void MergeAdjacentCards(StackPanel container)
     {
@@ -369,7 +368,7 @@ public sealed partial class SettingsWindow : Window
         try { App.FillMenu(m); } catch (Exception ex) { App.Log("设置页刷新菜单: " + ex.Message); }
     }
 
-    private static Border Separator() => new() { Height = 1, Background = DialogKit.Divider, Margin = new Thickness(0), Tag = SeparatorTag, SnapsToDevicePixels = true };
+    private static Border Separator() => new Hairline { Divider = true, Background = DialogKit.Divider, Tag = SeparatorTag };
 
     private static bool IsSeparator(UIElement e) => e is Border b && ReferenceEquals(b.Tag, SeparatorTag);
 
@@ -550,21 +549,6 @@ public sealed partial class SettingsWindow : Window
     }
 
     // ───────────── 各页 ─────────────
-
-    private void Look(StackPanel p)
-    {
-        var inner = new StackPanel();
-        var docks = new[] { DockSide.Top, DockSide.Left, DockSide.Right };
-        inner.Children.Add(DialogKit.Row("停靠位置", "侧边停靠时收起是竖着的小胶囊，指针顶到屏幕边就能呼出",
-            DialogKit.Segmented(["顶部", "左侧", "右侧"], Array.IndexOf(docks, IslandWindow.Dock), i => _app.SetLayout(docks[i], IslandWindow.Minimal))));
-        inner.Children.Add(DialogKit.Row("极简模式", "没事时只剩一条细线，指针靠近就展开；有通知、放音乐时照常显示",
-            _minimalSwitch = DialogKit.Switch(IslandWindow.Minimal, v => _app.SetLayout(IslandWindow.Dock, v))));
-        inner.Children.Add(FeatureRow(Features.Clock12, "12 小时制时钟", "收起时显示 3:05 而不是 15:05"));
-        inner.Children.Add(FeatureRow(Features.OledShift, "OLED 防烧屏", "长时间不动时让岛轻轻挪一挪，减少屏幕残影"));
-        p.Children.Add(Card(inner));
-        Mirror(p, "外观");
-        Mirror(p, "动效");
-    }
 
     // ───────────── 隐藏与穿透 ─────────────
 

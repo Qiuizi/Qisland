@@ -2426,10 +2426,9 @@ void Eq<T>(T actual, T expected, string name)
         Check(buttonBody.Contains("Capsule.Rect(", StringComparison.Ordinal) &&
               !buttonBody.Contains("Capsule.Apply(", StringComparison.Ordinal),
             "DialogKit.Button 用 Capsule.Rect（R2=6 圆角矩形），不再是胶囊");
-        var switchBody = Slice(dialogKit, "public static Border Switch(", "internal static void SyncSwitch(");
-        Check(switchBody.Contains("Width = 40", StringComparison.Ordinal) &&
-              switchBody.Contains("Height = 20", StringComparison.Ordinal),
-            "DialogKit.Switch 为 40×20");
+        Check(DesignMetrics.Switch.Width == 40 && DesignMetrics.Switch.Height == 20 &&
+              dialogKit.Contains("typeof(SwitchFace)", StringComparison.Ordinal),
+            "DialogKit.Switch 通过共用 SwitchFace 采用 40×20 令牌");
         var segmentedBody = Slice(dialogKit, "public static Border Segmented(", "public static Border Actions(");
         Check(segmentedBody.Contains("SegmentThumb", StringComparison.Ordinal) &&
               !segmentedBody.Contains("on ? Accent", StringComparison.Ordinal),
@@ -2722,11 +2721,11 @@ void Eq<T>(T actual, T expected, string name)
         var trayXaml = ReadGlass("TrayControls.xaml");
         Check(!trayXaml.Contains("x:Name=\"MorePage\"", StringComparison.Ordinal),
             "TrayControls.xaml 不再含「更多操作」二级页");
-        Check(!trayXaml.Contains("TextFormattingMode=\"Display\"", StringComparison.Ordinal),
-            "TrayControls.xaml 不再使用 Display 文字格式");
-        Check(trayXaml.Contains("TextFormattingMode=\"Ideal\"", StringComparison.Ordinal) &&
-              trayXaml.Contains("TextRenderingMode=\"Grayscale\"", StringComparison.Ordinal),
-            "TrayControls.xaml 统一 Ideal + Grayscale（透明背景不能用 ClearType）");
+        Check(trayXaml.Contains("TextFormattingMode=\"Display\"", StringComparison.Ordinal),
+            "TrayControls.xaml 用 Display 排版");
+        Check(ReadGlass("TrayControls.xaml.cs").Contains("ok ? TextRenderingMode.Grayscale : TextRenderingMode.Auto", StringComparison.Ordinal) &&
+              ReadGlass("TrayControls.xaml.cs").Contains("ApplyOpaqueTextSurface(card)", StringComparison.Ordinal),
+            "托盘 Acrylic 区按灰阶绘制，实底卡片恢复 ClearType");
         Check(!trayXaml.Contains("CornerRadius=\"16\"", StringComparison.Ordinal),
             "TrayControls.xaml 不再含 R16 大胶囊（圆角层级 R0–R3）");
     }
@@ -2773,8 +2772,9 @@ void Eq<T>(T actual, T expected, string name)
         Check(ReadMotion("DialogKit.cs").Contains("Motion.Sheet(", StringComparison.Ordinal) &&
               ReadMotion("DialogKit.cs").Contains("Motion.Toggle(", StringComparison.Ordinal),
             "DialogKit 的弹窗浮起和开关/分段选中走 Motion helper");
-        Check(ReadMotion("SettingsWindow.cs").Contains("Motion.PageIn(", StringComparison.Ordinal),
-            "SettingsWindow 切页走 Motion.PageIn");
+        Check(ReadMotion("SettingsWindow.cs").Contains("ApplyOpaqueTextSurface(_body)", StringComparison.Ordinal) &&
+              !ReadMotion("SettingsWindow.cs").Contains("Motion.PageIn(", StringComparison.Ordinal),
+            "SettingsWindow 内容区切页保持实底与像素对齐");
 
         // Press 的两次按下：松开拆 Transform 后要能重新挂回；回弹不能写 Opacity（否则覆盖禁用态的 0.4）。
         var pressStart = motion.IndexOf("public static T Press", StringComparison.Ordinal);

@@ -18,12 +18,19 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Qisland.App;
+using Qisland.App.Design;
 using Qisland.Core;
 using ActivityKind = Qisland.Core.ActivityKind;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
+using Button = System.Windows.Controls.Button;
+using ButtonBase = System.Windows.Controls.Primitives.ButtonBase;
 using ComboBox = System.Windows.Controls.ComboBox;
+using Orientation = System.Windows.Controls.Orientation;
+using Panel = System.Windows.Controls.Panel;
 using Point = System.Windows.Point;
+using RadioButton = System.Windows.Controls.RadioButton;
+using ScrollBar = System.Windows.Controls.Primitives.ScrollBar;
 using Size = System.Windows.Size;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -96,7 +103,9 @@ internal static class Program
         Run("Autostart isolation: A/B dual-install, spaces, similar paths, UAC cancel, upgrade & toggle", () => VerifyAutostartTwoInstallIsolation());
         Run("Updater security & lifecycle: SHA-256, size/zip limits, withdrawal, skip & race", () => VerifyUpdaterSecurityAndNotifications());
         Run("PluginHost swap rollback, crash recovery, legacy backup exclusion & receipt consistency", () => VerifyPluginSwapRollbackAndRecovery());
-        Run("TrayControls & SettingsWindow: light/dark swatches, focus, single-page tray, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
+        Run("TrayControls: light/dark surfaces, keyboard focus and live update affordance", VerifyTrayControlsAndSettingsDpi);
+        Run("Tray appearance: migrated settings, live preferences and monitor placement", VerifyTrayAppearance);
+        Run("Fluent controls: switch geometry and scrolling at 100–200% DPI", VerifyFluentControls);
         Run("Activity click: consumed snapshots, push warnings and dry-run jump plans", VerifyActivityClickIntegration);
         Run("Island layout: concentric cards and aligned notice text", VerifyIslandLayout);
         Run("Island weather: flat forecast layouts and theme colors", VerifyIslandWeather);
@@ -968,8 +977,8 @@ internal static class Program
             var dummyApp = SharedApp();
             using var dummyTray = new System.Windows.Forms.ContextMenuStrip();
             var settingsWin = new SettingsWindow(dummyApp, dummyTray, 2);
-            Assert(!settingsWin.AllowsTransparency && TextOptions.GetTextFormattingMode(settingsWin) == TextFormattingMode.Ideal
-                && TextOptions.GetTextRenderingMode(settingsWin) == TextRenderingMode.Grayscale, "设置窗（玻璃候选）文字按 Ideal + Grayscale 绘制，透明背景上不用 ClearType");
+            Assert(!settingsWin.AllowsTransparency && TextOptions.GetTextFormattingMode(settingsWin) == TextFormattingMode.Display,
+                "设置窗小字号文字使用像素对齐的 Display 排版");
             Assert(!settingsWin.Topmost, "SettingsWindow 不固定在最上层 (Topmost == false)");
             settingsWin.ShowInTaskbar = false;
             settingsWin.Measure(new Size(760, 620));
@@ -3838,25 +3847,24 @@ internal static class Program
             try
             {
                 Assert(tc.UseLayoutRounding && tc.SnapsToDevicePixels
-                    && TextOptions.GetTextFormattingMode(tc) == TextFormattingMode.Ideal
-                    && TextOptions.GetTextRenderingMode(tc) == TextRenderingMode.Grayscale
+                    && TextOptions.GetTextFormattingMode(tc) == TextFormattingMode.Display
                     && KeyboardNavigation.GetTabNavigation(tc) == KeyboardNavigationMode.Cycle,
-                    $"TrayControls ({look}) 保留像素对齐、Ideal + Grayscale 文字渲染和循环键盘焦点");
+                    $"TrayControls ({look}) 使用 Display、像素对齐和循环键盘焦点");
                 var surface = ((SolidColorBrush)tc.Resources["Surface"]).Color;
                 var cardFill = ((SolidColorBrush)tc.Resources["CardFill"]).Color;
                 var cardStroke = ((SolidColorBrush)tc.Resources["CardStroke"]).Color;
                 var controlFill = ((SolidColorBrush)tc.Resources["ControlFill"]).Color;
                 var focusRing = ((SolidColorBrush)tc.Resources["FocusRing"]).Color;
                 if (look == Theme.Look.Light)
-                    Assert(surface.R > 0xD0 && cardFill.A > 0x80 && cardFill.R > 0xD0
+                    Assert(surface.R > 0xD0 && cardFill.A == 255 && cardFill.R > 0xD0
                            && controlFill.A > 0x80 && controlFill.R > 0xD0
                            && cardStroke.A > 0 && cardStroke.A < 0x20
                            && focusRing.B > focusRing.R,
                         "浅色主题下 TrayControls 使用卡片填充 / 控件填充与强调色焦点框");
                 else
-                    Assert(surface.R < 0x30 && cardFill.A < 0x20 && controlFill.A < 0x20
+                    Assert(surface.R < 0x30 && cardFill.A == 255 && cardFill.R < 0x30 && controlFill.A < 0x20
                            && cardStroke.A < 0x30 && focusRing.B > focusRing.R,
-                        "深色主题下 TrayControls 使用低透明度卡片 / 控件填充与亮焦点框");
+                        "深色主题下 TrayControls 使用不透明卡片、半透明控件填充与亮焦点框");
 
                 tc.Measure(new Size(tc.Width, tc.Height));
                 tc.Arrange(new Rect(0, 0, tc.Width, tc.Height));
@@ -3866,11 +3874,11 @@ internal static class Program
                 var skipBtn = (System.Windows.Controls.Button)tc.FindName("Skip");
                 var verTb = (TextBlock)tc.FindName("Version");
                 Assert(timerIdle.Visibility == Visibility.Visible && timerRunning.Visibility == Visibility.Collapsed,
-                    "托盘单页默认显示四个计时预设");
+                    "托盘首页默认显示四个计时预设");
                 Assert(skipBtn.Visibility == Visibility.Collapsed && verTb.Text == $"v{Updater.Current}",
                     "无新版本时底栏不显示跳过按钮，右上角显示当前版本");
-                Assert(tc.FindName("MorePage") == null && tc.FindName("More") == null,
-                    "托盘面板是一页结构，没有「更多操作」二级页和返回按钮");
+                Assert(((FrameworkElement)tc.FindName("AppearancePage")).Visibility == Visibility.Collapsed
+                    && ((Button)tc.FindName("AppearanceLink")).FocusVisualStyle != null, "首页外观入口保留键盘焦点环");
                 Assert(tc.Height < 420 && tc.Width <= 320, "托盘窗口宽度不超过 320、高度随内容收敛");
             }
             finally
@@ -3923,6 +3931,208 @@ internal static class Program
         finally
         {
             try { Directory.Delete(tmpSkip, true); } catch { }
+        }
+    }
+
+    private static void VerifyTrayAppearance()
+    {
+        var app = SharedApp();
+        using var tray = app.BuildTrayMenu();
+        using var scope = new TrayAppearanceFixture(app);
+        var tc = new TrayControls(app) { ShowActivated = false, Left = -32000, Top = -32000 };
+        var settings = new SettingsWindow(app, tray);
+        try
+        {
+            var nav = (StackPanel)typeof(SettingsWindow).GetField("_nav", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(settings)!;
+            var body = (StackPanel)typeof(SettingsWindow).GetField("_body", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(settings)!;
+            var groups = (Dictionary<string, FrameworkElement>)typeof(SettingsWindow).GetField("_groupAnchors", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(settings)!;
+            Assert(nav.Children.Count == 6 && !CollectTextBlocks(nav).Contains("外观") && ((TextBlock)body.Children[0]).Text == "提示与显示",
+                "设置默认进入提示与显示，六项导航中没有外观");
+            Assert(groups.ContainsKey("布局与 DIY") && RenderOptions.GetClearTypeHint(body) == ClearTypeHint.Enabled
+                && ((SolidColorBrush)body.Background).Color.A == 255, "布局与 DIY 分组完整挂在实底内容区");
+            var diy = CollectTextBlocks(groups["布局与 DIY"]);
+            Assert(diy.Any(s => s.Contains("胶囊")) && diy.Any(s => s.Contains("组件"))
+                && diy.Any(s => s.Contains("主题")) && diy.Any(s => s.Contains("快捷")), "四个 DIY 编辑器随分组迁移");
+            foreach (var (old, title) in new[] { (0, "提示与显示"), (1, "提示与显示"), (2, "插件"), (13, "接入其他软件") })
+            {
+                settings.Show(old);
+                Assert(((TextBlock)body.Children[0]).Text == title, $"旧分类 {old} 保持兼容");
+            }
+
+            var ui = Dispatcher.CurrentDispatcher;
+            void Pump() => ui.Invoke(() => { }, DispatcherPriority.Background);
+            T Find<T>(string name) where T : FrameworkElement => (T)tc.FindName(name);
+            void Click(ButtonBase button) => typeof(ButtonBase).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(button, null);
+            RadioButton Choice(string panel, object tag) => Find<Panel>(panel).Children.OfType<RadioButton>().Single(b => Equals(b.Tag, tag));
+
+            tc.Show();
+            Click(Find<Button>("AppearanceLink"));
+            Assert(Find<StackPanel>("AppearancePage").Visibility == Visibility.Visible && Find<Button>("LayoutLink").IsEnabled,
+                "外观入口切到可返回的二级页，排布与组件入口可用");
+            var through = Find<ToggleButton>("Through");
+            Assert(through.FocusVisualStyle != null && Find<ToggleButton>("AppearanceMinimal").FocusVisualStyle != null, "两页开关均保留焦点样式");
+            var menuLook = tray.Items.OfType<System.Windows.Forms.ToolStripMenuItem>().Single(i => i.Text == "外观");
+            foreach (var look in new[] { Theme.Look.Light, Theme.Look.Glass, Theme.Look.Dark })
+            {
+                var choice = Choice("ThemeChoices", look);
+                Click(choice);
+                Pump();
+                Assert(Theme.Current == look && choice.IsChecked == true && File.ReadAllText(Path.Combine(App.DataDir, "look.txt")) == look.ToString(),
+                    $"托盘主题 {look} 立即经 App 路径生效并保存");
+                Assert(Equals(tc.Resources["CardFill"], DialogKit.OpaqueCardFill), "已打开的外观页实时更新深浅色");
+            }
+            var liquid = Find<RadioButton>("LiquidChoice");
+            Click(liquid);
+            Pump();
+            Assert(Theme.Current == Theme.Look.Liquid && Find<StackPanel>("GlassOptions").Visibility == Visibility.Visible,
+                "液态玻璃仍可选，并显示背景方式");
+            foreach (var mode in new[] { GlassMode.Off, GlassMode.Capture, GlassMode.System })
+            {
+                Click(Choice("GlassChoices", mode));
+                Assert(IslandWindow.GlassModePref == mode, $"原玻璃背景方式 {mode} 可用");
+            }
+            // 来自 WinForms 命令和外部布局路径的变更仍走原有入口。
+            menuLook.DropDownItems.OfType<System.Windows.Forms.ToolStripMenuItem>().Single(i => i.Text == "白色").PerformClick();
+            Pump();
+            Assert(Theme.Current == Theme.Look.Light && Choice("ThemeChoices", Theme.Look.Light).IsChecked == true,
+                "WinForms 托盘命令与已打开的外观页同步");
+
+            foreach (var dock in new[] { DockSide.Left, DockSide.Right, DockSide.Top })
+            {
+                var choice = Choice("DockChoices", dock);
+                Click(choice);
+                Assert(IslandWindow.Dock == dock && choice.IsChecked == true, $"停靠 {dock} 走岛的实时布局路径");
+            }
+            var minimal = Find<ToggleButton>("AppearanceMinimal");
+            Click(minimal);
+            Assert(IslandWindow.Minimal && Find<ToggleButton>("Minimal").IsChecked == true, "极简模式在两页同步");
+            app.SetLayout(DockSide.Right, false);
+            Assert(minimal.IsChecked == false && Choice("DockChoices", DockSide.Right).IsChecked == true,
+                "App 入口改布局后外观选择同步");
+
+            foreach (var (name, key) in new[] { ("Clock12", Features.Clock12), ("Oled", Features.OledShift) })
+            {
+                var control = Find<ToggleButton>(name);
+                Click(control);
+                Assert(Features.On(key) && File.Exists(Path.Combine(App.DataDir, "features", key + ".on")), $"{key} 走原 Features.Set 路径");
+                Features.Set(key, false);
+                Pump();
+                Assert(!Features.On(key) && control.IsChecked == false, $"{key} 随原入口的外部变更同步");
+            }
+            foreach (var motion in Enum.GetValues<IslandWindow.MotionPref>())
+            {
+                Click(Choice("MotionChoices", motion));
+                Assert(IslandWindow.MotionMode == motion, $"原动效档位 {motion} 可用");
+            }
+            Click(Find<Button>("Back"));
+            Assert(Find<StackPanel>("HomePage").Visibility == Visibility.Visible, "返回键打开首页");
+            Click(Find<Button>("AppearanceLink"));
+            Click(Find<Button>("LayoutLink"));
+            Assert(((TextBlock)body.Children[0]).Text == "提示与显示" && groups.ContainsKey("布局与 DIY"),
+                "排布与组件入口打开承担布局编辑的设置页");
+
+            var area = new System.Drawing.Rectangle(-1800, -300, 1600, 900);
+            foreach (var scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
+            foreach (var anchor in new System.Drawing.Point[] { new(-1810, 590), new(-185, 590), new(-205, -320), new(-205, 630) })
+                Assert(area.Contains(TrayControls.PopupBounds(area, anchor, (int)(320 * scale), (int)(510 * scale), (int)(4 * scale))),
+                    $"{scale:P0} DPI 的四边停靠均留在工作区内");
+        }
+        finally { settings.Close(); tc.Close(); }
+    }
+
+    private sealed class TrayAppearanceFixture : IDisposable
+    {
+        private readonly App _app;
+        private readonly IslandWindow _island;
+        private readonly FieldInfo _field = typeof(App).GetField("_window", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        private readonly Theme.Look _look = Theme.Current;
+        private readonly DockSide _dock = IslandWindow.Dock;
+        private readonly bool _minimal = IslandWindow.Minimal;
+        private readonly IslandWindow.MotionPref _motion = IslandWindow.MotionMode;
+        private readonly GlassMode _glass = IslandWindow.GlassModePref;
+        private readonly bool _clock = Features.On(Features.Clock12);
+        private readonly bool _oled = Features.On(Features.OledShift);
+
+        public TrayAppearanceFixture(App app)
+        {
+            _app = app;
+            _island = new IslandWindow(new ActivityStore(), warmIcons: false) { SnapshotMode = true };
+            _field.SetValue(app, _island);
+            app.SetLayout(DockSide.Top, false);
+            Features.Set(Features.Clock12, false);
+            Features.Set(Features.OledShift, false);
+        }
+
+        public void Dispose()
+        {
+            _app.SetLayout(_dock, _minimal);
+            _app.SetMotion(_motion);
+            _app.SetGlassBackground(_glass);
+            _app.SetLook(_look);
+            _field.SetValue(_app, null);
+            _island.Close();
+            Features.Set(Features.Clock12, _clock);
+            Features.Set(Features.OledShift, _oled);
+        }
+    }
+
+    private static void VerifyFluentControls()
+    {
+        foreach (var scale in new[] { 1, 1.25, 1.5, 1.75, 2 })
+        {
+            var viewer = new ScrollViewer { Content = new Border { Width = 500, Height = 800 },
+                VerticalScrollBarVisibility = ScrollBarVisibility.Visible, HorizontalScrollBarVisibility = ScrollBarVisibility.Visible };
+            DialogKit.ApplyScrollBars(viewer.Resources);
+            var divider = new Hairline { Divider = true };
+            var root = new StackPanel { UseLayoutRounding = true, SnapsToDevicePixels = true };
+            var toggle = DialogKit.Switch(false, _ => { });
+            root.Children.Add(toggle);
+            root.Children.Add(divider);
+            viewer.Height = 160;
+            root.Children.Add(viewer);
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+            LayoutOffscreen(root, 210, 200);
+            Assert(Math.Abs(divider.Height * scale - 1) < 0.00001, $"{scale:P0} DPI 分隔线恰好一物理像素");
+            var face = FindVisualChildren<SwitchFace>(toggle).Distinct().Single();
+            var track = (Border)face.Children[0];
+            var knob = (System.Windows.Shapes.Ellipse)((Grid)face.Children[1]).Children[0];
+            Assert(face.Width == 40 && face.Height == 20 && track.CornerRadius == new CornerRadius(10)
+                && knob.Width == 12 && knob.Height == 12 && track.BorderThickness == new Thickness(1)
+                && Equals(track.BorderBrush, DialogKit.SwitchOffStroke), "关态开关的几何与描边");
+            Assert(VisualTreeHelper.HitTest(toggle, new Point(20, 10)) != null, "开关轨道可直接点击");
+            DialogKit.SyncSwitch(toggle, true);
+            Assert(knob.Width == 12 && Equals(knob.Fill, Brushes.White) && track.BorderThickness == new Thickness(0)
+                && ((SolidColorBrush)track.Background).Color == ((SolidColorBrush)DialogKit.Accent).Color, "开态尺寸、无描边与强调色");
+            var hover = (DependencyProperty)typeof(SwitchFace).GetField("OverProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            face.SetValue(hover, true);
+            Assert(knob.Width == 14 && knob.Height == 14, "悬停滑块为 14×14");
+
+            foreach (var bar in FindVisualChildren<ScrollBar>(viewer).Distinct())
+            {
+                var visualTrack = (Track)bar.Template.FindName("PART_Track", bar);
+                var buttons = FindVisualChildren<RepeatButton>(bar).Distinct().ToArray();
+                Assert(buttons.Length == 2 && buttons.All(b => b.Command is RoutedCommand c && c.Name.StartsWith("Page")),
+                    "滚动条只有透明分页按钮，没有 Line 箭头");
+                var pill = FindVisualChildren<FluentScrollThumb>(visualTrack.Thumb).Distinct().Single();
+                Assert(pill.CornerRadius.TopLeft > 0 && pill.CornerRadius.TopLeft == Math.Min(pill.ActualWidth, pill.ActualHeight) / 2
+                    && (bar.Orientation == Orientation.Vertical ? pill.Width : pill.Height) == 3,
+                    "默认滚动滑块为 3 DIP 圆头");
+                pill.Expanded = true;
+                Assert((bar.Orientation == Orientation.Vertical ? pill.Width : pill.Height) == 7, "悬停滑块展开到 7 DIP");
+            }
+            var vertical = FindVisualChildren<ScrollBar>(viewer).Distinct().Single(b => b.Orientation == Orientation.Vertical);
+            var page = (Track)vertical.Template.FindName("PART_Track", vertical);
+            ScrollBar.PageDownCommand.Execute(null, page.IncreaseRepeatButton);
+            LayoutOffscreen(root, 210, 200);
+            Assert(viewer.VerticalOffset > 0, "空白轨的分页命令滚动实际视口");
+            var before = viewer.VerticalOffset;
+            page.Thumb.RaiseEvent(new DragDeltaEventArgs(0, 30));
+            LayoutOffscreen(root, 210, 200);
+            Assert(viewer.VerticalOffset > before, "Track 的原生 Thumb 拖动滚动实际视口");
+            before = viewer.VerticalOffset;
+            viewer.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent });
+            LayoutOffscreen(root, 210, 200);
+            Assert(viewer.VerticalOffset < before, "原生鼠标滚轮仍滚动实际视口");
         }
     }
 
@@ -4065,6 +4275,9 @@ internal static class Program
             }
             LayoutOffscreen(root, tc.Width, tc.Height);
             SavePng(root, Path.Combine(dir, $"tray-{look}.png"));
+            tc.SetAppearancePage(true);
+            LayoutOffscreen(root, tc.Width, tc.Height);
+            SavePng(root, Path.Combine(dir, $"tray-appearance-{look}.png"));
         }
         catch (Exception ex)
         {

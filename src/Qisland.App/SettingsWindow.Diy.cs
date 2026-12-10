@@ -769,7 +769,7 @@ public sealed partial class SettingsWindow
         lay.Set(CapsuleState.Idle, "stats", on: false);
         lay.Set(CapsuleState.Playing, "clock", on: true);
         CapsuleStore.Demo(lay);
-        var w = new SettingsWindow(app, new Forms.ContextMenuStrip(), 1);
+        var w = new SettingsWindow(app, new Forms.ContextMenuStrip(), LayoutCategoryIndex);
         async Task Shoot(CapsuleState state, string name, Action<List<DragList>>? mutate = null)
         {
             DragList.Instant = true;
@@ -779,8 +779,7 @@ public sealed partial class SettingsWindow
             body.Children.Add(h);
             w.Diy(body);
             var host = new Border { Background = DialogKit.Surface, Padding = new Thickness(22, 20, 22, 14), Child = body, CornerRadius = new CornerRadius(18) };
-            TextOptions.SetTextFormattingMode(host, TextFormattingMode.Ideal);
-            TextOptions.SetTextRenderingMode(host, TextRenderingMode.Grayscale);
+            DialogKit.ApplyOpaqueTextSurface(host);
             host.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             host.Arrange(new Rect(host.DesiredSize));
             host.UpdateLayout();

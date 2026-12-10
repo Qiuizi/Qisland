@@ -527,12 +527,11 @@ public sealed partial class SettingsWindow
     {
         var host = app.Plugins;
         if (host == null) return;
-        var w = new SettingsWindow(app, new Forms.ContextMenuStrip(), 2);
+        var w = new SettingsWindow(app, new Forms.ContextMenuStrip(), PluginsCategoryIndex);
         async Task Save(UIElement content, string name, double width)
         {
             var host2 = new Border { Background = DialogKit.Surface, Padding = new Thickness(22, 20, 22, 14), Child = content, CornerRadius = new CornerRadius(18), Width = width };
-            TextOptions.SetTextFormattingMode(host2, TextFormattingMode.Ideal);
-            TextOptions.SetTextRenderingMode(host2, TextRenderingMode.Grayscale);
+            DialogKit.ApplyOpaqueTextSurface(host2);
             host2.Measure(new Size(width, double.PositiveInfinity));
             host2.Arrange(new Rect(host2.DesiredSize));
             host2.UpdateLayout();

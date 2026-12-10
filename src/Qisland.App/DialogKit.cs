@@ -32,9 +32,6 @@ public static class DialogKit
     public static Brush Tertiary => Dark ? TertiaryDark : TertiaryLight;
     public static Brush Disabled => Dark ? DisabledDark : DisabledLight;
 
-    /// <summary>当前是否有窗口成功套上了 DWM 系统背景；设置页用它决定卡片材质。</summary>
-    internal static bool GlassMode { get; private set; }
-
     /// <summary>旧令牌，逐步替换为 SubtleHover / Divider。</summary>
     public static Brush Faint => Dark ? FaintDark : FaintLight;
     /// <summary>旧令牌，逐步替换为 SubtleHover / Divider。</summary>
@@ -60,6 +57,8 @@ public static class DialogKit
 
     public static Brush SwitchOffStroke => Dark ? SwitchOffStrokeDark : SwitchOffStrokeLight;
     public static Brush SwitchOffKnob => Dark ? SwitchOffKnobDark : SwitchOffKnobLight;
+    internal static Brush SwitchOffFill(bool hover) => Dark ? (hover ? SwitchHoverDark : SwitchFillDark) : (hover ? SwitchHoverLight : SwitchFillLight);
+    internal static Brush OpaqueCardFill => Dark ? OpaqueCardDark : OpaqueCardLight;
 
     public static Brush SegmentTrack => Dark ? SegmentTrackDark : SegmentTrackLight;
     public static Brush SegmentThumb => Dark ? SegmentThumbDark : SegmentThumbLight;
@@ -93,6 +92,8 @@ public static class DialogKit
 
     private static readonly Brush CardFillLight = BA(0xB3, 0xFF, 0xFF, 0xFF);
     private static readonly Brush CardFillDark = BA(0x0D, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush OpaqueCardLight = B(0xFA, 0xFA, 0xFA);
+    private static readonly Brush OpaqueCardDark = B(0x29, 0x29, 0x29);
     private static readonly Brush CardStrokeLight = BA(0x0F, 0, 0, 0);
     private static readonly Brush CardStrokeDark = BA(0x19, 0, 0, 0);
     private static readonly Brush DividerLight = BA(0x0F, 0, 0, 0);
@@ -116,10 +117,20 @@ public static class DialogKit
     private static readonly Brush SubtleSelectedLight = BA(0x0D, 0, 0, 0);
     private static readonly Brush SubtleSelectedDark = BA(0x14, 0xFF, 0xFF, 0xFF);
 
-    private static readonly Brush SwitchOffStrokeLight = BA(0x72, 0, 0, 0);
-    private static readonly Brush SwitchOffStrokeDark = BA(0x8B, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush SwitchOffKnobLight = BA(0x9E, 0, 0, 0);
-    private static readonly Brush SwitchOffKnobDark = BA(0xC5, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SwitchOffStrokeLight = BA(0x95, 0x8A, 0x8A, 0x8A);
+    private static readonly Brush SwitchOffStrokeDark = BA(0x73, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SwitchOffKnobLight = B(0x71, 0x71, 0x71);
+    private static readonly Brush SwitchOffKnobDark = B(0xBF, 0xBF, 0xBF);
+    private static readonly Brush SwitchFillLight = BA(0x0A, 0, 0, 0);
+    private static readonly Brush SwitchFillDark = BA(0x14, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush SwitchHoverLight = BA(0x15, 0, 0, 0);
+    private static readonly Brush SwitchHoverDark = BA(0x22, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush ScrollThumbLight = BA(0x82, 0x42, 0x42, 0x42);
+    private static readonly Brush ScrollThumbDark = BA(0x85, 0xE6, 0xE6, 0xE6);
+    private static readonly Lazy<Style> ScrollBarStyle = new(() => (Style)new ResourceDictionary
+    {
+        Source = new Uri("/Qisland;component/Design/FluentScrollBar.xaml", UriKind.Relative),
+    }["FluentScrollBar"]);
 
     private static readonly Brush SegmentTrackLight = BA(0x0F, 0, 0, 0);
     private static readonly Brush SegmentTrackDark = BA(0x14, 0xFF, 0xFF, 0xFF);
@@ -177,10 +188,10 @@ public static class DialogKit
         DockPanel.SetDock(head, Dock.Top);
         sp.Children.Add(head);
         sp.Children.Add(body);
-        var card = new Border
+        var card = new Hairline
         {
             Margin = new Thickness(CardInset), CornerRadius = new CornerRadius(CardCorner), Child = sp, Background = Surface,
-            BorderBrush = Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0), BorderThickness = new Thickness(1),
+            BorderBrush = Glass.Hairline(Dark),
         };
         // 阴影不用 DropShadowEffect：它会把整棵设置内容当成一张位图先模糊再合成，200% 下文字跟着糊。
         // 改为和岛体同思路的叠层圆角矩形，做成卡片后面的独立兄弟元素，不包住内容；
@@ -213,11 +224,10 @@ public static class DialogKit
             // 每次主题切换都重试：DWM 会记住新窗口的深浅色和背景类型。没有 HWND 时先不碰 DWM。
             // 走 Shell 的 glass 窗口都是长驻窗口（当前只有设置窗），用 Mica；托盘不经过 Shell，继续 Acrylic。
             if (wantsGlass && sourceReady) glassActive = Glass.TryApply(w, Dark, GlassKind.Mica);
-            // 只有真正拿到 HWND 才知道玻璃是否可用；设置页据此重建内容卡片、Sub 浓度也据此切换。
-            if (wantsGlass && sourceReady) GlassMode = glassActive;
             // Mica 本身已带系统着色，整窗 card 不再叠 Glass.Tint；失败时回落到不透明 Surface。
             card.Background = glassActive ? Brushes.Transparent : Surface;
-            card.BorderBrush = glassActive ? Glass.Hairline(Dark) : Dark ? BA(0x30, 0xFF, 0xFF, 0xFF) : BA(0x18, 0, 0, 0);
+            card.BorderBrush = Glass.Hairline(Dark);
+            if (opaque) w.Background = card.Background;
             titleText.Foreground = Fg;
             FluentIcons.SetFill(closeGlyph, Sub);
             ApplyWindowResources(w);
@@ -230,31 +240,11 @@ public static class DialogKit
                 stage.Children.Remove(old);
                 stage.Children.Insert(index < 0 ? 0 : index, shadow);
             }
-            if (opaque)
-            {
-                w.Background = glassActive ? Brushes.Transparent : Surface;
-                // 透明背景上不能用 ClearType：玻璃生效时统一 Ideal + Grayscale；还没拿到 HWND 时先按待定处理。
-                // 玻璃最终失败则回到当前不透明窗口的 Display + Auto。
-                if (glassActive || (wantsGlass && !sourceReady))
-                {
-                    TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
-                    TextOptions.SetTextRenderingMode(w, TextRenderingMode.Grayscale);
-                }
-                else
-                {
-                    TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
-                    TextOptions.SetTextRenderingMode(w, TextRenderingMode.Auto);
-                }
-            }
         }
         ApplyChrome();
         Action onTheme = () => { try { w.Dispatcher.BeginInvoke(ApplyChrome); } catch { } };
         Theme.ThemeChanged += onTheme;
-        w.Closed += (_, _) =>
-        {
-            Theme.ThemeChanged -= onTheme;
-            if (wantsGlass && glassActive) GlassMode = false;
-        };
+        w.Closed += (_, _) => Theme.ThemeChanged -= onTheme;
 
         // 只在标题栏拖动：内容里的开关、按钮是 Border，按下时整窗拖动会吞掉它们的 MouseUp
         head.Background = Brushes.Transparent;
@@ -280,8 +270,12 @@ public static class DialogKit
 
     internal static void ApplyWindowResources(Window w)
     {
-        TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
-        TextOptions.SetTextRenderingMode(w, TextRenderingMode.Grayscale);
+        w.UseLayoutRounding = true;
+        w.SnapsToDevicePixels = true;
+        TextOptions.SetTextFormattingMode(w, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(w, !w.AllowsTransparency && w.Background is SolidColorBrush { Color.A: 255 }
+            ? TextRenderingMode.Auto : TextRenderingMode.Grayscale);
+        ApplyScrollBars(w.Resources);
 
         var tt = new Style(typeof(ToolTip));
         tt.Setters.Add(new Setter(Control.BackgroundProperty, Surface));
@@ -298,6 +292,20 @@ public static class DialogKit
         var rb = new Style(typeof(RadioButton));
         rb.Setters.Add(new Setter(Control.ForegroundProperty, Fg));
         w.Resources[typeof(RadioButton)] = rb;
+    }
+
+    internal static void ApplyScrollBars(ResourceDictionary resources)
+    {
+        resources[typeof(ScrollBar)] = ScrollBarStyle.Value;
+        resources["FluentScrollThumbBrush"] = Dark ? ScrollThumbDark : ScrollThumbLight;
+    }
+
+    /// <summary>只给有实底的文字区域恢复 ClearType，磨砂区域仍按灰阶绘制。</summary>
+    internal static void ApplyOpaqueTextSurface(FrameworkElement element)
+    {
+        TextOptions.SetTextFormattingMode(element, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(element, TextRenderingMode.Auto);
+        RenderOptions.SetClearTypeHint(element, ClearTypeHint.Enabled);
     }
 
     /// <summary>
@@ -454,6 +462,8 @@ public static class DialogKit
 
         var dropBorder = new FrameworkElementFactory(typeof(Border));
         dropBorder.SetValue(Border.BackgroundProperty, Surface);
+        dropBorder.SetValue(TextOptions.TextRenderingModeProperty, TextRenderingMode.Auto);
+        dropBorder.SetValue(RenderOptions.ClearTypeHintProperty, ClearTypeHint.Enabled);
         dropBorder.SetValue(Border.BorderBrushProperty, ControlStroke);
         dropBorder.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         dropBorder.SetValue(Border.PaddingProperty, new Thickness(3));
@@ -545,81 +555,26 @@ public static class DialogKit
         return b;
     }
 
-    /// <summary>
-    /// Fluent 开关 40×20：开 = 强调色轨道 + 14×14 白色滑块（E1 阴影）；关 = 透明轨道 + 45% 描边 + 12×12 灰滑块。
-    /// 几何：轨道 40 宽、1px 描边后内容区 38；滑块宿主左起 4。
-    /// 关态 12 滑块左留白 4；开态 14 滑块要左右留白对称，右留白也 4，即距内容区左 38−4−14=20，
-    /// 扣掉宿主本身的 4，TranslateTransform 位移 = 16。
-    /// 滑块位移用 Toggle 弹簧；SyncSwitch 和点击都走同一套 Paint。
-    /// </summary>
+    private static readonly ControlTemplate SwitchTemplate = BuildSwitchTemplate();
+
+    private static ControlTemplate BuildSwitchTemplate()
+    {
+        var hitArea = new FrameworkElementFactory(typeof(Border));
+        hitArea.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        hitArea.AppendChild(new FrameworkElementFactory(typeof(SwitchFace)));
+        return new ControlTemplate(typeof(ToggleButton)) { VisualTree = hitArea };
+    }
+
+    /// <summary>保持 Border 返回类型；实际焦点、按压和辅助功能由 ToggleButton 处理。</summary>
     public static Border Switch(bool on, Action<bool> changed)
     {
-        var knob = new Border { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var knobShadow = Qisland.App.Design.Elevation.Build(Qisland.Core.Elevation.E1, new CornerRadius(7), new Thickness(0), Dark, 1.0);
-        var knobHost = new Grid
-        {
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 0, 0), RenderTransform = new TranslateTransform(),
-        };
-        knobHost.Children.Add(knobShadow);
-        knobHost.Children.Add(knob);
-        var track = new Border
-        {
-            Width = 40, Height = 20, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1),
-            Child = knobHost, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center,
-        };
-        PaintSwitch(track, on, animate: false);
-        Motion.Press(track);
-        // 悬停只改轨道底色，不改变开关状态；读 Tag 是为了切换后悬停色跟着变。
-        track.MouseEnter += (_, _) => HoverSwitch(track, true);
-        track.MouseLeave += (_, _) => HoverSwitch(track, false);
-        track.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            var v = !(bool)track.Tag;
-            SyncSwitch(track, v);
-            changed(v);
-        };
-        return track;
+        var button = new ToggleButton { IsChecked = on, Template = SwitchTemplate, Cursor = Cursors.Hand };
+        var host = new Border { Child = button, VerticalAlignment = VerticalAlignment.Center };
+        button.Click += (_, _) => changed(button.IsChecked == true);
+        return host;
     }
 
-    internal static void SyncSwitch(Border track, bool value)
-    {
-        if (Equals(track.Tag, value)) return;
-        PaintSwitch(track, value, animate: true);
-    }
-
-    private static void PaintSwitch(Border track, bool value, bool animate)
-    {
-        track.Tag = value;
-        var host = (Grid)track.Child;
-        var shadow = host.Children[0];
-        var knob = (Border)host.Children[1];
-        var size = value ? 14.0 : 12.0;
-        host.Width = size;
-        host.Height = size;
-        knob.Width = size;
-        knob.Height = size;
-        knob.CornerRadius = new CornerRadius(size / 2);
-        knob.Background = value ? Brushes.White : SwitchOffKnob;
-        shadow.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-        track.BorderBrush = value ? Accent : SwitchOffStroke;
-        var bg = HoverSwitchBrush(value, track.IsMouseOver);
-        if (animate) Motion.Toggle(track, bg); else track.Background = bg;
-        var tt = (TranslateTransform)host.RenderTransform;
-        var x = value ? 16.0 : 0.0;
-        if (animate) Motion.Toggle(tt, x); else tt.X = x;
-    }
-
-    private static void HoverSwitch(Border track, bool over)
-    {
-        var value = (bool)track.Tag;
-        Motion.Tint(track, HoverSwitchBrush(value, over));
-    }
-
-    /// <summary>开：强调色（hover 更亮）；关：透明（hover 用 SubtleHover 让无底轨道也能看出可点）。</summary>
-    private static Brush HoverSwitchBrush(bool value, bool over) =>
-        value ? (over ? AccentHover : Accent) : (over ? SubtleHover : Brushes.Transparent);
+    internal static void SyncSwitch(Border track, bool value) => ((ToggleButton)track.Child).IsChecked = value;
 
     /// <summary>分段选择（单选）：灰轨道 + 白色滑块（1px 控制描边），胶囊保持同心（28/14 → 24/12）。</summary>
     public static Border Segmented(string[] items, int selected, Action<int> changed)

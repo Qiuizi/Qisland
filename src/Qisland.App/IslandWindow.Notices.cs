@@ -116,6 +116,7 @@ public sealed partial class IslandWindow
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             MaxHeight = MaxIslandH - 2 * PageInset - PageDotsHeight - back.Height,
         };
+        DialogKit.ApplyScrollBars(scroll.Resources);
         var offset = _noticeOffset;
         scroll.Loaded += (_, _) => scroll.ScrollToVerticalOffset(offset);
         scroll.ScrollChanged += (_, _) =>
