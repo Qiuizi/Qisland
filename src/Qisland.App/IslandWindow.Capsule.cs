@@ -248,7 +248,7 @@ public sealed partial class IslandWindow
                 var sp = new StackPanel { Orientation = Orientation.Horizontal };
                 var g = WxGlyph(Theme.WeatherGlyph(w.Code, Theme.IsNight(DateTime.Now)), 12.5, Theme.Secondary); g.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(12.5, tile: false), 0); g.VerticalAlignment = VerticalAlignment.Center;
                 Align.Icon(g, 12.5);
-                var tt = Txt(12.5, FontWeights.Medium, Theme.Secondary); tt.Text = $"{w.Temperature:0}°"; tt.VerticalAlignment = VerticalAlignment.Center;
+                var tt = Txt(12.5, FontWeights.Bold, Theme.Secondary); tt.Text = $"{w.Temperature:0}°"; tt.VerticalAlignment = VerticalAlignment.Center;
                 Align.Text(tt);
                 Align.Numeric(tt);
                 sp.Children.Add(g); sp.Children.Add(tt);

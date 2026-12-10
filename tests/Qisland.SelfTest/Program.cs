@@ -2454,6 +2454,35 @@ void Eq<T>(T actual, T expected, string name)
             "设置页 Render 里合并相邻的单行卡片（不再一行一卡）");
     }
 }
+// ───────────── 岛上天气 ─────────────
+{
+    Check(!WeatherPresentation.ShowsRain(0) && !WeatherPresentation.ShowsRain(29), "天气降水低于 30% 时隐藏");
+    Check(WeatherPresentation.ShowsRain(30) && WeatherPresentation.ShowsRain(100), "天气降水从 30% 起显示");
+
+    var today = new DateTime(2026, 12, 10);
+    var tomorrow = today.AddDays(1);
+    DayWx[] days = [new(tomorrow, 2, 21, 12, 30, 4, "07:24", "18:07", 20)];
+    var sunrise = WeatherPresentation.NextSunEvent(today.AddHours(6), today, "07:22", "18:06", days);
+    Eq(sunrise!.Value, (true, today.AddHours(7).AddMinutes(22), false), "清晨显示下一次日出");
+    var sunset = WeatherPresentation.NextSunEvent(today.AddHours(7).AddMinutes(22), today, "07:22", "18:06", days);
+    Eq(sunset!.Value, (false, today.AddHours(18).AddMinutes(6), false), "日出时刻切换到下一次日落");
+    var next = WeatherPresentation.NextSunEvent(today.AddHours(19), today, "07:22", "18:06", days);
+    Eq(next!.Value, (true, tomorrow.AddHours(7).AddMinutes(24), false), "夜间优先用次日预报的日出");
+    var estimated = WeatherPresentation.NextSunEvent(today.AddHours(19), today, "07:22", "18:06", []);
+    Eq(estimated!.Value, (true, tomorrow.AddHours(7).AddMinutes(22), true), "只有当天数据时标记次日为估算");
+    Check(WeatherPresentation.NextSunEvent(today, today, "缺失", "24:00", []) == null, "日出日落时间无效时隐藏");
+    Check(WeatherPresentation.NextSunEvent(tomorrow.AddDays(1), today, "07:22", "18:06", []) == null,
+        "过期的一日数据不持续推算");
+    Check(WeatherPresentation.NextSunEvent(today.AddHours(19), today, "07:22", "18:06",
+        [days[0] with { Sunrise = "", Sunset = "" }]) == null, "次日预报没有日出日落时不拿当天时间补");
+
+    Eq(WeatherPresentation.TemperatureRange(-10, 10, -5, 5), (0.25, 0.75), "负温与正温共用区间");
+    Eq(WeatherPresentation.TemperatureRange(0, 20, -6, 30), (0.0, 1.0), "温度条端点钳制在轨道内");
+    Eq(WeatherPresentation.TemperatureRange(0, 20, 30, 35), (1.0, 1.0), "温度条完全超出上界时落在右端");
+    Eq(WeatherPresentation.TemperatureRange(0, 20, 8, 2), (0.4, 0.4), "颠倒区间不会画出负宽度");
+    Eq(WeatherPresentation.TemperatureRange(16, 16, 16, 16), (0.5, 0.5), "同温时温度条落在中点");
+}
+
 // ───────────── 设计 tokens：胶囊 / 图标 / 阴影公式（src/Qisland.Core/Design/DesignMetrics.cs） ─────────────
 {
     Eq(DesignMetrics.Radius.Window, 8.0, "R0 窗口圆角 8");

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -13,18 +14,18 @@ namespace Qisland.App;
 
 /// <summary>
 /// 组件页。从「为什么要看这一页」出发：
-/// · 天气：现在多少度、等会儿下不下雨、几点天黑——天空渐变卡片 + 太阳轨迹 + 逐时 / 详情 / 三天。
+/// · 天气：当前温度、下一次日出或日落、逐时与逐日预报。
 /// · 系统：一眼看负载，点一下直接去处理（任务管理器、电源、网络设置）。
 /// · 日历：今天是几号、离考试还有几天；能翻月。专注：一键开始，能暂停、加时。
 /// 刷新只改值不重建：圆环、文字原地动画，整页建一次后缓存。
 /// </summary>
 public sealed partial class IslandWindow
 {
-    private int _wxView;          // 0 逐时 · 1 详情 · 2 三天
+    private int _wxView;          // 0 逐时 · 1 详情 · 2 逐日
     private int _calOffset;       // 日历翻到第几个月（0 = 本月）
     private int _timerPick = 25;  // 专注卡片上选中的时长
     private Border? _wxBody, _calHost, _timerCard;
-    private readonly List<Border> _wxTabs = [];
+    private readonly List<(TextBlock Label, Border Underline)> _wxTabs = [];
     /// <summary>天气卡片上的图标：翻到组件页 / 鼠标移上卡片时播 6 秒动效，然后停住。</summary>
     private readonly List<WeatherIcon> _wxIcons = [];
 
@@ -40,22 +41,12 @@ public sealed partial class IslandWindow
         _wxIcons.RemoveAll(i => !i.IsLoaded && i.Parent == null);
         foreach (var i in _wxIcons) i.Play(6);
     }
-    private SunArc? _sun;
-    private TextBlock? _sunHint;
+    private (StackPanel Row, TextBlock Label)? _wxSun;
     private (RingArc ring, TextBlock value, TextBlock sub)? _cpuT, _memT, _batT;
     private (TextBlock down, TextBlock up, Sparkline spark)? _netT;
     private (RingArc ring, TextBlock time, TextBlock label, TextBlock pause)? _timerT;
     private string _timerState = "";
     private static readonly Color TealC = Color.FromRgb(0x40, 0xC8, 0xE0);
-
-    // 天空卡片上的文字：白色分三档
-    private static readonly Brush W1 = Theme.Freeze(new SolidColorBrush(Colors.White));
-    private static readonly Brush W2 = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush W3 = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush WFill = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush WFillHi = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush WRim = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)));
-    private static readonly Brush RainBlue = Theme.Freeze(new SolidColorBrush(Color.FromRgb(0x9F, 0xDB, 0xFF)));
 
     private static TextBlock T(string text, double size, FontWeight weight, Brush fg, bool display = false) => new()
     {
@@ -143,23 +134,14 @@ public sealed partial class IslandWindow
         var w = _weather;
         var x = _wx;
         var now = DateTime.Now;
-        var night = Theme.IsNight(now);
-        var rise = x != null ? HhMm.Parse(x.Sunrise, new(6, 30, 0)) : new(6, 30, 0);
-        var set = x != null ? HhMm.Parse(x.Sunset, new(18, 30, 0)) : new(18, 30, 0);
-        var golden = Math.Abs((now.TimeOfDay - set).TotalMinutes) < 50 || Math.Abs((now.TimeOfDay - rise).TotalMinutes) < 40;
-        Brush sky = w == null ? Theme.Card : Sky.For(w.Code, night, golden);
-        // 玻璃主题：天空色也变成半透明的染色玻璃，底下的模糊能透上来
-        if (Theme.IsGlass && w != null) { sky = sky.CloneCurrentValue(); sky.Opacity = Theme.IsLiquid ? 0.5 : 0.74; sky.Freeze(); }
-        var card = WCard(null, sky);
-        ((Border)card.Child).Padding = new Thickness(18, 14, 18, 12);
-        if (w != null)
-        {
-            card.BorderBrush = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)));
-            card.BorderThickness = new Thickness(1);
-            ((Border)card.Child).CornerRadius = new CornerRadius(IslandLayout.InnerRadius(card.CornerRadius.TopLeft, card.BorderThickness.Left));
-        }
         var sp = new StackPanel();
-        SetBody(card, sp);
+        var card = new Border
+        {
+            CornerRadius = ExpandedCardCorners,
+            Background = Theme.IsGlass ? Theme.Pill : Brushes.Transparent,
+            Padding = new Thickness(16, 12, 16, 10),
+            Child = sp,
+        };
         if (w == null)
         {
             var ic = new WeatherIcon { Code = 2, Width = 34, Height = 34, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 6), Opacity = 0.55 };
@@ -169,23 +151,22 @@ public sealed partial class IslandWindow
             return card;
         }
 
-        // 上半：地点 + 大温度 + 图标 · 太阳轨迹
         var top = new Grid();
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition());
-        var left = new StackPanel();
-        var place = new StackPanel { Orientation = Orientation.Horizontal, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var cities = App.WeatherCityList;
-        place.Children.Add(T(App.WeatherLabel.Length > 0 ? App.WeatherLabel : "本地", 14, FontWeights.SemiBold, W1));
-        var loc = Glyph(cities.Current == null ? "\uE707" : "\uE76C", 10, W2); loc.Margin = new Thickness(4, 2, 0, 0);
-        place.Children.Add(loc);
-        if (cities.Saved.Count > 0)
+        var city = T(App.WeatherLabel.Length > 0 ? App.WeatherLabel : "本地", 14, FontWeights.Normal, Theme.Secondary);
+        Align.Text(city);
+        var place = new Border
         {
-            var dots = T($"{cities.Active + 2}/{cities.Saved.Count + 1}", 9.5, FontWeights.SemiBold, W3); dots.Margin = new Thickness(5, 3, 0, 0);
-            Align.Numeric(dots);
-            place.Children.Add(dots);
-        }
-        place.ToolTip = cities.Saved.Count > 0 ? "点一下换下一个城市，右键管理城市" : "右键添加城市";
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            Child = city,
+            ToolTip = cities.Saved.Count > 0
+                ? $"点一下换下一个城市，右键管理城市（{cities.Active + 2}/{cities.Saved.Count + 1}）"
+                : "右键添加城市",
+        };
         // 和岛仔一样能在岛上直接切城市：左键轮换（自动定位 → 已存城市…），右键打开城市管理
         place.MouseLeftButtonUp += (_, e) =>
         {
@@ -196,36 +177,50 @@ public sealed partial class IslandWindow
             (Application.Current as App)?.SwitchWeatherCity(next);
         };
         place.MouseRightButtonUp += (_, e) => { e.Handled = true; (Application.Current as App)?.OpenWeatherCities(); };
-        left.Children.Add(place);
-        var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-2, -4, 0, 0) };
-        line.Children.Add(T($"{w.Temperature:0}°", 46, FontWeights.Light, W1, display: true));
-        line.Children.Add(new WeatherIcon { Code = w.Code, Night = night, Width = 40, Height = 40, Margin = new Thickness(8, 8, 0, 0) });
-        left.Children.Add(line);
-        var feels = Math.Abs(w.FeelsLike - w.Temperature) >= 2 ? $" · 体感 {w.FeelsLike:0}°" : "";
-        var d1 = T($"{WeatherParser.Describe(w.Code)}{feels}", 12.5, FontWeights.SemiBold, W1); d1.Margin = new Thickness(1, -4, 0, 0);
-        var d2 = T($"最高 {w.High:0}°  最低 {w.Low:0}°", 11.5, FontWeights.Medium, W2); d2.Margin = new Thickness(1, 1, 0, 0);
-        left.Children.Add(d1); left.Children.Add(d2);
-        top.Children.Add(left);
+        top.Children.Add(place);
 
         if (x != null)
         {
-            var right = new Grid { Margin = new Thickness(22, 4, 0, 0), VerticalAlignment = VerticalAlignment.Bottom };
-            right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) });
-            right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _sun = new SunArc { Rise = rise, Set = set, Dim = W3 };
-            right.Children.Add(_sun);
-            var labels = new Grid { Margin = new Thickness(0, 3, 0, 0) };
-            var r1 = T($"日出 {x.Sunrise}", 10.5, FontWeights.Medium, W3);
-            var r2 = T($"日落 {x.Sunset}", 10.5, FontWeights.Medium, W3); r2.HorizontalAlignment = HorizontalAlignment.Right;
-            _sunHint = T("", 11, FontWeights.SemiBold, W1); _sunHint.HorizontalAlignment = HorizontalAlignment.Center;
-            labels.Children.Add(r1); labels.Children.Add(r2); labels.Children.Add(_sunHint);
-            Grid.SetRow(labels, 1);
-            right.Children.Add(labels);
+            var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(12, 0, 0, 0) };
+            var sun = Glyph("\uE706", 13, Theme.Secondary);
+            sun.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(12, tile: false), 0);
+            Align.Icon(sun, 12);
+            var label = T("", 12, FontWeights.Normal, Theme.Secondary);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            Align.Numeric(label);
+            right.Children.Add(sun);
+            right.Children.Add(label);
+            _wxSun = (right, label);
             Grid.SetColumn(right, 1);
             top.Children.Add(right);
             UpdateSun();
         }
         sp.Children.Add(top);
+
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
+        var temp = T($"{w.Temperature:0}°", 46, FontWeights.Bold, Theme.Primary, display: true);
+        temp.VerticalAlignment = VerticalAlignment.Center;
+        Align.Text(temp);
+        Align.Numeric(temp);
+        line.Children.Add(temp);
+        line.Children.Add(new WeatherIcon
+        {
+            Code = w.Code, Night = Theme.IsNight(now), Width = 32, Height = 32,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0),
+        });
+        sp.Children.Add(line);
+
+        var summary = T("", 13, FontWeights.Normal, Theme.Secondary);
+        summary.Inlines.Add(new Run(WeatherParser.Describe(w.Code)) { Foreground = Theme.Primary });
+        summary.Inlines.Add(new Run($"  最高 {w.High:0}°  最低 {w.Low:0}°"));
+        var summaryTip = new List<string>();
+        if (Math.Abs(w.FeelsLike - w.Temperature) >= 2) summaryTip.Add($"体感 {w.FeelsLike:0}°");
+        if (x is { Source.Length: > 0 }) summaryTip.Add($"天气数据：{x.Source}");
+        if (summaryTip.Count != 0) summary.ToolTip = string.Join("\n", summaryTip);
+        Align.Text(summary);
+        Align.Numeric(summary);
+        sp.Children.Add(summary);
+
         card.MouseEnter += (_, _) => PlayWeather();
         if (x == null) { CollectIcons(sp); return card; }
 
@@ -233,47 +228,58 @@ public sealed partial class IslandWindow
         foreach (var a in x.Alerts.Take(2))
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            var ig = Glyph(a.Severe ? "\uE7BA" : "\uE946", 11, a.Severe ? Theme.Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0x40))) : W1); ig.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(11.5, tile: false), 0);
+            var ig = Glyph(a.Severe ? "\uE7BA" : "\uE946", 11, a.Severe ? Theme.Orange : Theme.Primary);
+            ig.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(11.5, tile: false), 0);
             Align.Icon(ig, 11.5);
             row.Children.Add(ig);
-            var title = T(a.Title, 11.5, FontWeights.SemiBold, W1);
+            var title = T(a.Title, 11.5, FontWeights.SemiBold, Theme.Primary);
             Align.Text(title);
             row.Children.Add(title);
-            var body = T("  " + a.Body, 11, FontWeights.Medium, W2); body.TextTrimming = TextTrimming.CharacterEllipsis; body.MaxWidth = 250;
+            var body = T("  " + a.Body, 11, FontWeights.Normal, Theme.Secondary); body.MaxWidth = 250;
             Align.Text(body);
             row.Children.Add(body);
-            sp.Children.Add(new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 10, 0, 0), Child = row });
+            sp.Children.Add(new Border { Background = Theme.Fill, CornerRadius = new CornerRadius(6), Padding = new Thickness(9, 4, 9, 4), Margin = new Thickness(0, 8, 0, 0), Child = row });
         }
 
-        // 视图切换：分段控件
-        var bar = new Grid { Margin = new Thickness(0, 12, 0, 8) };
-        // 连着两次没刷新上（超过 40 分钟）就标出来，免得把旧数据当现在（岛仔是变灰）
-        if ((DateTime.Now - x.Fetched).TotalMinutes > 40)
+        var bar = new Grid { Margin = new Thickness(0, 14, 0, 8) };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition());
+        if ((now - x.Fetched).TotalMinutes > 40)
         {
-            var upd = T($"{x.Fetched:HH:mm} 的数据 · 暂时刷新不了", 12, FontWeights.Normal, W2);
+            var upd = T($"{x.Fetched:HH:mm} 的数据 · 暂时刷新不了", 12, FontWeights.Normal, Theme.Secondary);
+            upd.Margin = new Thickness(8, 0, 0, 0);
             Align.Numeric(upd);
+            Align.Text(upd);
+            upd.HorizontalAlignment = HorizontalAlignment.Right;
             upd.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(upd, 1);
             bar.Children.Add(upd);
         }
-        var seg = new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(12), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right };
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        seg.Child = tabs;
         string[] names = ["逐时", "详情", x.Days.Count > 3 ? $"{Math.Min(7, x.Days.Count)} 天" : "三天"];
         for (var i = 0; i < names.Length; i++)
         {
             var idx = i;
-            var hitText = T(names[i], 11.5, FontWeights.SemiBold, W2);
+            var hitText = T(names[i], 13, FontWeights.Normal, Theme.Tertiary);
+            hitText.HorizontalAlignment = HorizontalAlignment.Center;
             Align.Text(hitText);
             Align.Numeric(hitText);
-            var hit = new Border { Height = 20, Padding = new Thickness(8, 0, 8, 0), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = hitText };
+            var underline = new Border
+            {
+                Width = 18, Height = 2, CornerRadius = new CornerRadius(1),
+                Background = Theme.Primary, Margin = new Thickness(0, 4, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            var face = new StackPanel { Children = { hitText, underline } };
+            var hit = new Border { Padding = new Thickness(8, 3, 8, 3), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = face };
             hit.MouseLeftButtonUp += (_, e) => { SetWxView(idx); e.Handled = true; };
-            _wxTabs.Add(hit);
+            _wxTabs.Add((hitText, underline));
             tabs.Children.Add(hit);
         }
-        bar.Children.Add(seg);
+        bar.Children.Add(tabs);
         sp.Children.Add(bar);
 
-        _wxBody = new Border { Height = 78, Child = WxView(_wxView) };
+        _wxBody = new Border { MinHeight = 92, Child = WeatherForecastView(x, _wxView, now) };
         sp.Children.Add(_wxBody);
         PaintTabs();
         CollectIcons(sp);
@@ -284,162 +290,218 @@ public sealed partial class IslandWindow
     {
         for (var i = 0; i < _wxTabs.Count; i++)
         {
-            _wxTabs[i].Background = i == _wxView ? WFillHi : Brushes.Transparent;
-            if (_wxTabs[i].Child is TextBlock t) t.Foreground = i == _wxView ? W1 : W3;
+            var (label, underline) = _wxTabs[i];
+            label.Foreground = i == _wxView ? Theme.Primary : Theme.Tertiary;
+            underline.Visibility = i == _wxView ? Visibility.Visible : Visibility.Hidden;
         }
     }
 
     private void SetWxView(int v)
     {
-        if (v == _wxView || _wxBody == null) return;
-        var dir = v > _wxView ? 1 : -1;
+        if (v == _wxView || _wxBody == null || _wx is not { } weather) return;
         _wxView = v;
         PaintTabs();
-        var next = WxView(v);
-        var tt = new TranslateTransform(dir * 18, 0);
-        next.RenderTransform = tt;
-        next.Opacity = 0;
+        var next = WeatherForecastView(weather, v, DateTime.Now);
         _wxBody.Child = next;
         CollectIcons(next);
         if (_wxIcons.Any(i => i.Playing)) PlayWeather();
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        next.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
-        tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(dir * 18, 0, TimeSpan.FromMilliseconds(340)) { EasingFunction = ease });
+        RefitExpanded();
+        Motion.PageIn(next);
     }
 
-    private static FrameworkElement SkyCell(string label, int code, string temp, int rain, bool night, bool now)
+    internal static FrameworkElement WeatherForecastView(WeatherDetail weather, int view, DateTime now) => view switch
     {
-        var c = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 3) };
-        if (now) return new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(12), Margin = new Thickness(1, 0, 3, 0), Child = SkyBody(c, label, code, temp, rain, night, now) };
-        return SkyBody(c, label, code, temp, rain, night, now);
+        1 => WeatherDetails(weather),
+        2 => WeatherDays(weather),
+        _ => WeatherHours(weather, now),
+    };
+
+    private static Brush WeatherRainBrush()
+    {
+        // 从主题强调色向正文色靠拢，深色下是浅蓝，浅色下仍有对比度。
+        var accent = ((SolidColorBrush)Theme.Blue).Color;
+        var ink = ((SolidColorBrush)Theme.Primary).Color;
+        return Theme.Freeze(new SolidColorBrush(Color.FromRgb(
+            (byte)((accent.R + ink.R) / 2), (byte)((accent.G + ink.G) / 2), (byte)((accent.B + ink.B) / 2))));
     }
 
-    private static FrameworkElement SkyBody(StackPanel c, string label, int code, string temp, int rain, bool night, bool now)
+    private static FrameworkElement WeatherHours(WeatherDetail x, DateTime now)
     {
-        var l = T(label, 11, now ? FontWeights.Bold : FontWeights.Medium, now ? W1 : W2); l.HorizontalAlignment = HorizontalAlignment.Center;
-        c.Children.Add(l);
-        c.Children.Add(new WeatherIcon { Code = code, Night = night, Width = 24, Height = 24, Margin = new Thickness(0, 4, 0, 2) });
-        var r = T(rain >= 30 ? $"{rain}%" : " ", 9.5, FontWeights.Bold, RainBlue); r.HorizontalAlignment = HorizontalAlignment.Center; r.Margin = new Thickness(0, -2, 0, 0);
-        Align.Numeric(r);
-        c.Children.Add(r);
-        var t = T(temp, 13, FontWeights.SemiBold, W1); t.HorizontalAlignment = HorizontalAlignment.Center;
-        Align.Numeric(t);
-        c.Children.Add(t);
-        return c;
-    }
-
-    private FrameworkElement WxView(int v)
-    {
-        var x = _wx!;
-        var w = x.Now;
-        switch (v)
+        var cells = new UniformGrid { Rows = 1, Columns = 6 };
+        var rainInk = WeatherRainBrush();
+        void Add(string label, int code, double degrees, int rain, bool night, bool current)
         {
-            case 1:
+            var cell = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            cell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
+            cell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(17) });
+            cell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var time = T(label, 12, FontWeights.Normal, current ? Theme.Primary : Theme.Secondary);
+            time.HorizontalAlignment = HorizontalAlignment.Center;
+            Align.Text(time);
+            Align.Numeric(time);
+            cell.Children.Add(time);
+
+            var icon = new WeatherIcon { Code = code, Night = night, Width = 20, Height = 20 };
+            Grid.SetRow(icon, 1);
+            cell.Children.Add(icon);
+
+            if (WeatherPresentation.ShowsRain(rain))
             {
-                var g = new UniformGrid { Columns = 4, Rows = 2 };
-                string Uv(double u) => u switch { < 3 => "弱", < 6 => "中等", < 8 => "强", _ => "很强" };
-                void Add(string glyph, string label, string value)
-                {
-                    var b = new Border { Background = WFill, CornerRadius = new CornerRadius(11), Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(8, 3, 6, 3), BorderBrush = WRim, BorderThickness = new Thickness(0.6) };
-                    var c = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                    var head = new StackPanel { Orientation = Orientation.Horizontal };
-                    var ig = Glyph(glyph, 8.5, W3); ig.Margin = new Thickness(0, 1, 3, 0);
-                    head.Children.Add(ig);
-                    var l = T(label, 9, FontWeights.SemiBold, W3);
-                    Align.Text(l);
-                    head.Children.Add(l);
-                    c.Children.Add(head);
-                    var vt = T(value, 12, FontWeights.SemiBold, W1); c.Children.Add(vt);
-                    Align.Text(vt);
-                    Align.Numeric(vt);
-                    b.Child = c;
-                    g.Children.Add(b);
-                }
-                Add("\uE945", "湿度", $"{w.Humidity:0}%");
-                Add("\uE9F7", "风", $"{x.WindDir} {w.WindSpeed:0}km/h");
-                Add("\uE9E9", "降水概率", $"{x.RainChance}%");
-                Add("\uE706", "紫外线", $"{x.Uv:0} {Uv(x.Uv)}");
-                Add("\uE7B3", "能见度", $"{x.Visibility:0} km");
-                Add("\uEC48", "气压", x.Pressure > 0 ? $"{x.Pressure:0} hPa" : "—");
-                Add("\uE9CA", "降水量", $"{w.Precipitation:0.#} mm");
-                Add("\uE708", "月相", x.MoonPhase.Length > 0 ? x.MoonPhase : "—");
-                return g;
+                var chance = T($"{rain}%", 11.5, FontWeights.Normal, rainInk);
+                chance.HorizontalAlignment = HorizontalAlignment.Center;
+                Align.Numeric(chance);
+                Grid.SetRow(chance, 2);
+                cell.Children.Add(chance);
             }
-            case 2:
+
+            var temp = T($"{degrees:0}°", 15, FontWeights.Normal, Theme.Primary);
+            temp.HorizontalAlignment = HorizontalAlignment.Center;
+            Align.Numeric(temp);
+            Grid.SetRow(temp, 3);
+            cell.Children.Add(temp);
+            cells.Children.Add(cell);
+        }
+
+        var w = x.Now;
+        Add("现在", w.Code, w.Temperature, x.RainChance, Theme.IsNight(now), current: true);
+        // 逐小时预报隔一小时取一格，三小时间隔的预报逐条显示。
+        var step = x.Hours.Count > 1 && (x.Hours[1].At - x.Hours[0].At).TotalMinutes <= 60 ? 2 : 1;
+        foreach (var h in x.Hours.Where((_, i) => i % step == 0).Take(5))
+            Add(h.At.Hour == 0 ? "明天" : h.At.ToString("H时"), h.Code, h.Temp, h.Rain, Theme.IsNight(h.At), current: false);
+        return cells;
+    }
+
+    private static FrameworkElement WeatherDetails(WeatherDetail x)
+    {
+        var grid = new UniformGrid { Columns = 4, Rows = 2 };
+        var w = x.Now;
+        string Uv(double u) => u switch { < 3 => "弱", < 6 => "中等", < 8 => "强", _ => "很强" };
+        void Add(string label, string value)
+        {
+            var cell = new StackPanel { Margin = new Thickness(0, 2, 8, 6) };
+            var name = T(label, 12, FontWeights.Normal, Theme.Secondary);
+            var text = T(value, 16, FontWeights.Normal, Theme.Primary);
+            text.Margin = new Thickness(0, 2, 0, 0);
+            Align.Text(name);
+            Align.Text(text);
+            Align.Numeric(text);
+            cell.Children.Add(name);
+            cell.Children.Add(text);
+            grid.Children.Add(cell);
+        }
+
+        Add("湿度", $"{w.Humidity:0}%");
+        Add("风", $"{x.WindDir} {w.WindSpeed:0}km/h");
+        Add("降水概率", $"{x.RainChance}%");
+        Add("紫外线", $"{x.Uv:0} {Uv(x.Uv)}");
+        Add("能见度", $"{x.Visibility:0} km");
+        Add("气压", x.Pressure > 0 ? $"{x.Pressure:0} hPa" : "—");
+        Add("降水量", $"{w.Precipitation:0.#} mm");
+        Add("月相", x.MoonPhase.Length > 0 ? x.MoonPhase : "—");
+        return grid;
+    }
+
+    private static FrameworkElement WeatherDays(WeatherDetail x)
+    {
+        var rows = new StackPanel();
+        var days = x.Days.Take(7).ToArray();
+        if (days.Length == 0) return rows;
+        var min = days.Min(d => d.Low);
+        var max = days.Max(d => d.High);
+        var rainInk = WeatherRainBrush();
+        for (var i = 0; i < days.Length; i++)
+        {
+            var d = days[i];
+            var row = new Grid { Height = 28 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(41) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+
+            var name = T(i == 0 ? "今天" : i == 1 && days.Length <= 3 ? "明天" : "周" + "日一二三四五六"[(int)d.Date.DayOfWeek],
+                13, FontWeights.Normal, Theme.Primary);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(name);
+            row.Children.Add(name);
+
+            var icon = new WeatherIcon { Code = d.Code, Width = 20, Height = 20 };
+            Grid.SetColumn(icon, 1);
+            row.Children.Add(icon);
+            if (WeatherPresentation.ShowsRain(d.Rain))
             {
-                if (x.Days.Count > 3)
-                {
-                    // 一周：竖排小格，和逐时一样高（星期 · 图标 · 降水 · 最高 / 最低）
-                    var week = new UniformGrid { Rows = 1 };
-                    var wd = x.Days.Take(7).ToList();
-                    for (var i = 0; i < wd.Count; i++)
-                    {
-                        var d = wd[i];
-                        var c = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 1, 0, 1) };
-                        var l = T(i == 0 ? "今天" : "周" + "日一二三四五六"[(int)d.Date.DayOfWeek], 11, i == 0 ? FontWeights.Bold : FontWeights.Medium, i == 0 ? W1 : W2); l.HorizontalAlignment = HorizontalAlignment.Center;
-                        c.Children.Add(l);
-                        c.Children.Add(new WeatherIcon { Code = d.Code, Width = 20, Height = 20, Margin = new Thickness(0, 2, 0, 0) });
-                        var r = T(d.Rain >= 30 ? $"{d.Rain}%" : " ", 9, FontWeights.Bold, RainBlue); r.HorizontalAlignment = HorizontalAlignment.Center; r.Margin = new Thickness(0, -1, 0, -1);
-                        Align.Numeric(r);
-                        c.Children.Add(r);
-                        var hi = T($"{d.High:0}°", 12, FontWeights.SemiBold, W1); hi.HorizontalAlignment = HorizontalAlignment.Center;
-                        var lo = T($"{d.Low:0}°", 10.5, FontWeights.Medium, W3); lo.HorizontalAlignment = HorizontalAlignment.Center; lo.Margin = new Thickness(0, -2, 0, 0);
-                        Align.Numeric(lo);
-                        c.Children.Add(hi); c.Children.Add(lo);
-                        week.Children.Add(c);
-                    }
-                    return week;
-                }
-                var sp = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
-                var days = x.Days.Take(3).ToList();
-                if (days.Count == 0) return sp;
-                var min = days.Min(d => d.Low); var max = days.Max(d => d.High);
-                for (var i = 0; i < days.Count; i++)
-                {
-                    var d = days[i];
-                    var r = new Grid { Height = 25 };
-                    r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
-                    r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
-                    r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) });
-                    r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
-                    r.ColumnDefinitions.Add(new ColumnDefinition());
-                    r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-                    var n = T(i == 0 ? "今天" : i == 1 ? "明天" : "周" + "日一二三四五六"[(int)d.Date.DayOfWeek], 12.5, FontWeights.SemiBold, W1);
-                    n.VerticalAlignment = VerticalAlignment.Center;
-                    var ic = new WeatherIcon { Code = d.Code, Width = 20, Height = 20 }; Grid.SetColumn(ic, 1);
-                    var rain = T(d.Rain >= 30 ? $"{d.Rain}%" : "", 10.5, FontWeights.Bold, RainBlue); rain.VerticalAlignment = VerticalAlignment.Center; rain.Margin = new Thickness(4, 0, 0, 0); Grid.SetColumn(rain, 2);
-                    Align.Numeric(rain);
-                    var lo = T($"{d.Low:0}°", 12.5, FontWeights.Medium, W3); lo.VerticalAlignment = VerticalAlignment.Center; lo.HorizontalAlignment = HorizontalAlignment.Right; lo.Margin = new Thickness(0, 0, 9, 0); Grid.SetColumn(lo, 3);
-                    Align.Numeric(lo);
-                    var tb = new TempBar { Min = min, Max = max, Low = d.Low, High = d.High, Track = WFill, Height = 5, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(tb, 4);
-                    var hi = T($"{d.High:0}°", 12.5, FontWeights.SemiBold, W1); hi.VerticalAlignment = VerticalAlignment.Center; hi.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetColumn(hi, 5);
-                    r.Children.Add(n); r.Children.Add(ic); r.Children.Add(rain); r.Children.Add(lo); r.Children.Add(tb); r.Children.Add(hi);
-                    sp.Children.Add(r);
-                }
-                return sp;
+                var chance = T($"{d.Rain}%", 11.5, FontWeights.Normal, rainInk);
+                chance.HorizontalAlignment = HorizontalAlignment.Center;
+                chance.VerticalAlignment = VerticalAlignment.Center;
+                Align.Text(chance);
+                Align.Numeric(chance);
+                Grid.SetColumn(chance, 2);
+                row.Children.Add(chance);
             }
-            default:
+
+            var low = T($"{d.Low:0}°", 13, FontWeights.Normal, Theme.Secondary);
+            low.HorizontalAlignment = HorizontalAlignment.Right;
+            low.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(low);
+            Align.Numeric(low);
+            Grid.SetColumn(low, 3);
+
+            var range = WeatherPresentation.TemperatureRange(min, max, d.Low, d.High);
+            var bar = new WeatherTemperatureBar(range, Theme.Primary)
             {
-                var cells = new UniformGrid { Rows = 1 };
-                cells.Children.Add(SkyCell("现在", w.Code, $"{w.Temperature:0}°", x.RainChance, Theme.IsNight(DateTime.Now), true));
-                // 逐小时数据（Open-Meteo）隔一小时取一格，7 格看到 14 小时；wttr.in 本来就是 3 小时一格
-                var step = x.Hours.Count > 1 && (x.Hours[1].At - x.Hours[0].At).TotalMinutes <= 60 ? 2 : 1;
-                foreach (var h in x.Hours.Where((_, i) => i % step == 0).Take(7))
-                    cells.Children.Add(SkyCell(h.At.Hour == 0 ? "明天" : h.At.ToString("H时"), h.Code, $"{h.Temp:0}°", h.Rain, Theme.IsNight(h.At), false));
-                return cells;
-            }
+                Height = 4, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(bar, 4);
+
+            var high = T($"{d.High:0}°", 13, FontWeights.Normal, Theme.Primary);
+            high.HorizontalAlignment = HorizontalAlignment.Right;
+            high.VerticalAlignment = VerticalAlignment.Center;
+            Align.Text(high);
+            Align.Numeric(high);
+            Grid.SetColumn(high, 5);
+            row.Children.Add(low);
+            row.Children.Add(bar);
+            row.Children.Add(high);
+            rows.Children.Add(row);
+        }
+        return rows;
+    }
+
+    private sealed class WeatherTemperatureBar((double Start, double End) range, Brush ink) : FrameworkElement
+    {
+        protected override void OnRender(DrawingContext dc)
+        {
+            var width = ActualWidth;
+            if (width <= 0) return;
+            var height = ActualHeight;
+            var radius = height / 2;
+            dc.PushOpacity(0.12);
+            dc.DrawRoundedRectangle(ink, null, new Rect(0, 0, width, height), radius, radius);
+            dc.Pop();
+
+            var left = width * range.Start;
+            var right = width * range.End;
+            var fillWidth = Math.Min(width, Math.Max(height, right - left));
+            var fillLeft = Math.Clamp((left + right - fillWidth) / 2, 0, width - fillWidth);
+            dc.PushOpacity(0.70);
+            dc.DrawRoundedRectangle(ink, null, new Rect(fillLeft, 0, fillWidth, height), radius, radius);
+            dc.Pop();
         }
     }
 
     private void UpdateSun()
     {
-        if (_sun == null || _sunHint == null) return;
-        _sun.InvalidateVisual();
-        var now = DateTime.Now.TimeOfDay;
-        string Dur(TimeSpan t) => t.TotalHours >= 1 ? $"{(int)t.TotalHours}小时{t.Minutes}分" : $"{Math.Max(1, t.Minutes)}分钟";
-        if (now < _sun.Rise) _sunHint.Text = $"{Dur(_sun.Rise - now)}后日出";
-        else if (now < _sun.Set) _sunHint.Text = $"{Dur(_sun.Set - now)}后日落";
-        else _sunHint.Text = $"{Dur(_sun.Rise + TimeSpan.FromDays(1) - now)}后日出";
+        if (_wxSun is not { } sun || _wx is not { } weather) return;
+        var forecastDate = weather.Days.Count > 0 ? weather.Days[0].Date : weather.Fetched.Date;
+        var next = WeatherPresentation.NextSunEvent(DateTime.Now, forecastDate, weather.Sunrise, weather.Sunset, weather.RawDays);
+        sun.Row.Visibility = next.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        if (next is not { } evt) return;
+
+        sun.Label.Text = $"{(evt.IsSunrise ? "日出" : "日落")} {evt.At:HH:mm}";
+        sun.Row.ToolTip = evt.Estimated ? "次日时间沿用当天预报估算" : null;
+        Align.Text(sun.Label);
     }
 
     // ───────────── 系统 ─────────────

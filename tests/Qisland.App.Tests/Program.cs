@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -63,6 +64,7 @@ internal static class Program
         Run("TrayControls & SettingsWindow: light/dark swatches, focus, single-page tray, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
         Run("Activity click: consumed snapshots, push warnings and dry-run jump plans", VerifyActivityClickIntegration);
         Run("Island layout: concentric cards and aligned notice text", VerifyIslandLayout);
+        Run("Island weather: flat forecast layouts and theme colors", VerifyIslandWeather);
         Run("Island shadow: visibility and contour updates", VerifyIslandShadow);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
@@ -118,6 +120,65 @@ internal static class Program
         Assert(title.TextTrimming == TextTrimming.CharacterEllipsis && subtitle.TextTrimming == TextTrimming.CharacterEllipsis,
             "通知两行均保留省略号规则");
         Assert(IslandWindow.NoticeText("微信有新消息", "").Children.Count == 1, "无副标题时只占一行");
+    }
+
+    private static void VerifyIslandWeather()
+    {
+        var today = new DateTime(2026, 12, 10);
+        var hours = Enumerable.Range(1, 12).Select(i => new HourSlot(today.AddHours(8 + i), 17, 2, 30)).ToArray();
+        var days = Enumerable.Range(0, 7).Select(i => new DaySlot(today.AddDays(i), 2, 21, 12, i == 0 ? 29 : 30)).ToArray();
+        var weather = new WeatherDetail(new WeatherSnapshot(18, 2, 16, 55, 12, 0, 21, 12),
+            29, 4, "北风", 10, "07:22", "18:06", hours, 21, 12, 2, 30) { Days = days };
+        var look = Theme.Current;
+        var pack = Theme.Pack;
+        try
+        {
+            foreach (var theme in new[] { Theme.Look.Dark, Theme.Look.Light })
+            {
+                Theme.Apply(theme);
+                Theme.ApplyPack(null);
+                var hourly = (System.Windows.Controls.Primitives.UniformGrid)IslandWindow.WeatherForecastView(weather, 0, today.AddHours(8));
+                Assert(hourly.Rows == 1 && hourly.Columns == 6 && hourly.Children.Count == 6, "逐时含现在和五个等宽预报列");
+                var current = (Grid)hourly.Children[0];
+                var nowLabel = (TextBlock)current.Children[0];
+                Assert(current.Background == null && nowLabel.Text == "现在" && nowLabel.Foreground == Theme.Primary && nowLabel.FontSize == 12,
+                    "现在只提高文字对比");
+                Assert(current.Children.OfType<WeatherIcon>().Single().Width == 20 &&
+                    current.Children.OfType<TextBlock>().Count() == 2, "逐时图标为 20，29% 不生成降水标签");
+                var hour = (Grid)hourly.Children[1];
+                var chance = hour.Children.OfType<TextBlock>().Single(t => t.Text == "30%");
+                var temp = hour.Children.OfType<TextBlock>().Single(t => t.Text == "17°");
+                Assert(Grid.GetRow(chance) == 2 && chance.FontSize == 11.5 && temp.FontSize == 15 &&
+                    Typography.GetNumeralAlignment(temp) == FontNumeralAlignment.Tabular, "降水标签位于图标下方，温度使用等宽数字");
+                Assert(((TextBlock)hour.Children[0]).Foreground == Theme.Secondary, "后续时间用次级文本色");
+
+                var details = (System.Windows.Controls.Primitives.UniformGrid)IslandWindow.WeatherForecastView(weather, 1, today);
+                Assert(details.Rows == 2 && details.Columns == 4 && details.Children.Count == 8 &&
+                    details.Children.Cast<StackPanel>().All(cell => cell.Background == null && cell.Children.Count == 2 &&
+                        cell.Children[0] is TextBlock { FontSize: 12 } label && label.Foreground == Theme.Secondary &&
+                        cell.Children[1] is TextBlock { FontSize: 16 } value && value.Foreground == Theme.Primary),
+                    "八个详情只包含两级文字和留白");
+
+                var threeDays = (StackPanel)IslandWindow.WeatherForecastView(weather with { Days = days[..3] }, 2, today);
+                var week = (StackPanel)IslandWindow.WeatherForecastView(weather, 2, today);
+                Assert(threeDays.Children.Count == 3 && week.Children.Count == 7, "三天和七天沿用同一套逐日布局");
+                var first = (Grid)threeDays.Children[0];
+                var second = (Grid)threeDays.Children[1];
+                Assert(first.ColumnDefinitions.Count == 6 &&
+                    !first.Children.OfType<TextBlock>().Any(t => t.Text == "29%") &&
+                    second.Children.OfType<TextBlock>().Any(t => t.Text == "30%" && Grid.GetColumn(t) == 2),
+                    "日预报按星期、图标、降水、低温、温度条、高温排布");
+                Assert(first.Children.OfType<FrameworkElement>().Single(el => Grid.GetColumn(el) == 4).Height == 4 &&
+                    first.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 3).Foreground == Theme.Secondary &&
+                    first.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 5).Foreground == Theme.Primary,
+                    "温度条高度为 4，低温和高温使用对应主题色");
+            }
+        }
+        finally
+        {
+            Theme.Apply(look);
+            Theme.ApplyPack(pack);
+        }
     }
 
     private static void VerifyIslandShadow()
