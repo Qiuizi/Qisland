@@ -25,12 +25,13 @@ public static class Align
         public double TextSize;
         public bool Cjk;
         public bool BesideUncorrectedText;
+        public bool CenterInLineBox;
     }
 
     private static readonly ConditionalWeakTable<TextBlock, TextState> Texts = new();
     private static readonly ConditionalWeakTable<TextBlock, IconState> Icons = new();
     private static readonly Dictionary<(string family, double size, bool cjk), double> NudgeCache = new();
-    private static readonly Dictionary<(string glyph, double size), (double dx, double dy)> InkCache = new();
+    private static readonly Dictionary<(string glyph, string font, int weight, double size, bool lineBox), (double dx, double dy)> InkCache = new();
 
     /// <summary>文本里是否含中文（含中文就看中文字面中心，不看 cap height）。</summary>
     public static bool IsCjk(string? text)
@@ -79,7 +80,7 @@ public static class Align
     /// 没有校正时才传 besideUncorrectedText=true 让图标跟它同一条参考线。
     /// textSize 是旁边文字的字号，不是图标自己的字号；cjk 用来选文字的参考线。
     /// </summary>
-    public static void Icon(TextBlock glyph, double textSize, bool cjk = false, bool besideUncorrectedText = false)
+    public static void Icon(TextBlock glyph, double textSize, bool cjk = false, bool besideUncorrectedText = false, bool centerInLineBox = false)
     {
         if (glyph == null) return;
         if (!Icons.TryGetValue(glyph, out var state))
@@ -95,26 +96,26 @@ public static class Align
             glyph.Loaded += (_, _) =>
             {
                 if (Icons.TryGetValue(glyph, out var s))
-                    ApplyIcon(glyph, s.TextSize, s.Cjk, s.BesideUncorrectedText);
+                    ApplyIcon(glyph, s);
             };
         }
         state.TextSize = textSize;
         state.Cjk = cjk;
         state.BesideUncorrectedText = besideUncorrectedText;
-        ApplyIcon(glyph, textSize, cjk, besideUncorrectedText);
+        state.CenterInLineBox = centerInLineBox;
+        ApplyIcon(glyph, state);
     }
 
-    private static void ApplyIcon(TextBlock glyph, double textSize, bool cjk, bool besideUncorrectedText)
+    private static void ApplyIcon(TextBlock glyph, IconState state)
     {
-        if (!Icons.TryGetValue(glyph, out var state)) return;
         var optical = Optical(glyph.Text);
-        var size = Math.Round(DesignMetrics.IconSize(textSize) * optical.scale * 2, MidpointRounding.AwayFromZero) / 2;
+        var size = Math.Round(DesignMetrics.IconSize(state.TextSize) * optical.scale * 2, MidpointRounding.AwayFromZero) / 2;
         size = Math.Max(1, size);
         glyph.FontSize = size;
 
-        var (inkX, inkY) = InkOffset(glyph, size);
+        var (inkX, inkY) = InkOffset(glyph, size, state.CenterInLineBox);
         var dpi = Dpi(glyph);
-        var textNudge = besideUncorrectedText ? NudgeFor(Theme.Text, textSize, cjk) : 0;
+        var textNudge = state.BesideUncorrectedText ? NudgeFor(Theme.Text, state.TextSize, state.Cjk) : 0;
         var nudgeY = DesignMetrics.Snap(textNudge + inkY + optical.dy * size, dpi);
         var nudgeX = DesignMetrics.Snap(inkX + optical.dx * size, dpi);
 
@@ -150,11 +151,11 @@ public static class Align
     }
 
     /// <summary>单个字形墨迹中心相对 em 方框中心的偏移（DIP）。按 (glyph, size) 缓存。</summary>
-    private static (double dx, double dy) InkOffset(TextBlock glyph, double em)
+    private static (double dx, double dy) InkOffset(TextBlock glyph, double em, bool centerInLineBox)
     {
         var text = glyph.Text;
         if (string.IsNullOrEmpty(text) || em <= 0) return (0, 0);
-        var key = (text, em);
+        var key = (text, glyph.FontFamily.Source, glyph.FontWeight.ToOpenTypeWeight(), em, centerInLineBox);
         if (InkCache.TryGetValue(key, out var cached)) return cached;
 
         double dx = 0, dy = 0;
@@ -173,8 +174,11 @@ public static class Align
             if (bounds.Width > 0 && bounds.Height > 0 &&
                 double.IsFinite(bounds.Left) && double.IsFinite(bounds.Top))
             {
-                dx = em / 2 - (bounds.Left + bounds.Width / 2);
-                dy = em / 2 - (bounds.Top + bounds.Height / 2);
+                // 通知图标位于自动量宽高的 TextBlock，参照它实际使用的行框。
+                var width = centerInLineBox ? formatted.WidthIncludingTrailingWhitespace : em;
+                var height = centerInLineBox ? formatted.Height : em;
+                dx = width / 2 - (bounds.Left + bounds.Width / 2);
+                dy = height / 2 - (bounds.Top + bounds.Height / 2);
             }
         }
         catch

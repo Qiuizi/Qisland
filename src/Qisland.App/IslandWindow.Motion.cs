@@ -319,7 +319,7 @@ public sealed partial class IslandWindow
 
     // ───────────── 通知进出 ─────────────
 
-    /// <summary>小岛换了一条新通知：内容依次从下面浮上来（错开 35 ms），而不是瞬间换字。</summary>
+    /// <summary>新通知的图标与标题同时浮入，尾部状态略晚出现。</summary>
     private void CompactSwapIn()
     {
         if (_reducedMotion || _compact.Visibility != Visibility.Visible) return;
@@ -329,7 +329,7 @@ public sealed partial class IslandWindow
             if (c is not FrameworkElement el || el.RenderTransform is not (null or MatrixTransform { Matrix.IsIdentity: true })) continue;
             var tt = new TranslateTransform(0, 7);
             el.RenderTransform = tt;
-            var begin = TimeSpan.FromMilliseconds(i * 35);
+            var begin = TimeSpan.FromMilliseconds(i < 2 ? 0 : 35);
             // 关键帧从 0 开始：等待错开的那几十毫秒里也保持透明，播完回到元素自己的透明度
             var fade = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
             fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));

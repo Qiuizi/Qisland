@@ -25,6 +25,10 @@ public sealed partial class IslandWindow : Window
 
     private const double WinW = 680, WinH = 600, TopGap = 10;
     private const double IdleH = 34, CompactH = 36, ExpandedW = 452, RowH = 56;
+    private const double PageInset = IslandLayout.ExpandedInset;
+    private const double PageContentW = ExpandedW - 2 * PageInset;
+    internal static double ExpandedShellRadius => IslandLayout.ExpandedRadius(ExpandedW, Theme.ExpandedRadius);
+    internal static CornerRadius ExpandedCardCorners => new(IslandLayout.InnerRadius(ExpandedShellRadius, PageInset));
     private const int MaxRows = 3;
     // 胶囊里左侧图标离边缘的距离：胶囊两端是半圆，图标贴得太近会显得挤在弧线上
     private const double PillInset = 14;
@@ -36,8 +40,11 @@ public sealed partial class IslandWindow : Window
     // 胶囊、阴影都是 Path + RectangleGeometry：每帧只改几何参数，只触发重绘，不触发布局
     private readonly RectangleGeometry _pillGeo = new();
     private readonly RectangleGeometry _rimGeo = new();
-    private readonly Path _pill = new() { Fill = Theme.Pill };
-    private readonly Path _rim = new() { StrokeThickness = 1, IsHitTestVisible = false };
+    private static Brush ShellFill => Theme.Current == Theme.Look.Dark && Theme.Pack?.Background == null ? Brushes.Black : Theme.Pill;
+    private readonly Path _pill = new() { Fill = ShellFill };
+    private static readonly Brush ShellRim = Theme.Freeze(new LinearGradientBrush(
+        Color.FromArgb(26, 255, 255, 255), Color.FromArgb(10, 255, 255, 255), new Point(0, 0), new Point(0, 1)));
+    private readonly Path _rim = new() { Stroke = ShellRim, IsHitTestVisible = false };
     private readonly Path _sheen = new() { IsHitTestVisible = false };
     // 液态玻璃：内圈斜面亮边 + 一团随弹簧晃的镜面高光（其它外观隐藏）
     private readonly RectangleGeometry _innerRimGeo = new();
@@ -45,7 +52,6 @@ public sealed partial class IslandWindow : Window
     private readonly System.Windows.Shapes.Ellipse _spec = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly TranslateTransform _specShift = new();
     private readonly Canvas _specHost = new() { IsHitTestVisible = false };
-    private readonly List<Path> _shadowPaths = [];
     private readonly Canvas _content = new() { Width = WinW, Height = WinH };
     private readonly ScaleTransform _bubbleScale = new(1, 1);
     private readonly TranslateTransform _bubbleShift = new();
@@ -69,12 +75,8 @@ public sealed partial class IslandWindow : Window
     }
     private readonly RectangleGeometry _clip = new();
     private readonly Grid _idle = new(), _compact = new(), _expanded = new();
-    private readonly Border _bubble = new() { Background = Theme.Pill, Width = CompactH, Height = CompactH, CornerRadius = new CornerRadius(CompactH / 2) };
+    private readonly Border _bubble = new() { Background = ShellFill, Width = CompactH, Height = CompactH, CornerRadius = new CornerRadius(CompactH / 2) };
     private readonly TranslateTransform _rootShift = new();
-    private readonly List<RectangleGeometry> _shadows = [];
-    private double _shadowShape;
-    private int _shadowLayerKey = -1;
-    private int _shadowAlphaKey = -1;
 
     private readonly Spring _w = new(IdleBaseW), _h = new(IdleH), _r = new(IdleH / 2);
     private readonly Spring _idleOp = new(1) { Response = 0.30, DampingRatio = 1, Epsilon = 0.004 };
@@ -177,7 +179,7 @@ public sealed partial class IslandWindow : Window
         Loaded += (_, _) => { App.Log($"render tier {RenderCapability.Tier >> 16}, layered={_layered}"); PlaceOnScreen(); OnSecond(); RebuildIdle(); ApplyFrame(); _poll.Start(); _tick.Start(); };
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(PlaceOnScreen);
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) => { if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.VisualStyle) Dispatcher.BeginInvoke(OnSystemLookChanged); };
-        LocationChanged += (_, _) => _sys?.Follow();
+        LocationChanged += (_, _) => { _sys?.Follow(); FollowShadow(); };
         SizeChanged += (_, _) => _sys?.Follow();
         Closed += (_, _) => _sys?.Dispose();
     }
@@ -187,20 +189,7 @@ public sealed partial class IslandWindow : Window
     private void BuildVisuals()
     {
         _root.RenderTransform = _rootShift;
-        // 阴影不用 DropShadowEffect（每帧都要重新模糊整块像素），用几层同样淡的同心圆角矩形叠出四周均匀、线性变淡的软影。
-        // 整组挖掉胶囊本身：玻璃胶囊是半透明的，影子不能透到胶囊里面（以前下移的影子透进来，看着像底下还垫着一块偏到右下的板）
-        var shadowHost = new Canvas { Width = WinW, Height = WinH, IsHitTestVisible = false };
-        shadowHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(-WinW, -WinH, WinW * 3, WinH * 3)), _pillGeo);
-        for (var i = 0; i < IslandShadow.Layers; i++)
-        {
-            var g = new RectangleGeometry();
-            _shadows.Add(g);
-            var sp = new Path { Data = g, IsHitTestVisible = false };
-            _shadowPaths.Add(sp);
-            shadowHost.Children.Add(sp);
-        }
-        UpdateShadowFill();
-        _root.Children.Add(shadowHost);
+        BuildShadow();
         _glass = new GlassBackdrop(this, GlassArea, WinW, WinH) { ShiftY = () => _rootShift.Y, Animating = () => _animating && (!_w.IsSettled || !_h.IsSettled), Slow = () => _mode != Mode.Expanded && !_animating };
         _glass.Host.Clip = _pillGeo;
         _root.Children.Add(_glass.Host);
@@ -271,22 +260,12 @@ public sealed partial class IslandWindow : Window
     }
 
     /// <summary>阴影层数 / 浓度随展开进度和主题变化时，按当前实际层数重刷一次每层浓度（平时不碰）。</summary>
-    private void UpdateShadowFill()
-    {
-        var layers = IslandShadow.LayerCount(_shadowShape);
-        var alpha = IslandShadow.Alpha(Theme.ShadowAlpha, layers);
-        if (layers == _shadowLayerKey && alpha == _shadowAlphaKey) return;
-        _shadowLayerKey = layers;
-        _shadowAlphaKey = alpha;
-        var brush = Theme.Freeze(new SolidColorBrush(Color.FromArgb((byte)alpha, 0, 0, 0)));
-        foreach (var sp in _shadowPaths) { sp.Fill = brush; sp.Visibility = Visibility.Visible; }
-    }
-
     private void SetupHwnd()
     {
         _hwnd = new WindowInteropHelper(this).Handle;
         Native.SetExStyle(_hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, true);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        SetupShadowSurface();
         BrightnessWatcher.Register(_hwnd);
         SetupScreen();
         SetupClipboard();
@@ -329,7 +308,7 @@ public sealed partial class IslandWindow : Window
         var top = _store.Pill();
         (_w.Target, _h.Target, _r.Target) = m switch
         {
-            Mode.Expanded => (ExpandedW, _expandedH, Theme.ExpandedRadius),
+            Mode.Expanded => (ExpandedW, _expandedH, ExpandedShellRadius),
             Mode.Compact => SideCompact ? (IslandLayout.SideW, IslandLayout.SideH, IslandLayout.SideW / 2) : (_compactW, CompactH, CompactH / 2),
             _ => RestSize(),
         };
@@ -343,6 +322,14 @@ public sealed partial class IslandWindow : Window
         _compact.IsHitTestVisible = false;
         _expanded.IsHitTestVisible = m == Mode.Expanded;
         _content.IsHitTestVisible = m == Mode.Expanded;
+        if (ReducedMotion)
+        {
+            _idleOp.Snap(_idleOp.Target);
+            _compactOp.Snap(_compactOp.Target);
+            _expOp.Snap(_expOp.Target);
+            _bubbleOp.Snap(_bubbleOp.Target);
+            AfterStep(true);
+        }
         if (_glass != null && _glass.Host.Visibility == Visibility.Visible) _glass.Refresh();
         Kick();
     }
@@ -509,8 +496,16 @@ public sealed partial class IslandWindow : Window
 
     private void Kick()
     {
+        if (ReducedMotion)
+        {
+            _w.Snap(_w.Target);
+            _h.Snap(_h.Target);
+            _r.Snap(_r.Target);
+            ApplyFrame();
+        }
         if (_animating) return;
         _animating = true;
+        if (Perf.NoShadow) HideShadowSurface();
         _lastRender = TimeSpan.Zero;
         CompositionTarget.Rendering += OnRendering;
         StartPacer();
@@ -559,29 +554,26 @@ public sealed partial class IslandWindow : Window
         ApplyPageOffset();
         // 极简小条只有 5 DIP 厚：下限放到 4，半径不超过一半厚度
         var w = Math.Max(4, _w.Value);
-        var h = Math.Max(4, _h.Value);
-        var r = Math.Min(Math.Max(_r.Value, 2), Math.Min(w, h) / 2);
+        var h = Math.Clamp(_h.Value, 4, WinH - TopGap - 1);
+        var capsuleRadius = IslandLayout.CapsuleRadius(w, h);
+        var r = _morphing || _mode == Mode.Expanded ? Math.Clamp(_r.Value, 2, capsuleRadius) : capsuleRadius;
         var (left, top) = Origin(w, h);
-        var shapeP = ShapeProgress(h); // 展开越大，影子扩得越开、落得略低（更「浮」）
+        var shapeP = Math.Clamp(_expOp.Value, 0, 1);
 
-        _pillGeo.Rect = new Rect(left, top, w, h);
-        _pillGeo.RadiusX = _pillGeo.RadiusY = r;
-        for (var i = 0; i < _shadows.Count; i++)
-        {
-            var (sx, sy, sw, sh, sr) = IslandShadow.Layer(i, left, top, w, h, r, shapeP);
-            var g = _shadows[i];
-            g.Rect = new Rect(sx, sy, sw, sh);
-            g.RadiusX = g.RadiusY = sr;
-        }
-        _shadowShape = shapeP;
-        UpdateShadowFill();
+        var shell = new Rect(left, top, w, h);
+        if (_pillGeo.Rect != shell) _pillGeo.Rect = shell;
+        if (_pillGeo.RadiusX != r) _pillGeo.RadiusX = r;
+        if (_pillGeo.RadiusY != r) _pillGeo.RadiusY = r;
         // 内容层按「顶部居中」排版，整体平移到胶囊实际位置（侧边停靠时贴边、竖直居中）
         var cl = (WinW - w) / 2;
         _clip.Rect = new Rect(cl, TopGap, w, h);
         _clip.RadiusX = _clip.RadiusY = r;
         _dockShift.X = left - cl; _dockShift.Y = top - TopGap;
-        _rimGeo.Rect = new Rect(left + 0.5, top + 0.5, w - 1, h - 1);
-        _rimGeo.RadiusX = _rimGeo.RadiusY = Math.Max(0, r - 0.5);
+        var pixel = 1 / VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        _rim.StrokeThickness = pixel;
+        _rim.Opacity = 0.8 + 0.2 * shapeP;
+        _rimGeo.Rect = new Rect(left + pixel / 2, top + pixel / 2, w - pixel, h - pixel);
+        _rimGeo.RadiusX = _rimGeo.RadiusY = IslandLayout.InnerRadius(r, pixel / 2);
         if (_innerRim.Visibility == Visibility.Visible)
         {
             // 内圈亮边离外沿 2.5 DIP；高光在左上，形变时按弹簧离目标的偏差晃一下（停稳就回原位，不跑循环）
@@ -595,7 +587,6 @@ public sealed partial class IslandWindow : Window
         }
 
         ApplyLayers(h);
-        if (Perf.NoShadow) { var sv = _animating ? Visibility.Hidden : Visibility.Visible; foreach (var sp in _shadowPaths) if (sp.Visibility != sv) sp.Visibility = sv; }
 
         var bo = Math.Clamp(_bubbleOp.Value, 0, 1);
         _bubble.Opacity = bo;
@@ -604,9 +595,13 @@ public sealed partial class IslandWindow : Window
         _bubbleShift.X = left + w + 8 - (1 - _bubbleOp.Value) * 22;
 
         var show = Math.Clamp(_show.Value, 0, 1);
-        _root.Opacity = show * Theme.IslandOpacity;
-        (_rootShift.X, _rootShift.Y) = IslandLayout.HideShift(Dock, show, w, h, TopGap);
-        UpdateHitRegion(left, w, h, r, bo, show);
+        var opacity = show * Theme.IslandOpacity;
+        if (_root.Opacity != opacity) _root.Opacity = opacity;
+        var (shiftX, shiftY) = IslandLayout.HideShift(Dock, show, w, h, TopGap);
+        if (_rootShift.X != shiftX) _rootShift.X = shiftX;
+        if (_rootShift.Y != shiftY) _rootShift.Y = shiftY;
+        UpdateIslandShadow(shell, r, shapeP, SnapshotMode ? 1 : opacity);
+        UpdateHitRegion(shell, r, bo, show);
         if (_sysOn && _sys != null)
         {
             var s = VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -620,20 +615,14 @@ public sealed partial class IslandWindow : Window
     {
         Theme.Apply(look);
         Theme.ApplyPack(ThemeStore.Active);
-        _pill.Fill = Theme.Pill;
-        _bubble.Background = Theme.Pill;
-        _rim.Stroke = Theme.Rim;
-        _rim.Visibility = Theme.Rim == null ? Visibility.Collapsed : Visibility.Visible;
+        _pill.Fill = ShellFill;
+        _bubble.Background = ShellFill;
         _sheen.Fill = Theme.Sheen;
         _sheen.Visibility = Theme.Sheen == null ? Visibility.Collapsed : Visibility.Visible;
         _innerRim.Stroke = Theme.InnerRim;
         _innerRim.Visibility = Theme.InnerRim == null ? Visibility.Collapsed : Visibility.Visible;
         _spec.Fill = Theme.Specular;
         _spec.Visibility = Theme.Specular == null ? Visibility.Collapsed : Visibility.Visible;
-        _rim.StrokeThickness = Theme.IsLiquid ? 1.4 : 1;
-        _shadowLayerKey = -1;
-        _shadowAlphaKey = -1;
-        UpdateShadowFill();
         _idleClock.Foreground = Theme.Primary;
         _idleTemp.Foreground = Theme.Secondary;
         _idleWeatherGlyph.Foreground = Theme.Secondary;
@@ -676,12 +665,13 @@ public sealed partial class IslandWindow : Window
             else { _sys.SetSolid(want == GlassRender.SystemSolid, !SystemLook.AppsLight); _sys.SetLiquid(Theme.IsLiquid); }
         }
         if (!sys) _sys?.Show(false);
-        if (sys && !_sysOn) _lastRgn = (-1, -1, -1, -1, -1, -1);   // 底板刚打开：下一帧把当前区域也套给它
+        if (sys && !_sysOn) _lastRgn = null;   // 底板刚打开：下一帧把当前区域也套给它
         _sysOn = sys;
         _glass.Enable(_hwnd, want == GlassRender.Capture);
         _glass.Host.Opacity = Theme.IsLiquid ? 0.4 : 1; // 液态玻璃：截屏模糊只透出四成，中间更通透
         if (want != _glassRender) App.Log($"玻璃背景: {want}（设置 {GlassPref.Serialize(GlassModePref)}，系统 {Environment.OSVersion.Version.Build}，透明效果 {(SystemLook.TransparencyOn ? "开" : "关")}）");
         _glassRender = want;
+        ApplyShadowCaptureHide();
     }
 
     /// <summary>托盘 / 设置里换玻璃背景做法。</summary>
@@ -713,68 +703,47 @@ public sealed partial class IslandWindow : Window
         return new Rect(gx - 8, gy - 4, w, h);
     }
 
-    private double _stickW, _stickH, _stickR = 999;
-    private (int, int, int, int, int, int) _lastRgn = (-1, -1, -1, -1, -1, -1);
-
-    // 窗口形状 = 岛 + 阴影的范围。WS_EX_TRANSPARENT 对非分层窗口不会把点击让给别的程序，
-    // 所以用窗口区域把 680×600 的窗口裁到岛本身：区域外的点击、悬停直接落到下面的窗口。
-    //
-    // 关键：每改一次窗口区域，DWM 都要重新合成整块窗口，逐帧改会掉帧、闪烁。
-    // 所以动画期间直接取「当前尺寸」和「目标尺寸」里更大的那个，并按 24 px 取整：
-    // 一次变形只在开始时扩一次、结束后收一次，中间几十帧都不碰区域。
-    private void UpdateHitRegion(double left, double w, double h, double r, double bubbleOp, double show)
+    private readonly record struct HitShape(int Left, int Top, int Right, int Bottom, int DiameterX, int DiameterY)
     {
-        if (_hwnd == IntPtr.Zero) return;
+        public IntPtr CreateRegion() => Native.CreateRoundRectRgn(Left, Top, Right, Bottom, DiameterX, DiameterY);
+    }
+
+    private (HitShape Body, HitShape? Bubble)? _lastRgn;
+
+    // 非分层岛靠窗口区域让点击落到桌面。沿用该机制，区域只包含实际画出的壳体和气泡。
+    private void UpdateHitRegion(Rect shell, double radius, double bubbleOp, double show)
+    {
+        if (_hwnd == IntPtr.Zero || SnapshotMode) return;
         var dpi = VisualTreeHelper.GetDpi(this);
-        int P(double v) => (int)Math.Round(v * dpi.DpiScaleX);
-        static double Up(double v) => Math.Ceiling(v / 24) * 24;
-        // 收起停稳时窗口区域只比岛大一圈（收起时影子只扩 5、下偏 1，正好落在这圈里，见 IslandShadow）：区域里的点击会被岛吃掉，
-        // 以前四周 16、下面 20 的阴影带会挡住最大化浏览器标签栏 / 地址栏正中间那一小块。展开和动画时照旧留足阴影。
-        // 收起停稳时更进一步：不再按 24 取整（取整会让区域比胶囊宽十几、高十几 DIP，挡住胶囊下面一截），
-        // 区域 = 胶囊本身 + 收起阴影实际画到的范围（四周 5、上 4、下 6），阴影外一像素都不挡。
-        var tight = !_animating && _mode != Mode.Expanded;
-        double side = tight ? IslandShadow.CollapsedSpread : 16;
-        double above = tight ? IslandShadow.CollapsedSpread - IslandShadow.CollapsedDrop : 16;
-        double below = tight ? IslandShadow.CollapsedSpread + IslandShadow.CollapsedDrop + 1 : 20;
+        HitShape Shape(Rect bounds, double r) => new(
+            (int)Math.Floor((bounds.Left + _rootShift.X) * dpi.DpiScaleX),
+            (int)Math.Floor((bounds.Top + _rootShift.Y) * dpi.DpiScaleY),
+            (int)Math.Ceiling((bounds.Right + _rootShift.X) * dpi.DpiScaleX),
+            (int)Math.Ceiling((bounds.Bottom + _rootShift.Y) * dpi.DpiScaleY),
+            (int)Math.Round(2 * r * dpi.DpiScaleX), (int)Math.Round(2 * r * dpi.DpiScaleY));
         var visible = show >= 0.02 || _show.Target > 0.5;
-        var bw = tight ? Math.Ceiling(_w.Target) : Up(Math.Max(w, _w.Target));
-        var bh = tight ? Math.Ceiling(_h.Target) : Up(Math.Max(h, _h.Target));
-        var (bl, by) = Origin(bw, bh);
-        var y0 = by + (_show.Target > 0.5 ? 0 : _rootShift.Y);
-        var rr = Math.Min(Math.Min(r, _r.Target), bh / 2);
-        if (_animating)
-        {
-            // 动画中区域只扩不缩（半径只减不增），收的那一下留到弹簧停稳之后
-            bw = _stickW = Math.Max(bw, _stickW);
-            bh = _stickH = Math.Max(bh, _stickH);
-            rr = _stickR = Math.Min(rr, _stickR);
-            (bl, by) = Origin(bw, bh);
-            y0 = by + (_show.Target > 0.5 ? 0 : _rootShift.Y);
-        }
-        else { _stickW = 0; _stickH = 0; _stickR = 999; }
-        var bubble = bubbleOp > 0.05 || _bubbleOp.Target > 0.05;
-        var bubbleX = bl + bw + 8;
-        var key = !visible ? (0, 0, 0, 0, 0, 0)
-            : (P(bl - side), P(Math.Max(0, y0 - above)), P(bl + bw + side), P(y0 + bh + below), P((rr + side) * 2), bubble ? P(bubbleX) : -1);
-        if (key.Item3 != 0 && !Side) FitHeight(key.Item4 + 1, dpi.DpiScaleY);
+        var diameter = CompactH * _bubbleScale.ScaleX;
+        var key = (Body: visible ? Shape(shell, radius) : default,
+            Bubble: visible && bubbleOp > 0.01
+                ? (HitShape?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
+                : null);
+        if (visible && !Side) FitHeight(Math.Max(key.Body.Bottom, key.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
         if (key == _lastRgn) return;
         _lastRgn = key;
         Stats.Count("rgn");
-        var bubbleBottom = P(y0 + CompactH + below) + 1;
         IntPtr Make()
         {
-            if (key.Item3 == 0) return Native.CreateRoundRectRgn(0, 0, 0, 0, 0, 0);
-            var rgn = Native.CreateRoundRectRgn(key.Item1, key.Item2, key.Item3 + 1, key.Item4 + 1, key.Item5, key.Item5);
-            if (key.Item6 >= 0)
+            var rgn = key.Body.CreateRegion();
+            if (key.Bubble is { } bubble)
             {
-                // 气泡贴着岛右侧滑进来：从岛中线到气泡最终位置一次性包住，滑动途中不再改区域
-                var b = Native.CreateRectRgn(P(WinW / 2), key.Item2, key.Item6 + P(CompactH + 8) + 1, bubbleBottom);
-                Native.CombineRgn(rgn, rgn, b, 2);
+                var b = bubble.CreateRegion();
+                Native.CombineRgn(rgn, rgn, b, 2); // RGN_OR
                 Native.DeleteObject(b);
             }
             return rgn;
         }
-        Native.SetWindowRgn(_hwnd, Make(), false); // 系统接管 rgn，不用 DeleteObject
+        var region = Make();
+        if (Native.SetWindowRgn(_hwnd, region, false) == 0) Native.DeleteObject(region);
         // 系统模糊底板窗口和岛一样大、压在岛正下方：它回 HTTRANSPARENT 只对同一线程的窗口有效，
         // 别的程序的窗口照样点不到。给它套同一个区域，岛外的点击才真正落到下面的软件上。
         if (_sysOn) _sys?.SetRegion(Make());
@@ -853,7 +822,7 @@ public sealed partial class IslandWindow : Window
 
         // 紧凑态同心布局：36 高胶囊内嵌 24 图标 → inset 6、内圆角 12；位图应用图标保留原形状，水平 inset 多 2（squircle 光学补偿）。
         var tileInset = DesignMetrics.Concentric(CompactH, 24).inset;
-        var tile = Tile(a.Source, 24, 12);
+        var tile = Tile(a.Source, 24, 12, centerInLineBox: true);
         if (tile is Image) tileInset += 2;
         tile.Margin = new Thickness(tileInset, 0, 0, 0);
         tile.VerticalAlignment = VerticalAlignment.Center;   // 紧凑胶囊 36 高，图标默认 Stretch 会贴在格子顶部
@@ -861,28 +830,31 @@ public sealed partial class IslandWindow : Window
 
         var src = Theme.SourceName(a.Source);
         var titleGap = DesignMetrics.IconTextGap(13, tile: true);
-        var title = new TextBlock
-        {
-            FontFamily = Theme.Text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(titleGap, 0, 10, 0),
-            HorizontalAlignment = HorizontalAlignment.Left, TextAlignment = TextAlignment.Left, // 从图标右侧 G 处开始左对齐，贴近两端
-        };
+        var title = Txt(13, FontWeights.Bold, Theme.Primary);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.Margin = new Thickness(titleGap, 0, 10, 0);
         // 左边的图标已经说明了来源（微信、QQ、Codex…），文字只放内容本身，不再跟一个「微信」
-        var text = string.IsNullOrWhiteSpace(a.Title) ? src : a.Title;
-        title.Inlines.Add(new Run(text) { Foreground = Theme.Primary, FontWeight = FontWeights.SemiBold });
+        title.Text = string.IsNullOrWhiteSpace(a.Title) ? src : a.Title;
         Align.Text(title);
         Grid.SetColumn(title, 1);
         _compact.Children.Add(title);
 
+        var tail = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (NoticeCountBadge(a) is { } badge)
+        {
+            badge.Margin = new Thickness(0, 0, 6, 0);
+            tail.Children.Add(badge);
+        }
         var status = StatusView(a, compact: true);
-        status.Margin = new Thickness(0, 0, PillInset + 2, 0);
         status.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(status, 2);
-        _compact.Children.Add(status);
+        tail.Children.Add(status);
+        Grid.SetColumn(tail, 2);
+        tail.Margin = new Thickness(0, 0, PillInset + 2, 0);
+        _compact.Children.Add(tail);
 
-        status.Measure(new Size(double.PositiveInfinity, CompactH));
-        var textW = MeasureText(text, 13, FontWeights.SemiBold);
-        _compactW = Math.Clamp(tileInset + 24 + titleGap + Math.Min(textW, 260) + 10 + status.DesiredSize.Width + PillInset + 2, 200, 400);
+        tail.Measure(new Size(double.PositiveInfinity, CompactH));
+        var textW = MeasureText(title.Text, 13, title.FontWeight);
+        _compactW = Math.Clamp(tileInset + 24 + titleGap + Math.Min(textW, 260) + 10 + tail.DesiredSize.Width, 200, 400);
         _compact.Width = _compactW;
         Place(_compact, _compactW);
         if (_mode == Mode.Compact) _w.Target = _compactW;
@@ -917,7 +889,7 @@ public sealed partial class IslandWindow : Window
         _expanded.Width = ExpandedW;
         Place(_expanded, ExpandedW);
         _expDirty = false;
-        var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 0) };
+        var stack = NewExpandedStack();
         _mediaFill = null; _mediaTime = null;
         BuildPage(stack);
         _pageCache.Clear(); // 数据变了：其他页的缓存一律作废
@@ -926,11 +898,12 @@ public sealed partial class IslandWindow : Window
         _expStack = stack;
         ApplyPageOffset();
         _expanded.Children.Add(stack);
-        stack.Measure(new Size(ExpandedW, double.PositiveInfinity));
-        _expandedH = Math.Min(MaxIslandH, Math.Ceiling(stack.DesiredSize.Height + 14 + 10));
+        var previousHeight = _expandedH;
+        _expandedH = MeasureExpanded(stack);
         _expanded.Height = _expandedH;
         if (_mode == Mode.Expanded) _h.Target = _expandedH;
         _pageCache[_page] = (stack, _expandedH, _mediaFill, _mediaTime);
+        if (_mode == Mode.Expanded && previousHeight != _expandedH) Kick();
         if (sw.Elapsed.TotalMilliseconds > 6) App.Log($"rebuild {_page}: {sw.Elapsed.TotalMilliseconds:0.0} ms{(_animating ? "（动画中）" : "")}");
         Stats.Count("rebuild");
         SchedulePrebuild();
@@ -954,16 +927,15 @@ public sealed partial class IslandWindow : Window
         foreach (var d in new[] { 1, -1 })
         {
             var p = (Page)((int)_page + d);
-            if ((int)p < 0 || (int)p > LastPage || _pageCache.ContainsKey(p)) continue;
+            if ((int)p < 0 || (int)p > LastPage || p == Page.Widgets || _pageCache.ContainsKey(p)) continue;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var keep = (_page, _expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone);
             try
             {
                 _page = p; _mediaFill = null; _mediaTime = null;
-                var stack = new StackPanel { Margin = new Thickness(16, 14, 16, 0) };
+                var stack = NewExpandedStack();
                 BuildPage(stack);
-                stack.Measure(new Size(ExpandedW, double.PositiveInfinity));
-                _pageCache[p] = (stack, Math.Min(MaxIslandH, Math.Ceiling(stack.DesiredSize.Height + 14 + 10)), _mediaFill, _mediaTime);
+                _pageCache[p] = (stack, MeasureExpanded(stack), _mediaFill, _mediaTime);
                 _pageHosts[p] = (_gaugeHost, _timerHost, _dropZone);
             }
             finally { (_page, _expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone) = keep; }
@@ -991,19 +963,25 @@ public sealed partial class IslandWindow : Window
     }
 
     /// <summary>岛最高能长到多高：窗口高度减去顶部间距，再给底部阴影留一点。</summary>
-    private const double MaxIslandH = WinH - TopGap - 22;
+    private const double MaxIslandH = WinH - TopGap - IslandShadow.BottomExtent - 2;
+
+    private static StackPanel NewExpandedStack() => new() { Margin = new Thickness(PageInset), UseLayoutRounding = true };
+
+    private static double MeasureExpanded(StackPanel stack)
+    {
+        stack.Measure(new Size(ExpandedW, double.PositiveInfinity));
+        // DesiredSize 已含 StackPanel 的四边 Margin。
+        return Math.Min(MaxIslandH, Math.Ceiling(stack.DesiredSize.Height));
+    }
 
     /// <summary>
-    /// 内容在页面建好之后还会变高（天气、剪贴板图片、待办陆续到位），缓存的高度就会偏小，下半截被裁掉。
-    /// 这里重新量一次：变了就让高度弹簧跟过去；组件页超出窗口就重建，改用可滚动视口。
+    /// 卡片数据变化后重测视口和页面，更新高度弹簧的目标。
     /// </summary>
     private void RefitExpanded()
     {
         if (_expStack == null || _widgetEdit && _page != Page.Widgets) return;
-        _expStack.Measure(new Size(ExpandedW, double.PositiveInfinity));
-        var want = Math.Ceiling(_expStack.DesiredSize.Height + 14 + 10);
-        if (want > MaxIslandH && _page == Page.Widgets && _wView == null && !_widgetEdit) { RebuildExpanded(); return; }
-        want = Math.Min(MaxIslandH, want);
+        if (_page == Page.Widgets) ResizeWidgetViewport();
+        var want = MeasureExpanded(_expStack);
         if (Math.Abs(want - _expandedH) < 1) return;
         _expandedH = want;
         _expanded.Height = want;
@@ -1015,7 +993,7 @@ public sealed partial class IslandWindow : Window
     private readonly Dictionary<Page, (StackPanel stack, double h, Border? fill, TextBlock? time)> _pageCache = [];
     private void ShowPage()
     {
-        if (_expDirty || !_pageCache.TryGetValue(_page, out var c)) { RebuildExpanded(); return; }
+        if (_expDirty || _page == Page.Widgets || !_pageCache.TryGetValue(_page, out var c)) { RebuildExpanded(); return; }
         (c.stack.Parent as Panel)?.Children.Remove(c.stack);
         _expanded.Children.Clear();
         _mediaFill = c.fill; _mediaTime = c.time;
@@ -1039,6 +1017,8 @@ public sealed partial class IslandWindow : Window
     private void BuildHome(StackPanel stack)
     {
         var ranked = _store.Ranked().Where(a => !a.Id.StartsWith("hw:")).ToList();
+        if (_showAllNotices && ranked.Count > 0) { BuildNoticeList(stack, ranked, full: true); return; }
+        _showAllNotices = false;
         var music = Media?.Current;
 
         foreach (var ac in ApprovalCards()) stack.Children.Add(ac);
@@ -1052,16 +1032,7 @@ public sealed partial class IslandWindow : Window
         else
         {
             if (music != null) stack.Children.Add(Glassy(MusicWithLyrics(music)));
-            var rows = new StackPanel();
-            foreach (var a in ranked.Take(MaxRows)) rows.Children.Add(Row(a));
-            if (ranked.Count > MaxRows)
-            {
-                var more = Txt(12, FontWeights.Medium, Theme.Tertiary);
-                more.Text = $"还有 {ranked.Count - MaxRows} 条";
-                more.Margin = new Thickness(46, 0, 0, 2);
-                rows.Children.Add(more);
-            }
-            stack.Children.Add(Glassy(rows));
+            BuildNoticeList(stack, ranked, full: false);
         }
         if (QuotaCard() is { } qc) stack.Children.Add(qc);
     }
@@ -1073,8 +1044,8 @@ public sealed partial class IslandWindow : Window
         child.Margin = new Thickness(0);
         var b = new Border
         {
-            CornerRadius = new CornerRadius(20),
-            Padding = footer ? new Thickness(14, 0, 14, 0) : new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 4, 0, 4), Child = child,
+            CornerRadius = ExpandedCardCorners,
+            Padding = footer ? new Thickness(14, 0, 14, 0) : new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 0, 4), Child = child,
         };
         Theme.Surface(b);
         return b;
@@ -1134,39 +1105,36 @@ public sealed partial class IslandWindow : Window
         return g;
     }
 
-    private FrameworkElement Row(LiveActivity a)
+    private FrameworkElement Row(LiveActivity a, out TextBlock ago)
     {
         var g = new Grid { Height = RowH, Background = Brushes.Transparent };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var tile = Tile(a.Source, 34, 10);
+        var tile = Tile(a.Source, 34, 10, centerInLineBox: true);
         tile.VerticalAlignment = VerticalAlignment.Center;
         g.Children.Add(tile);
 
-        var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 12, 0) };
-        var t = Txt(14, FontWeights.SemiBold, Theme.Primary);
-        t.Text = a.Title;
+        var (count, detail) = NoticeDetails(a);
+        var subtitle = IslandNoticeText.Subtitle(a.Source, Theme.SourceName(a.Source), a.Title, detail, count);
+        var mid = NoticeText(a.Title, subtitle);
         if (a.Dispatch == "otp" && a.Title.StartsWith("验证码 ", StringComparison.Ordinal))
         {
             // 验证码大字：等宽数字、字距拉开，一眼能对着输
+            var t = (TextBlock)mid.Children[0];
             t.Text = "";
             t.Inlines.Add(new System.Windows.Documents.Run("验证码  ") { FontSize = 12.5, FontWeight = FontWeights.Medium, Foreground = Theme.Secondary });
             t.Inlines.Add(new System.Windows.Documents.Run(a.Title[4..]) { FontSize = 19, FontWeight = FontWeights.Bold, FontFamily = Mono });
         }
-        mid.Children.Add(t);
-        var sub = Txt(12.5, FontWeights.Normal, Theme.Secondary);
-        sub.Text = string.IsNullOrWhiteSpace(a.Body) ? Theme.SourceName(a.Source) : $"{Theme.SourceName(a.Source)} · {a.Body}";
-        sub.Margin = new Thickness(0, 2, 0, 0);
-        mid.Children.Add(sub);
         if (a.Progress is { } p)
         {
-            var track = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Theme.Fill, Margin = new Thickness(0, 6, 0, 0) };
+            var track = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Theme.Fill, Margin = new Thickness(12, 0, 12, 4), VerticalAlignment = VerticalAlignment.Bottom };
             var fill = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Theme.Blue, HorizontalAlignment = HorizontalAlignment.Left };
             track.Child = fill;
             track.SizeChanged += (_, e) => fill.Width = Math.Max(3, e.NewSize.Width * Math.Clamp(p, 0, 1));
-            mid.Children.Add(track);
+            Grid.SetColumn(track, 1);
+            g.Children.Add(track);
         }
         Grid.SetColumn(mid, 1);
         g.Children.Add(mid);
@@ -1175,8 +1143,8 @@ public sealed partial class IslandWindow : Window
         var st = StatusView(a, compact: false);
         st.HorizontalAlignment = HorizontalAlignment.Right;
         right.Children.Add(st);
-        var ago = Txt(11, FontWeights.Normal, Theme.Tertiary);
-        ago.Text = Theme.Ago(a.Updated);
+        ago = Txt(12, FontWeights.Normal, Theme.Secondary);
+        Align.Numeric(ago);
         ago.HorizontalAlignment = HorizontalAlignment.Right;
         ago.Margin = new Thickness(0, 3, 0, 0);
         right.Children.Add(ago);
@@ -1786,7 +1754,7 @@ public sealed partial class IslandWindow : Window
         return new Path { Data = geo, Stroke = stroke, StrokeThickness = thick, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
     }
 
-    private static FrameworkElement Tile(string source, double size, double radius)
+    private static FrameworkElement Tile(string source, double size, double radius, bool centerInLineBox = false)
     {
         // 有真实软件图标就用它（和桌面上的一样），否则用自绘的字形方块
         if (AppIcons.Get(source) is { } icon)
@@ -1808,7 +1776,7 @@ public sealed partial class IslandWindow : Window
         tb.HorizontalAlignment = HorizontalAlignment.Center;
         tb.VerticalAlignment = VerticalAlignment.Center;
         // 方块里的字形按墨迹包围盒居中（没有相邻文字，用自身字号反推 textSize，避免被 M 比例放大）。
-        Align.Icon(tb, (text != null ? size * 0.62 : size * 0.5) / DesignMetrics.IconScale.M, Align.IsCjk(text));
+        Align.Icon(tb, (text != null ? size * 0.62 : size * 0.5) / DesignMetrics.IconScale.M, Align.IsCjk(text), centerInLineBox: centerInLineBox);
         b.Child = tb;
         return b;
     }

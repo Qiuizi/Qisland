@@ -98,6 +98,7 @@ public sealed partial class IslandWindow
         var ok = SetWindowDisplayAffinity(_hwnd, on || _glassRender == GlassRender.Capture ? 0x11u : 0u);
         SystemGlass.ExcludeFromCapture = on;
         _sys?.ApplyCaptureHide();
+        ApplyShadowCaptureHide();
         if (on || _captureHideLogged) App.Log($"截图录屏时隐藏：{(on ? "开" : "关")}{(ok ? "" : "（没设上：Win10 2004 以下的系统没有这个功能）")}");
         _captureHideLogged = true;
     }

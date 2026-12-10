@@ -2524,6 +2524,54 @@ void Eq<T>(T actual, T expected, string name)
 }
 // ───────────── 岛 / 卡片渲染源码契约（2a-3） ─────────────
 {
+    Eq(IslandLayout.CapsuleRadius(260, 36), 18.0, "岛紧凑态保持完整半圆");
+    Eq(IslandLayout.CapsuleRadius(40, 96), 20.0, "侧停靠取短边一半");
+    Eq(IslandLayout.ExpandedRadius(420), 28.0, "较窄的岛壳圆角");
+    Eq(IslandLayout.ExpandedRadius(452), 30.0, "展开岛壳默认圆角");
+    Eq(IslandLayout.ExpandedRadius(452, 44), 32.0, "主题的大圆角受岛壳上限约束");
+    Eq(IslandLayout.InnerRadius(30, IslandLayout.ExpandedInset), 18.0, "一级卡片同心圆角");
+    Eq(IslandLayout.InnerRadius(8, 12), 0.0, "内圆角最小为零");
+    Eq(IslandLayout.WidgetViewportHeight(new double[] { 280, 168, 100 }, 480), 448.0, "视口在完整的并排组件行下方收边");
+    Eq(IslandLayout.WidgetViewportHeight(new double[] { 100, 420 }, 480), 480.0, "预留足够视口让后面的高卡滚入");
+    Eq(IslandLayout.WidgetViewportHeight(new double[] { 140, 168 }, 480), 308.0, "组件全放得下时视口不过度留白");
+
+    var contact = IslandShadow.Contact(0);
+    Eq((contact.S, contact.D, contact.ALight), (3.5, 2.0, 0.24), "收起只画紧贴岛底的接触影");
+    Eq(IslandShadow.Ambient(0).ALight, 0.0, "收起没有环境影");
+    Eq(IslandShadow.Contact(1).D, 3.5, "展开时接触影平滑下移");
+    Eq(IslandShadow.Ambient(0.5).ALight, 0.10, "环境影随弹簧连续淡入");
+    var ambient = IslandShadow.Ambient(1);
+    Eq((ambient.S, ambient.D, ambient.ALight), (16.0, 12.0, 0.20), "展开环境影的扩展、偏移和浓度");
+    Eq(IslandShadow.BottomExtent, ambient.S + ambient.D, "窗口底部预留完整环境影");
+    foreach (var band in new[] { contact, ambient })
+    {
+        var transmission = 1.0;
+        for (var i = 0; i < band.N; i++) transmission *= 1 - IslandShadow.ContourOpacity(i, band);
+        Check(Math.Abs(1 - transmission - band.ALight) < 1e-9, "阴影轮廓的叠加浓度等于设计浓度");
+        Check(IslandShadow.ContourOpacity(band.N - 1, band) < IslandShadow.ContourOpacity(0, band), "阴影外轮廓比内轮廓淡");
+    }
+
+    var now = new DateTime(2026, 12, 10, 12, 0, 0);
+    Check(IslandNoticeText.RelativeTime(now.AddSeconds(-59), now) == null, "未满一分钟不显示相对时间");
+    Check(IslandNoticeText.RelativeTime(now.AddSeconds(1), now) == null, "未来时间不显示相对时间");
+    Eq(IslandNoticeText.RelativeTime(now.AddMinutes(-1), now), "1 分钟前", "满一分钟才显示相对时间");
+    Eq(IslandNoticeText.RelativeTime(now.AddMinutes(-3), now), "3 分钟前", "分钟格式");
+    Eq(IslandNoticeText.RelativeTime(now.AddHours(-2), now), "2 小时前", "小时格式");
+    Eq(IslandNoticeText.RelativeTime(now.AddDays(-2), now), "2 天前", "日期格式");
+    Eq(IslandNoticeText.SourceLabel("info-station", "信息站", "报名将截止"), "信息站", "用 Theme 提供的来源名");
+    Check(IslandNoticeText.SourceLabel("wechat", "微信", "微信有新消息") == null, "省略标题中已出现的中文来源");
+    Check(IslandNoticeText.SourceLabel("deepseek-harness", "DeepSeek", "DeepSeek 完成") == null, "省略标题中已出现的品牌名");
+    Check(IslandNoticeText.SourceLabel("external", "通知", "报名将截止") == null, "无来源显示名时省略占位");
+    Check(IslandNoticeText.SourceLabel("info-station", "info-station", "报名将截止") == null, "不显示原始英文来源键");
+    Eq(IslandNoticeText.Subtitle("info-station", "信息站", "信息站简报", "info-station · 周五截止", 0), "周五截止", "移除重复来源并保留截止详情");
+    Check(IslandNoticeText.MessageCount(1) == null, "单条消息不显示计数");
+    Eq(IslandNoticeText.MessageCount(2), "2 条新消息", "多条消息显示自然文案");
+    Eq(IslandNoticeText.MessengerDetails("[2 条] 示意内容"), (2, "示意内容"), "兼容已有消息计数格式");
+    Eq(IslandNoticeText.MessengerDetails("[备注] 示意内容"), (0, "[备注] 示意内容"), "保留正文里的普通括号");
+    Eq(IslandNoticeText.Subtitle("qq", "QQ", "会话", "示意内容", 2), "QQ · 2 条新消息 · 示意内容", "QQ 计数位于副标题");
+}
+
+{
     static string? FindRepoRootRender()
     {
         for (var d = AppContext.BaseDirectory; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))

@@ -35,7 +35,14 @@ public sealed partial class IslandWindow
         if (!RegisterHotKey(_hwnd, HotkeyId, 0x0002 | 0x0001 | 0x4000 /*Ctrl+Alt, NOREPEAT*/, 0x51 /*Q*/))
             App.Log("热键 Ctrl+Alt+Q 被占用");
         ApplyAiHotkeys();
-        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() => { MoveTo(_monitor); ApplyFrame(); });
+        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            MoveTo(_monitor);
+            RebuildCompact();
+            if (_mode == Mode.Expanded) RebuildExpanded(); else _expDirty = true;
+            ApplyFrame();
+            FollowShadow(restack: true);
+        });
         if (!File.Exists(FullscreenListPath))
         {
             try
@@ -116,6 +123,7 @@ public sealed partial class IslandWindow
         if (hide != _hidden)
         {
             _hidden = hide;
+            if (hide) HideShadowSurface();
             // 显示 / 隐藏切换不频繁（换前台程序才会变），记下来方便查「岛怎么不见了」
             App.Log((hide ? $"岛隐藏：前台 {(proc.Length > 0 ? proc : "?")}{(_manualHide ? "（手动）" : listed ? "（hide 名单）" : "（全屏）")}" : $"岛显示：前台 {(proc.Length > 0 ? proc : "?")}")
                 + $" · {Native.Describe(fg)}");
@@ -190,6 +198,7 @@ public sealed partial class IslandWindow
     {
         if (_hwnd == IntPtr.Zero || SnapshotMode) return;
         SetWindowPos(_hwnd, new IntPtr(-1) /*HWND_TOPMOST*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200 /*NOSIZE|NOMOVE|NOACTIVATE|NOOWNERZORDER*/);
+        FollowShadow(restack: true);
         _sys?.Below();
     }
 
@@ -246,6 +255,7 @@ public sealed partial class IslandWindow
         _monitor = mon;
         _monRect = Dock == DockSide.Top ? m : w; _winAtTop = Dock == DockSide.Top && y == m.Top;
         SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
+        FollowShadow();
     }
 
     private string ProcName(IntPtr h)

@@ -19,6 +19,7 @@ public sealed partial class IslandWindow
     private enum Page { Home, Widgets, Todo, Clip, Shelf, Agents }
     private static readonly string[] PageNames = ["主页", "组件", "待办", "剪贴板", "文件架", "AI"];
     private const int LastPage = 5;
+    private const double PageDotsHeight = 28;
 
     private Page _page = Page.Home;
     private StackPanel? _expStack;
@@ -126,6 +127,7 @@ public sealed partial class IslandWindow
         // 要等这串手势停下（200 ms 没事件）再滚；鼠标滚轮翻页后也空 400 ms。
         if (quiet) { _scrollLocked = false; _scrollAcc = 0; }
         var flipping = _scrollLocked || (now - _pageFlippedAt).TotalMilliseconds < 400;
+        if (!horizontal && !flipping && ScrollNotices(delta)) { _scrollAcc = 0; _scrollSwitched = now; return; }
         if (!horizontal && !flipping && ScrollWidgets(delta)) { _scrollAcc = 0; _scrollSwitched = now; return; }
         // 触控板竖滑只用来滚内容，永远不翻页；翻页交给横滑（鼠标滚轮没有横向，仍然可以竖滚翻页）
         if (!horizontal && !(Math.Abs(delta) >= 120 && delta % 120 == 0)) { _scrollAcc = 0; return; }
@@ -212,6 +214,7 @@ public sealed partial class IslandWindow
     {
         _pageFlippedAt = DateTime.Now;
         if (p == _page) return;
+        ResetNoticeList();
         if (p == Page.Widgets) { _wScroll = 0; _wScrollTT.BeginAnimation(TranslateTransform.YProperty, null); _wScrollTT.Y = 0; } // 每次翻进来都从顶部开始
         if (_page == Page.Widgets && _widgetEdit) { _widgetEdit = false; _pageCache.Remove(Page.Widgets); }
         var from = (int)_page;
@@ -334,7 +337,7 @@ public sealed partial class IslandWindow
 
     private FrameworkElement PageDots()
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0), Background = Brushes.Transparent };
+        var row = new StackPanel { Height = PageDotsHeight - 10, Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0), Background = Brushes.Transparent };
         var dots = new Border[LastPage + 1];
         for (var i = 0; i <= LastPage; i++)
         {
@@ -356,13 +359,16 @@ public sealed partial class IslandWindow
 
     private void OnPageSecond()
     {
-        if (_mode == Mode.Expanded && _page == Page.Widgets) { RefreshWidgets(); if (!_animating) RefitExpanded(); }
+        if (_mode != Mode.Expanded) return;
+        if (_page == Page.Home) RefreshNoticeTimes();
+        if (_page == Page.Widgets) { RefreshWidgets(); if (!_animating) RefitExpanded(); }
     }
 
     private void OnCollapsed()
     {
         // 收起后回到主页，下次悬停先看到消息
         EndEditing();
+        if (_showAllNotices) { ResetNoticeList(); _expDirty = true; }
         if (_page != Page.Home && !_dragging) { _page = Page.Home; _expDirty = true; }
         // 收起后别的页的预建缓存用不到了：丢掉，下次展开空闲时再建（省几 MB 到几十 MB 的可视树）
         foreach (var p in _pageCache.Keys.Where(p => p != Page.Home).ToList()) _pageCache.Remove(p);
@@ -379,7 +385,7 @@ public sealed partial class IslandWindow
 
     private static Border Card(UIElement? child)
     {
-        var b = new Border { CornerRadius = new CornerRadius(18), Padding = new Thickness(14, 12, 14, 12), Child = child };
+        var b = new Border { CornerRadius = ExpandedCardCorners, Padding = new Thickness(14, 12, 14, 12), Child = child };
         Theme.Surface(b);
         return b;
     }
@@ -424,7 +430,7 @@ public sealed partial class IslandWindow
         }
         stack.Children.Add(head);
 
-        _dropZone = new Border { CornerRadius = new CornerRadius(18), Background = _shelf.Items.Count == 0 || _dragging ? Theme.Fill : Brushes.Transparent, MinHeight = 112 };
+        _dropZone = new Border { CornerRadius = ExpandedCardCorners, Background = _shelf.Items.Count == 0 || _dragging ? Theme.Fill : Brushes.Transparent, MinHeight = 112 };
         if (_shelf.Items.Count == 0)
         {
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };

@@ -12,6 +12,27 @@ public enum DockSide { Top, Left, Right }
 public static class IslandLayout
 {
     public const double SideW = 40, SideH = 96, MiniLong = 44, MiniThick = 5, SideInset = 6;
+    public const double ExpandedInset = 12;
+
+    public static double CapsuleRadius(double width, double height) => Math.Min(width, height) / 2;
+
+    public static double ExpandedRadius(double width, double preferredRadius = 30) =>
+        Math.Clamp(Math.Round(width / 15) + preferredRadius - 30, 28, 32);
+
+    public static double InnerRadius(double outerRadius, double inset) => Math.Max(0, outerRadius - inset);
+
+    /// <summary>打开组件页时优先显示完整的行，且视口要足够高，让后面的整行也能滚入。</summary>
+    public static double WidgetViewportHeight(IEnumerable<double> rowHeights, double available)
+    {
+        double total = 0, wholeRows = 0, tallest = 0;
+        foreach (var height in rowHeights)
+        {
+            total += height;
+            if (total <= available) wholeRows = total;
+            tallest = Math.Max(tallest, height);
+        }
+        return Math.Min(available, Math.Ceiling(wholeRows >= tallest ? wholeRows : available));
+    }
 
     /// <summary>收起（空闲）时的尺寸和圆角半径。</summary>
     public static (double W, double H, double R) Rest(DockSide dock, bool minimal, double idleW, double idleH)

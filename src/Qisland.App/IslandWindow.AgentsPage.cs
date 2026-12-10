@@ -78,7 +78,7 @@ public sealed partial class IslandWindow
         mid.Children.Add(t);
         var d = Txt(11.5, FontWeights.Normal, Theme.Secondary);
         d.Text = s.Status == AgentStatus.Waiting && !AgentPolicy.CanApproveOnIsland(s.Source)
-            ? "在等你确认 · 点一下回到它的窗口"
+            ? "在等你确认"
             : s.Detail.Length > 0 ? s.Detail : s.Title;
         mid.Children.Add(d);
         Grid.SetColumn(mid, 1);

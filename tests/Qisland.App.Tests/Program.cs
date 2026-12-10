@@ -20,6 +20,7 @@ using ActivityKind = Qisland.Core.ActivityKind;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using ComboBox = System.Windows.Controls.ComboBox;
+using Point = System.Windows.Point;
 using Size = System.Windows.Size;
 using TextBox = System.Windows.Controls.TextBox;
 
@@ -61,6 +62,8 @@ internal static class Program
         Run("PluginHost swap rollback, crash recovery, legacy backup exclusion & receipt consistency", () => VerifyPluginSwapRollbackAndRecovery());
         Run("TrayControls & SettingsWindow: light/dark swatches, focus, single-page tray, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
         Run("Activity click: consumed snapshots, push warnings and dry-run jump plans", VerifyActivityClickIntegration);
+        Run("Island layout: concentric cards and aligned notice text", VerifyIslandLayout);
+        Run("Island shadow: visibility and contour updates", VerifyIslandShadow);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -87,6 +90,64 @@ internal static class Program
     private static void Assert(bool cond, string msg)
     {
         if (!cond) throw new InvalidOperationException("Assertion failed: " + msg);
+    }
+
+    private static void VerifyIslandLayout()
+    {
+        var card = IslandWindow.WCard(new TextBlock { Text = "示例组件" });
+        var expected = IslandWindow.ExpandedShellRadius - IslandLayout.ExpandedInset;
+        Assert(card.CornerRadius == new CornerRadius(expected), "展开态一级卡片圆角等于外圆角减去页内边距");
+
+        var lines = IslandWindow.NoticeText("QQ 有新消息", "2 条新消息");
+        var tile = new Border { Width = 34, Height = 34, VerticalAlignment = VerticalAlignment.Center };
+        var row = new Grid { Height = 56 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(lines, 1);
+        row.Children.Add(tile);
+        row.Children.Add(lines);
+        row.Measure(new Size(200, 56));
+        row.Arrange(new Rect(0, 0, 200, 56));
+        var title = (TextBlock)lines.Children[0];
+        var subtitle = (TextBlock)lines.Children[1];
+        Assert(title.TranslatePoint(new Point(), row).X == subtitle.TranslatePoint(new Point(), row).X,
+            "两行通知标题与副标题左缘重合");
+        Assert(Math.Abs(tile.TranslatePoint(new Point(0, tile.ActualHeight / 2), row).Y -
+                        lines.TranslatePoint(new Point(0, lines.ActualHeight / 2), row).Y) <= 0.5,
+            "图标与通知文字组居中");
+        Assert(title.TextTrimming == TextTrimming.CharacterEllipsis && subtitle.TextTrimming == TextTrimming.CharacterEllipsis,
+            "通知两行均保留省略号规则");
+        Assert(IslandWindow.NoticeText("微信有新消息", "").Children.Count == 1, "无副标题时只占一行");
+    }
+
+    private static void VerifyIslandShadow()
+    {
+        static bool Visible(bool islandVisible = true, WindowState state = WindowState.Normal,
+            bool hidden = false, double opacity = 1, bool suppressForAnimation = false) =>
+            IslandWindow.ShouldShowIslandShadow(islandVisible, state, hidden, opacity, suppressForAnimation);
+
+        Assert(Visible(), "可见主窗显示阴影");
+        Assert(!Visible(islandVisible: false), "主窗 Hide 或 Visibility 隐藏时隐藏阴影");
+        Assert(!Visible(state: WindowState.Minimized), "主窗最小化时隐藏阴影");
+        Assert(!Visible(hidden: true), "全屏、隐藏规则或手动隐藏生效时立即隐藏阴影");
+        Assert(!Visible(opacity: 0.009) && Visible(opacity: 0.01), "阴影显隐使用 0.01 透明度阈值");
+        Assert(!Visible(suppressForAnimation: true), "NoShadow 动画期间隐藏阴影");
+
+        var geometry = new RectangleGeometry();
+        var fill = new SolidColorBrush(Colors.Black) { Opacity = 0 };
+        var path = new System.Windows.Shapes.Path { Data = geometry, Fill = fill };
+        var shell = new Rect(10, 20, 120, 32);
+        IslandWindow.ApplyIslandShadowBand([path], shell, 16, IslandShadow.Ambient(0), collapse: true);
+        Assert(path.Visibility == Visibility.Collapsed && fill.Opacity == 0, "停稳收起时折叠零透明度环境影");
+
+        var expanded = IslandShadow.Ambient(1);
+        IslandWindow.ApplyIslandShadowBand([path], shell, 16, expanded, collapse: false);
+        Assert(path.Visibility == Visibility.Visible && fill.Opacity > 0 && !geometry.Rect.IsEmpty,
+            "展开时恢复环境影轮廓和浓度");
+        // 冻结后，即使写入相同值也会抛异常，可捕捉静态帧的冗余属性写入。
+        geometry.Freeze();
+        fill.Freeze();
+        IslandWindow.ApplyIslandShadowBand([path], shell, 16, expanded, collapse: false);
     }
 
     private static void VerifyActivityClickIntegration()

@@ -50,7 +50,7 @@ public sealed partial class IslandWindow
         if (_focusDone == null) return null;
         if (DateTime.Now - _focusDoneAt > TimeSpan.FromMinutes(15)) { _focusDone = null; return null; }
         var task = _focusDone;
-        var b = new Border { CornerRadius = new CornerRadius(18), Background = Theme.Card, BorderBrush = Theme.CardRim, BorderThickness = new Thickness(Theme.CardRim == null ? 0 : 1), Padding = new Thickness(14, 12, 12, 12), Margin = new Thickness(0, 0, 0, 10) };
+        var b = new Border { CornerRadius = ExpandedCardCorners, Background = Theme.Card, BorderBrush = Theme.CardRim, BorderThickness = new Thickness(Theme.CardRim == null ? 0 : 1), Padding = new Thickness(14, 12, 12, 12), Margin = new Thickness(0, 0, 0, 10) };
         var g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

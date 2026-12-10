@@ -183,7 +183,7 @@ public sealed partial class IslandWindow
         var tt = Txt(13, FontWeights.SemiBold, Theme.Primary); tt.Text = "剪贴板"; tt.Margin = new Thickness(7, 0, 0, 0);
         title.Children.Add(tt);
         var n = Txt(12, FontWeights.Normal, Theme.Tertiary);
-        n.Text = DateTime.Now - _copiedFlash < TimeSpan.FromSeconds(2) ? "  已复制，去粘贴吧" : _clips.Count + Pins.Count > 0 ? $"  {_clips.Count} 条{(Pins.Count > 0 ? $" · 置顶 {Pins.Count}" : "")} · 点一下重新复制" : "";
+        n.Text = DateTime.Now - _copiedFlash < TimeSpan.FromSeconds(2) ? "  已复制" : _clips.Count + Pins.Count > 0 ? $"  {_clips.Count} 条{(Pins.Count > 0 ? $" · 置顶 {Pins.Count}" : "")}" : "";
         title.Children.Add(n);
         head.Children.Add(title);
         if (_clips.Count > 0)
@@ -198,7 +198,7 @@ public sealed partial class IslandWindow
         if (_clips.Count == 0 && Pins.Count == 0)
         {
             var empty = Txt(12.5, FontWeights.Normal, Theme.Tertiary);
-            empty.Text = "复制过的文字、文件和图片会出现在这里\n只保存在内存里，退出就清空；钉住的文字加密保存在本机";
+            empty.Text = "暂无剪贴板记录\n只保存在内存里，退出就清空。钉住的文字加密保存在本机";
             empty.TextAlignment = TextAlignment.Center;
             empty.HorizontalAlignment = HorizontalAlignment.Center; empty.Margin = new Thickness(0, 18, 0, 16);
             stack.Children.Add(empty);

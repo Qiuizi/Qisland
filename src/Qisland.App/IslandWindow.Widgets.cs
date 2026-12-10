@@ -63,16 +63,16 @@ public sealed partial class IslandWindow
         FontFamily = display ? Theme.Display : Theme.Text, TextTrimming = TextTrimming.CharacterEllipsis,
     };
 
-    /// <summary>组件卡片：圆角 22，底色上叠一层自上而下的柔光，取代平平的灰块。</summary>
-    private static Border WCard(UIElement? child, Brush? bg = null)
+    /// <summary>组件卡片跟随展开岛壳圆角。底色上叠一层自上而下的柔光。</summary>
+    internal static Border WCard(UIElement? child, Brush? bg = null)
     {
         var sheen = new LinearGradientBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 90);
         sheen.Freeze();
-        var inner = new Border { CornerRadius = new CornerRadius(Theme.CardRadius), Background = sheen, Padding = new Thickness(14, 12, 14, 12), Child = child };
-        var outer = new Border { CornerRadius = new CornerRadius(Theme.CardRadius), Child = inner };
+        var inner = new Border { CornerRadius = ExpandedCardCorners, Background = sheen, Padding = new Thickness(14, 12, 14, 12), Child = child };
+        var outer = new Border { CornerRadius = ExpandedCardCorners, Child = inner };
         Theme.Surface(outer);
         if (bg != null) outer.Background = bg;
-        if (Theme.CardRim != null) inner.CornerRadius = new CornerRadius(Theme.CardRadius - 1);
+        if (Theme.CardRim != null) inner.CornerRadius = new CornerRadius(IslandLayout.InnerRadius(outer.CornerRadius.TopLeft, outer.BorderThickness.Left));
         if (Theme.CardInner != null) { inner.BorderBrush = Theme.CardInner; inner.BorderThickness = new Thickness(1); inner.Background = null; }
         return outer;
     }
@@ -152,7 +152,12 @@ public sealed partial class IslandWindow
         if (Theme.IsGlass && w != null) { sky = sky.CloneCurrentValue(); sky.Opacity = Theme.IsLiquid ? 0.5 : 0.74; sky.Freeze(); }
         var card = WCard(null, sky);
         ((Border)card.Child).Padding = new Thickness(18, 14, 18, 12);
-        if (w != null) { card.BorderBrush = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))); card.BorderThickness = new Thickness(1); ((Border)card.Child).CornerRadius = new CornerRadius(21); }
+        if (w != null)
+        {
+            card.BorderBrush = Theme.Freeze(new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)));
+            card.BorderThickness = new Thickness(1);
+            ((Border)card.Child).CornerRadius = new CornerRadius(IslandLayout.InnerRadius(card.CornerRadius.TopLeft, card.BorderThickness.Left));
+        }
         var sp = new StackPanel();
         SetBody(card, sp);
         if (w == null)
@@ -243,11 +248,13 @@ public sealed partial class IslandWindow
         // 视图切换：分段控件
         var bar = new Grid { Margin = new Thickness(0, 12, 0, 8) };
         // 连着两次没刷新上（超过 40 分钟）就标出来，免得把旧数据当现在（岛仔是变灰）
-        var stale = (DateTime.Now - x.Fetched).TotalMinutes > 40;
-        var upd = T(stale ? $"{x.Fetched:HH:mm} 的数据 · 暂时刷新不了" : $"{x.Fetched:HH:mm} 更新 · {x.Source}", 10.5, FontWeights.Medium, W3);
-        Align.Numeric(upd);
-        if (stale) upd.Opacity = 0.7; upd.VerticalAlignment = VerticalAlignment.Center;
-        bar.Children.Add(upd);
+        if ((DateTime.Now - x.Fetched).TotalMinutes > 40)
+        {
+            var upd = T($"{x.Fetched:HH:mm} 的数据 · 暂时刷新不了", 12, FontWeights.Normal, W2);
+            Align.Numeric(upd);
+            upd.VerticalAlignment = VerticalAlignment.Center;
+            bar.Children.Add(upd);
+        }
         var seg = new Border { Background = WFill, BorderBrush = WRim, BorderThickness = new Thickness(0.6), CornerRadius = new CornerRadius(12), Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Right };
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
         seg.Child = tabs;
@@ -441,8 +448,6 @@ public sealed partial class IslandWindow
     {
         var card = WCard(null);
         ((Border)card.Child).Padding = new Thickness(0);
-        ((Border)card.Child).CornerRadius = new CornerRadius(18);
-        card.CornerRadius = new CornerRadius(18);
         card.Height = 64; card.Margin = new Thickness(0, 0, 8, 0); card.Cursor = Cursors.Hand; card.ToolTip = tip; card.ClipToBounds = true;
         var scale = new ScaleTransform(1, 1);
         card.RenderTransform = scale; card.RenderTransformOrigin = new Point(0.5, 0.5);

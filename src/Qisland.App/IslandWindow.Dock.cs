@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Qisland.App.Design;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -56,7 +57,7 @@ public sealed partial class IslandWindow
         else if (MusicPlaying) { source = "music"; text = "♪"; }
         else return;
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var tile = Tile(source, 24, 7); tile.HorizontalAlignment = HorizontalAlignment.Center;
+        var tile = Tile(source, 24, 7, centerInLineBox: true); tile.HorizontalAlignment = HorizontalAlignment.Center;
         sp.Children.Add(tile);
         var e = System.Globalization.StringInfo.GetTextElementEnumerator(text.Trim());
         var n = 0;
@@ -64,8 +65,20 @@ public sealed partial class IslandWindow
         {
             var ch = (string)e.Current;
             if (string.IsNullOrWhiteSpace(ch)) continue;
-            sp.Children.Add(new TextBlock { Text = ch, FontFamily = Theme.Text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Primary, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, n == 0 ? 6 : -1, 0, 0) });
+            var line = Txt(12, FontWeights.SemiBold, Theme.Primary);
+            line.Text = ch;
+            line.HorizontalAlignment = HorizontalAlignment.Center;
+            line.Margin = new Thickness(0, n == 0 ? 6 : -1, 0, 0);
+            Align.Text(line);
+            sp.Children.Add(line);
             n++;
+        }
+        if (ranked.Count > 0 && NoticeCountBadge(ranked[0]) is { } badge)
+        {
+            badge.HorizontalAlignment = HorizontalAlignment.Center;
+            badge.MaxWidth = IslandLayout.SideW - 4;
+            badge.Margin = new Thickness(0, 2, 0, 0);
+            sp.Children.Add(badge);
         }
         _compactV.Children.Add(sp);
     }
@@ -112,7 +125,7 @@ public sealed partial class IslandWindow
         if (sideChanged)
         {
             if (!SnapshotMode && !_layered) Height = WinH;   // 顶部收起时窗口高度会被收到岛那么高，侧边要整高
-            _lastRgn = (-1, -1, -1, -1, -1, -1);
+            _lastRgn = null;
             PlaceOnScreen();
         }
         RebuildIdle();

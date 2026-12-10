@@ -34,8 +34,10 @@ public sealed partial class IslandWindow
     private static string WidgetFile => System.IO.Path.Combine(App.DataDir, "widgets.txt");
     private List<(string Id, bool On)>? _widgetList;
     private bool _widgetEdit;
-    private const double WidgetViewMax = 440, HalfH = 168;
+    private const double WidgetEditRowH = 28, HalfH = 168;
+    private const double WidgetViewMax = MaxIslandH - 2 * PageInset - WidgetEditRowH - PageDotsHeight;
     private Border? _wView;
+    private StackPanel? _wInner;
     private readonly TranslateTransform _wScrollTT = new();
     private double _wScroll, _wScrollMax;
     private DateTime _wScrolledAt = DateTime.MinValue;
@@ -87,10 +89,11 @@ public sealed partial class IslandWindow
         _wShown.Clear();
         var s = -_wScrollTT.Y;
         var k = 0;
+        var viewHeight = _wView?.Height ?? 0;
         foreach (var (el, top, h) in _wRows)
         {
             var vt = top - s;
-            if (vt >= WidgetViewMax || vt + h <= 0) { HideForPop(el, 0); continue; }
+            if (vt >= viewHeight || vt + h <= 0) { HideForPop(el, 0); continue; }
             _wShown.Add(el);
             PopIn(el, 30 + k * 55);
             k++;
@@ -102,15 +105,15 @@ public sealed partial class IslandWindow
     /// </summary>
     private void ApplyReveal()
     {
-        if (_wRows.Count == 0 || _wScrollMax <= 0) return;
+        if (_wView is not { } view || _wRows.Count == 0 || _wScrollMax <= 0) return;
         var s = -_wScrollTT.Y;
         foreach (var (el, top, h) in _wRows)
         {
             var vt = top - s;
-            var gone = vt >= WidgetViewMax || vt + h <= 0;
+            var gone = vt >= view.Height || vt + h <= 0;
             if (gone) { if (_wShown.Remove(el)) HideForPop(el, 0); continue; }
             if (_wShown.Contains(el)) continue;
-            var visible = Math.Min(WidgetViewMax, vt + h) - Math.Max(0, vt);
+            var visible = Math.Min(view.Height, vt + h) - Math.Max(0, vt);
             if (visible >= Math.Min(56, h * 0.45)) { _wShown.Add(el); PopIn(el, 0); }
             else HideForPop(el, 0.18);
         }
@@ -157,12 +160,12 @@ public sealed partial class IslandWindow
         _wxTabs.Clear();
         _wxIcons.Clear();
         _cpuT = _memT = _batT = null; _netT = null; _calHost = null; _timerCard = null; _sun = null; _sunHint = null; _wxBody = null;
-        _wView = null; _healthT = null;
+        _wView = null; _wInner = null; _wRows.Clear(); _wShown.Clear(); _healthT = null;
         _pluginCards.Clear();
         if (_widgetEdit) { BuildWidgetEditor(stack); return; }
 
         // 内容比视口高时必须顶端对齐：WPF 默认会把超高的子元素居中，上面的天气和下面的系统行会被同时裁掉
-        var inner = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+        var inner = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Width = PageContentW };
         // 设备电量：没有读到电量的已连接设备时整张卡不出现
         // 快捷按钮：一个都没配时也不占位
         var on = Widgets().Where(w => w.On && (w.Id != "devices" || HasDevices) && (w.Id != "quick" || QuickStore.Current.Count > 0)).Select(w => w.Id).ToList();
@@ -191,58 +194,60 @@ public sealed partial class IslandWindow
             inner.Children.Add(empty);
         }
 
-        // 一屏放不下：裁成一个可滚动的视口
-        inner.Measure(new Size(ExpandedW - 32, double.PositiveInfinity));
-        var h = inner.DesiredSize.Height;
-        _wScrollMax = Math.Ceiling(Math.Max(0, h - WidgetViewMax));
-        _wScroll = Math.Clamp(_wScroll, 0, _wScrollMax);
-        _wScrollTT.BeginAnimation(TranslateTransform.YProperty, null);
-        _wScrollTT.Y = -_wScroll;
-        inner.RenderTransform = _wScrollTT;
-        _wRows.Clear();
+        var edit = IslandButton(FluentIcons.Create(FluentIcon.Settings, 16, Theme.Secondary), () =>
         {
-            // 记下每一行在内容里的位置：翻进来时依次弹出，滚动时进视口再弹
-            var y = 0.0;
-            foreach (FrameworkElement el in inner.Children)
-            {
-                var top = y + el.Margin.Top;
-                y += el.DesiredSize.Height;
-                _wRows.Add((el, top, el.DesiredSize.Height - el.Margin.Top));
-            }
-            // 页面重建（内容刷新）时不重复蹦：当前看得见的直接算已弹出
-            _wShown.Clear();
-            foreach (var (el, top, rh) in _wRows) if (top + _wScrollTT.Y < WidgetViewMax && top + rh + _wScrollTT.Y > 0) _wShown.Add(el);
-        }
-        if (_wScrollMax > 0)
-        {
-            if (!_wRevealHooked) { _wRevealHooked = true; _wScrollTT.Changed += (_, _) => ApplyReveal(); }
-            ApplyReveal();
-            // Canvas 不约束子元素高度，内容按自己的完整高度排版，视口只负责裁切
-            var host = new Canvas { Height = WidgetViewMax, Width = ExpandedW - 32 };
-            inner.Width = ExpandedW - 32;
-            host.Children.Add(inner);
-            _wView = new Border { Height = WidgetViewMax, ClipToBounds = true, Child = host };
-            // 底部渐隐，提示下面还有
-            var mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-            mask.GradientStops.Add(new GradientStop(Colors.Black, 0));
-            mask.GradientStops.Add(new GradientStop(Colors.Black, 0.93));
-            mask.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
-            _wView.OpacityMask = mask;
-            stack.Children.Add(_wView);
-        }
-        else stack.Children.Add(inner);
-
-        var edit = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand };
-        edit.Children.Add(Glyph("\uE70F", 10, Theme.Tertiary));
-        var et = Txt(11.5, FontWeights.Medium, Theme.Tertiary); et.Text = " 编辑组件"; edit.Children.Add(et);
-        edit.MouseEnter += (_, _) => et.Foreground = Theme.Secondary;
-        edit.MouseLeave += (_, _) => et.Foreground = Theme.Tertiary;
-        edit.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        edit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _widgetEdit = true; RebuildExpanded(); };
+            _widgetEdit = true;
+            RebuildExpanded();
+        });
+        edit.Width = WidgetEditRowH;
+        edit.Height = WidgetEditRowH;
+        edit.HorizontalAlignment = HorizontalAlignment.Right;
+        edit.ToolTip = "编辑组件";
+        System.Windows.Automation.AutomationProperties.SetName(edit, "编辑组件");
         stack.Children.Add(edit);
+
+        // Canvas 按完整内容高度排版，外层只裁视口。滚到底后卡片的底边完全可见。
+        inner.RenderTransform = _wScrollTT;
+        var host = new Canvas { Children = { inner } };
+        _wInner = inner;
+        _wView = new Border { ClipToBounds = true, Child = host };
+        stack.Children.Add(_wView);
+        if (!_wRevealHooked) { _wRevealHooked = true; _wScrollTT.Changed += (_, _) => ApplyReveal(); }
 
         _timerState = "";
         RefreshWidgets(sample: false);
+        ResizeWidgetViewport();
+    }
+
+    private void ResizeWidgetViewport()
+    {
+        if (_wInner is not { } inner || _wView is not { } view) return;
+        inner.Measure(new Size(PageContentW, double.PositiveInfinity));
+        view.Height = IslandLayout.WidgetViewportHeight(inner.Children.Cast<FrameworkElement>().Select(row => row.DesiredSize.Height), WidgetViewMax);
+        _wScrollMax = Math.Max(0, inner.DesiredSize.Height - view.Height);
+        if (_wScroll > _wScrollMax || _wRows.Count == 0)
+        {
+            _wScroll = Math.Clamp(_wScroll, 0, _wScrollMax);
+            _wScrollTT.BeginAnimation(TranslateTransform.YProperty, null);
+            _wScrollTT.Y = -_wScroll;
+        }
+
+        _wRows.Clear();
+        var y = 0.0;
+        foreach (FrameworkElement el in inner.Children)
+        {
+            var top = y + el.Margin.Top;
+            y += el.DesiredSize.Height;
+            _wRows.Add((el, top, el.DesiredSize.Height - el.Margin.Top));
+            if (top + _wScrollTT.Y < view.Height && y + _wScrollTT.Y > 0 && el.Opacity == 1)
+                _wShown.Add(el);
+        }
+        if (_wScrollMax == 0)
+        {
+            foreach (var (el, _, _) in _wRows)
+                if (!_wShown.Contains(el)) HideForPop(el, 1);
+        }
+        else ApplyReveal();
     }
 
     private FrameworkElement Widget(string id)
@@ -470,11 +475,6 @@ public sealed partial class IslandWindow
             };
             sp.Children.Add(row);
         }
-        if (open.Count > 4)
-        {
-            var more = Txt(11, FontWeights.Medium, Theme.Tertiary); more.Text = $"还有 {open.Count - 4} 件"; more.Margin = new Thickness(23, 1, 0, 0);
-            sp.Children.Add(more);
-        }
         if (open.Count == 0)
         {
             sp.Children.Add(EmptyIcon("\uE73E", 0));
@@ -523,7 +523,7 @@ public sealed partial class IslandWindow
         }
         if (_clips.Count == 0)
         {
-            var empty = Txt(12, FontWeights.Normal, Theme.Tertiary); empty.Text = "复制点什么\n会出现在这里"; empty.TextAlignment = TextAlignment.Center;
+            var empty = Txt(12, FontWeights.Normal, Theme.Tertiary); empty.Text = "暂无剪贴板记录"; empty.TextAlignment = TextAlignment.Center;
             empty.Margin = new Thickness(0, 6, 0, 0); empty.HorizontalAlignment = HorizontalAlignment.Center;
             sp.Children.Add(EmptyIcon("\uE77F", 0));
             sp.Children.Add(empty);
@@ -586,10 +586,6 @@ public sealed partial class IslandWindow
             AddHover(g);
             stack.Children.Add(g);
         }
-        var hint = Txt(11, FontWeights.Normal, Theme.Tertiary);
-        hint.Text = "也可以直接改数据目录里的 widgets.txt";
-        hint.HorizontalAlignment = HorizontalAlignment.Center; hint.Margin = new Thickness(0, 8, 0, 0);
-        stack.Children.Add(hint);
     }
 
     private void Move(int idx, int dir)
@@ -610,12 +606,12 @@ public sealed partial class IslandWindow
         if (_page != Page.Widgets || _widgetEdit || _wView == null || _wScrollMax <= 0) return false;
         var now = DateTime.Now;
         var step = Math.Abs(delta) >= 120 && delta % 120 == 0 ? delta * 0.9 : delta * 0.8;
-        var target = Math.Round(Math.Clamp(_wScroll + step, 0, _wScrollMax));
-        if (Math.Abs(target - _wScroll) < 0.5)
+        var target = Math.Clamp(Math.Round(_wScroll + step), 0, _wScrollMax);
+        if (target == _wScroll)
             return (now - _wScrolledAt).TotalMilliseconds < 350; // 刚滚到头：这一串滚动不翻页
         _wScroll = target;
         _wScrolledAt = now;
-        if (Math.Abs(delta) >= 120 && delta % 120 == 0)
+        if (!ReducedMotion && Math.Abs(delta) >= 120 && delta % 120 == 0)
         {
             var anim = new DoubleAnimation(-_wScroll, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             _wScrollTT.BeginAnimation(TranslateTransform.YProperty, anim);
@@ -626,8 +622,6 @@ public sealed partial class IslandWindow
             _wScrollTT.BeginAnimation(TranslateTransform.YProperty, null);
             _wScrollTT.Y = -_wScroll;
         }
-        var mask = (LinearGradientBrush)_wView.OpacityMask;
-        mask.GradientStops[2].Color = _wScroll >= _wScrollMax - 1 ? Colors.Black : Colors.Transparent;
         return true;
     }
 }

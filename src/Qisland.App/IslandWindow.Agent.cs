@@ -48,7 +48,7 @@ public partial class IslandWindow
     {
         var b = new Border
         {
-            CornerRadius = new CornerRadius(18), Background = Theme.Card, BorderBrush = Theme.CardRim,
+            CornerRadius = ExpandedCardCorners, Background = Theme.Card, BorderBrush = Theme.CardRim,
             BorderThickness = new Thickness(Theme.CardRim == null ? 0 : 1), Padding = new Thickness(14, 12, 12, 12), Margin = new Thickness(0, 0, 0, 10),
         };
         var sp = new StackPanel();
