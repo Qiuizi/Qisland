@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.2.1-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.2.2-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -43,7 +43,7 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 ## 5.0 新增：DIY、插件和安装包
 
-详细改动见 [更新日志](CHANGELOG.md)。没有新配置文件时，岛的样子和 4.3 一样。
+详细改动见 [更新日志](CHANGELOG.md)。
 
 <p align="center">
   <a href="https://qiuizi.github.io/Qisland/#film"><img src="docs/media/qisland-v5-poster.jpg" width="860" alt="Qisland 5.0 宣传片（52 秒，演示数据）"></a>
@@ -51,12 +51,12 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 [在介绍页观看 5.0 宣传片](https://qiuizi.github.io/Qisland/#film)。
 
-- **零代码 DIY**：设置里的「布局与 DIY」可以拖动编排收起的胶囊（空闲时和放音乐时各一份）和组件页，带实时预览；`theme.json` 主题包只写想改的字段，导入时校验颜色、对比度和取值范围，附带三套官方主题；组件页可以放最多 12 个快捷按钮。
+- **零代码 DIY**：「设置 → 提示与显示 → 布局与 DIY」可以拖动编排收起的胶囊（空闲时和放音乐时各一份）和组件页，带实时预览；`theme.json` 主题包只写想改的字段，导入时校验颜色、对比度和取值范围，附带三套官方主题；组件页可以放最多 12 个快捷按钮。
 - **两级插件**：L2 安全卡片只有一个 `plugin.json`，不运行任何代码，联网由 Qisland 代发且只能访问声明过的至多 3 个公网 https 域名；L3 高级插件沿用旧版的进程插件，会运行本机程序、没有沙箱，启用前单独确认。插件更新后要的权限变多会自动暂停，等你重新确认。规范见 [plugins/README.md](plugins/README.md)。
-- **插件市场**：内置 6 个官方插件、4 个起始作品与 3 套主题的离线快照目录（位于 [plugins/snapshot](plugins/snapshot/README.md)），一键安装 / 应用 / 卸载；在线索引和撤销名单都要用程序内置的公钥验过 Ed25519 签名，命中撤销名单的插件会被停用并写明原因。也可以加第三方源，界面上一直标「第三方源 · 未验签」。正式的官方与社区插件库、投稿表单与审核工作流已独立维护在 [`Qiuizi/qisland-plugins`](https://github.com/Qiuizi/qisland-plugins)。
+- **插件市场**：内置 6 个官方插件、4 个起始作品与 3 套主题的离线快照目录（位于 [plugins/snapshot](plugins/snapshot/README.md)），一键安装 / 应用 / 卸载；在线索引和撤销名单都要用程序内置的公钥验过 Ed25519 签名，命中撤销名单的插件会被停用并写明原因。也可以加第三方源，界面上一直标「第三方源 · 未验签」。正式的官方与社区插件库、投稿表单与审核工作流已独立维护在 `Qiuizi/qisland-plugins`。
 - **安装包**：除了两个 zip，还提供 `Qisland-<版本>-Setup.exe`（Inno Setup，中英文界面），不要管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland`，可选桌面快捷方式和开机自启，卸载时默认保留你的设置。
 
-已知限制：独立插件库 [`Qiuizi/qisland-plugins`](https://github.com/Qiuizi/qisland-plugins) 未推送上线前，插件市场默认使用内置离线快照目录；6 个官方插件只用离线样例数据测过，还没对真实接口长时间跑过；Setup.exe 的安装 / 升级 / 卸载、拖动编排和导入对话框还没逐项手动点验过，遇到问题欢迎提 Issue。
+已知限制：独立插件库 `Qiuizi/qisland-plugins` 未推送上线前，插件市场默认使用内置离线快照目录；6 个官方插件只用离线样例数据测过，还没对真实接口长时间跑过；Setup.exe 的安装 / 升级 / 卸载、拖动编排和导入对话框还没逐项手动点验过，遇到问题欢迎提 Issue。
 
 ## 看起来是这样
 
@@ -77,16 +77,16 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 **给开发者**
 - 「AI」页汇总 Claude Code、Codex、DeepSeek Harness、Gemini CLI、Cursor、Qwen Code、OpenCode 等会话的状态和耗时；跑完、出错、等你确认时胶囊会变。
-- 接入其他 AI 工具：托盘「接入其他 AI 工具」里逐个开启，每一个都先说明改哪个文件、改什么，你同意了才改；改前备份、记进「改动账本」，一键还原。
+- 接入其他 AI 工具：在「设置 → 接入其他软件 → 接入其他 AI 工具」里逐个开启，每一个都先说明改哪个文件、改什么，你同意了才改；改前备份、记进「改动账本」，一键还原。
 - 划词翻译（`Ctrl+Alt+T`）和问 AI（`Ctrl+Alt+K`），默认免 Key，也可以用自己的豆包、DeepSeek、Kimi、通义 Key 或本机 Ollama。
 
 **日常小事**
 - 麦克风 / 摄像头被占用时的橙点 / 绿点；微信、QQ、腾讯会议、钉钉、飞书、Teams、Zoom 通话时显示通话时长。
 - 音乐（系统媒体控制 SMTC）：封面、进度、歌词、切歌；通知里的验证码一键复制。
 - 天气、喝水 / 久坐、待办、剪贴板、倒计时、文件架等组件，开哪些、怎么排自己定；收起的胶囊可选显示 CPU / 内存 / 网速。
-- 磨砂玻璃、液态玻璃两套皮肤；可停在顶部、左侧或右侧，或者用极简模式只留一小段线。
+- 内置深色、白色、磨砂玻璃和液态玻璃四种主题。选中液态玻璃后，「玻璃背景」可选系统模糊、截屏模糊或不模糊。岛可停在顶部、左侧或右侧，极简模式下空闲时只留一小段线。
 
-托盘「岛上提示」里每一类都能单独关掉。
+在「设置 → 提示与显示 → 岛上提示」里，每一类提示都能单独关掉。
 
 ## 隐私与边界
 
@@ -116,18 +116,19 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 ZIP 解压到一个有写权限的文件夹（比如 `文档` 下），运行 `Qisland.exe`。有新版时岛上会提示。便携版按包类型更新，覆盖失败时会尝试恢复。安装版可由新版 Setup 接手，失败时会显示恢复结果。
 
-- Codex 审批：托盘 → Codex → 「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
+- Codex 审批：在「设置 → 接入其他软件 → Codex」开启「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。
 - Claude Code：自己运行 `scripts\install-claude-hooks.ps1`（WSL2 里用 `scripts/qisland-push`）。装了之后，等你确认时岛上会弹出提示，但不能在岛上审批。
 - 豆包、Trae、WorkBuddy 的系统通知不用装即接住；如需启用 **WorkBuddy 每日静默签到**，在「设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台」开启开关并绑定腾讯账号即可。
-- 卸载：先在托盘关掉开机自启（一个名为 Qisland 的计划任务），再删掉程序文件夹和 `%APPDATA%\Qisland\`。5.0 起用 Setup.exe 安装的，在「设置 → 应用」里卸载即可，会问你要不要一起删掉设置和数据。
+- 卸载：先在「设置 → 通用 → 常用」关掉「开机自启」（一个名为 Qisland 的计划任务），再删掉程序文件夹和 `%APPDATA%\Qisland\`。5.0 起用 Setup.exe 安装的，在「设置 → 应用」里卸载即可，会问你要不要一起删掉设置和数据。
 
 ## 用法
 
 - 鼠标移上去展开，移开收起；滚轮切换主页、组件、待办、剪贴板、文件架、AI。
-- `Ctrl+Alt+T` 翻译选中文字，`Ctrl+Alt+K` 问 AI；托盘「翻译与 AI」里可关掉或改快捷键、填 Key。
+- `Ctrl+Alt+T` 翻译选中文字，`Ctrl+Alt+K` 问 AI；在「设置 → AI 与效率 → 翻译、AI 与快捷键」里可关掉功能、改快捷键或填 Key。
 - `Ctrl+Alt+Q`：全屏时把岛叫回来，平时临时隐藏；也可以把鼠标推到岛正上方的屏幕顶边停一下。
-- 托盘右键：设置、导入课表、扫码登录、日历订阅、岛上提示开关、外观、停靠、动效、开机自启、改动账本。
+- 右键点击托盘图标打开「随手控制」，可快速切换点击穿透、极简模式和录屏隐藏，使用计时预设，或打开设置、检查更新和退出。左键双击直接打开设置。
+- 「随手控制 → 外观」有四种主题的预览卡，可调整停靠位置（顶部 / 左侧 / 右侧）、极简模式、12 小时制时钟、OLED 防烧屏和动效（完整 / 跟随系统 / 精简）。点「排布与组件…」可直达设置里的「布局与 DIY」。
 - 配置都是 `%APPDATA%\Qisland\` 下的纯文本（`todo.md`、`widgets.txt`、`countdown.txt` 等），可以直接改。
 - 天气地点写在 `weather.txt`（一行一个：地名 经度,纬度），留空就按网络位置自动判断；雨课堂如果用的是专属域名，写进 `yuketang-host.txt`。
 
@@ -164,7 +165,7 @@ curl -X DELETE http://127.0.0.1:9840/v1/island/push/build
 - 雨课堂、学习通改版时可能读不到作业，只影响这一项。
 - 学习通的页面结构如果识别不了，可能丢掉旧条目。
 - 划词时，同一进程在几毫秒内连续复制两次，可能被误判为选区。
-- 液态玻璃的边缘磨砂是几圈叠出来的近似渐变，做不出真正的折射；Win10 上玻璃退回定时截屏模糊，背后画面变化快时会稍有滞后。
+- 液态玻璃的边缘磨砂是几圈叠出来的近似渐变，做不出真正的折射；Win10 开启系统透明效果时，系统模糊会退回定时截屏模糊，背后画面变化快时会稍有滞后。
 - AI 额度（Claude Code / Cursor / Gemini CLI / Kimi Code）和邮箱验证码还没用真实账号验证过，遇到读不到或读错欢迎反馈。
 - WorkBuddy 静默签到已完成真实腾讯授权绑定与远端状态核对（返回当日已领 100 积分、重复提交 0 次），首次跨日无客户端进程时的定时静默领取尚待实测。
 - 只在少数几台机器上测过，遇到问题欢迎提 [Issue](https://github.com/Qiuizi/Qisland/issues)。

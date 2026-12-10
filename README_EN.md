@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.2.1-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.2.2-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -45,7 +45,7 @@ Qisland turns a small capsule at the top of your screen into a status bar for th
 
 ## New in 5.0: DIY, plugins and an installer
 
-See the [changelog](CHANGELOG.md) (Chinese) for details. Without any new config files the island looks the same as 4.3.
+See the [changelog](CHANGELOG.md) (Chinese) for details.
 
 <p align="center">
   <a href="https://qiuizi.github.io/Qisland/#film"><img src="docs/media/qisland-v5-poster.jpg" width="860" alt="Qisland 5.0 trailer (52 seconds, demo data)"></a>
@@ -53,12 +53,12 @@ See the [changelog](CHANGELOG.md) (Chinese) for details. Without any new config 
 
 [Watch the 5.0 trailer on the website](https://qiuizi.github.io/Qisland/#film).
 
-- **No-code DIY**: a "Layout & DIY" settings page to drag-arrange the collapsed capsule (idle and music layouts) and the widget page, with a live preview. `theme.json` theme packs only need the fields you want to change and are validated on import (colors, contrast, ranges); three official themes are included. Up to 12 quick-action buttons on the widget page.
+- **No-code DIY**: open Settings → Hints & Display (`提示与显示`) → Layout & DIY (`布局与 DIY`) to drag-arrange the collapsed capsule (idle and music layouts) and the widget page, with a live preview. `theme.json` theme packs only need the fields you want to change and are validated on import (colors, contrast, ranges); three official themes are included. Up to 12 quick-action buttons on the widget page.
 - **Two plugin tiers**: L2 safe cards are a single `plugin.json` and run no code — Qisland makes the requests itself, only to at most 3 declared public https domains. L3 advanced plugins keep the old process-plugin format: they run a local program with no sandbox and need a separate confirmation. If an update asks for more permissions the plugin is paused until you confirm again. Spec: [plugins/README.md](plugins/README.md).
-- **Plugin market**: an offline snapshot catalog of the 6 official plugins, 4 starter cards, and 3 themes (see [plugins/snapshot](plugins/snapshot/README.md)) with one-click install / apply / uninstall. Online indices and the revocation list must pass an Ed25519 signature check against the public key built into the app; revoked plugins are disabled with the reason shown. You can add third-party sources, always labelled "third-party · unverified". The standalone plugin registry, templates, submission forms, and review workflows live in [`Qiuizi/qisland-plugins`](https://github.com/Qiuizi/qisland-plugins).
+- **Plugin market**: an offline snapshot catalog of the 6 official plugins, 4 starter cards, and 3 themes (see [plugins/snapshot](plugins/snapshot/README.md)) with one-click install / apply / uninstall. Online indices and the revocation list must pass an Ed25519 signature check against the public key built into the app; revoked plugins are disabled with the reason shown. You can add third-party sources, always labelled "third-party · unverified". The standalone plugin registry, templates, submission forms, and review workflows live in `Qiuizi/qisland-plugins`.
 - **Installer**: alongside the two zips, a `Qisland-<version>-Setup.exe` (Inno Setup, English and Chinese UI) that needs no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default, offers a desktop shortcut and start-on-login, and keeps your settings on uninstall unless you choose otherwise.
 
-Known limitations: until [`Qiuizi/qisland-plugins`](https://github.com/Qiuizi/qisland-plugins) is published online, the market shows the built-in offline snapshot catalog by default; the 6 official plugins have only been tested with offline sample data, not run against the real APIs for long; installing / upgrading / uninstalling with Setup.exe, drag-and-drop arranging and the import dialogs have not all been clicked through by hand yet. Please open an issue if something breaks.
+Known limitations: until `Qiuizi/qisland-plugins` is published online, the market shows the built-in offline snapshot catalog by default; the 6 official plugins have only been tested with offline sample data, not run against the real APIs for long; installing / upgrading / uninstalling with Setup.exe, drag-and-drop arranging and the import dialogs have not all been clicked through by hand yet. Please open an issue if something breaks.
 
 ## Screenshots
 
@@ -76,7 +76,7 @@ All screenshots are rendered by the app's own `--snapshot` mode with demo data �
 
 **For developers** — an "AI" page that tracks Claude Code, Codex, DeepSeek Harness, Gemini CLI, Cursor, Qwen Code, OpenCode sessions; opt-in integrations that explain exactly which file they change, back it up first and can be undone from the change ledger; selection translation (`Ctrl+Alt+T`) and ask-AI (`Ctrl+Alt+K`) with no key by default or your own key / local Ollama.
 
-**Everyday** — mic / camera in-use dots; call duration for WeChat, QQ, Tencent Meeting, DingTalk, Feishu, Teams, Zoom; music via the system media controls (cover, progress, lyrics, skip); weather, hydration / sitting reminders, to-dos, clipboard, countdowns, file shelf; optional CPU / memory / network on the collapsed capsule; frosted and liquid glass skins; dock to the top, left or right.
+**Everyday** — mic / camera in-use dots; call duration for WeChat, QQ, Tencent Meeting, DingTalk, Feishu, Teams, Zoom; music via the system media controls (cover, progress, lyrics, skip); weather, hydration / sitting reminders, to-dos, clipboard, countdowns, file shelf; optional CPU / memory / network on the collapsed capsule. Choose from dark, white, frosted glass and liquid glass themes. Liquid glass has a Glass Background (`玻璃背景`) option for system blur, screenshot blur or no blur. Dock to the top, left or right, or turn on minimal mode to leave a short line when idle.
 
 ## Privacy
 
@@ -102,11 +102,16 @@ Windows 10 or 11 (x64). Pick one of three assets from the [latest release](https
 
 Extract a ZIP to a writable folder and run `Qisland.exe`. The island notifies you when an update is available. Portable editions use an update package of the same type and attempt recovery if the update fails. An installed edition can hand off to Setup, which reports the recovery outcome on failure.
 
-- Codex approval: tray → Codex → "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
+- Codex approval: open Settings → Integrations (`接入其他软件`) → Codex and turn on "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).
 - Claude Code: run `scripts\install-claude-hooks.ps1` yourself (`scripts/qisland-push` inside WSL2). You'll get a "waiting for you" notice on the island, but approvals stay in the terminal.
 - Doubao, Trae and WorkBuddy notifications work out of the box; for WorkBuddy silent daily check-in, opt in under Settings → Integrations (`接入其他软件`) → WorkBuddy 每日签到 → 静默后台.
-- Uninstall: turn off start-on-login in the tray (a scheduled task named Qisland), then delete the app folder and `%APPDATA%\Qisland\`. From 5.0, if you installed with Setup.exe, uninstall it from Windows Settings → Apps; it asks whether to remove your settings and data too.
+- Uninstall: turn off start-on-login under Settings → General (`通用`) → Common (`常用`) (a scheduled task named Qisland), then delete the app folder and `%APPDATA%\Qisland\`. From 5.0, if you installed with Setup.exe, uninstall it from Windows Settings → Apps; it asks whether to remove your settings and data too.
+
+## Tray controls
+
+- Right-click the tray icon to open Quick Controls (`随手控制`). Use the quick switches for click-through, minimal mode and hiding from screen capture. The panel also has timer presets and buttons for Settings, Check for Updates and Quit. Double-click the tray icon with the left button to open Settings directly.
+- In Quick Controls → Appearance (`外观`), preview the four themes, choose a dock position (top / left / right), and adjust minimal mode, the 12-hour clock, OLED burn-in protection and motion (Full / Follow system / Reduced). Layout & Widgets (`排布与组件…`) opens Layout & DIY in Settings.
 
 ## Island API
 
