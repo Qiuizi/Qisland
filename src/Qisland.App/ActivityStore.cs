@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using Qisland.Core;
 
@@ -13,8 +14,24 @@ public sealed class ActivityStore
 {
     private readonly Dictionary<string, LiveActivity> _items = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskWatchItem> _tasks = new(StringComparer.Ordinal);
+    private readonly string? _infoStationSeenPath;
+    private IReadOnlyList<string> _infoStationSeen = [];
     public event Action? Changed;
     public event Action<IslandActivity>? AgentActivity;
+
+    public ActivityStore(string? infoStationSeenPath = null)
+    {
+        _infoStationSeenPath = infoStationSeenPath;
+        if (infoStationSeenPath == null || !File.Exists(infoStationSeenPath)) return;
+        try
+        {
+            _infoStationSeen = InfoStationSeen.Recent(JsonSerializer.Deserialize<string[]>(File.ReadAllText(infoStationSeenPath)) ?? []);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            App.Log("信息站：读取已看记录失败");
+        }
+    }
 
     /// <summary>内部代码用 PushDraft 写一条（演示数据等）。外部入口必须走 <see cref="UpsertExternal(PushDraft, double?)"/>。</summary>
     public void Upsert(PushDraft d, double? progress = null)
@@ -70,7 +87,7 @@ public sealed class ActivityStore
         var kind = d.Type switch
         {
             "error" => ActivityKind.Error,
-            "warning" => d.Priority == "high" ? ActivityKind.WaitingApproval : ActivityKind.Warning,
+            "warning" => ActivityKind.Warning,
             "success" or "done" => ActivityKind.Done,
             "approval" or "waiting" => ActivityKind.WaitingApproval,
             "progress" or "running" => ActivityKind.Running,
@@ -90,6 +107,7 @@ public sealed class ActivityStore
 
     private void UpsertCore(IslandActivity a, bool sticky, double? progress, bool quiet, bool isExternal)
     {
+        if (!InfoStationSeen.Allows(_infoStationSeen, a.Dispatch ?? a.Source, a.Id)) return;
         var isNew = !_items.TryGetValue(a.Id, out var live);
         live ??= new LiveActivity { Id = a.Id };
         var changed = ActivityMerge.Apply(live, a, isNew, sticky, progress, quiet, DateTime.Now);
@@ -152,6 +170,7 @@ public sealed class ActivityStore
         var dirty = false;
         foreach (var a in snapshot)
         {
+            if (!InfoStationSeen.Allows(_infoStationSeen, a.Dispatch ?? a.Source, a.Id)) continue;
             keep.Add(a.Id);
             var had = _items.TryGetValue(a.Id, out var old);
             var sig = had ? old!.Title + "\u0001" + old.Body + "\u0001" + old.Kind : null;
@@ -173,6 +192,30 @@ public sealed class ActivityStore
         var h = Changed;
         Changed = null;
         try { Upsert(a, sticky, quiet: quiet); } finally { Changed = h; }
+    }
+
+    public void Consume(LiveActivity activity)
+    {
+        var tracked = InfoStationSeen.Tracks(activity.Dispatch, activity.Id);
+        if (tracked) _infoStationSeen = InfoStationSeen.Recent(_infoStationSeen.Prepend(activity.Id));
+        Remove(activity.Id);
+        if (tracked) SaveInfoStationSeen();
+    }
+
+    public IReadOnlyList<string> PruneInfoStationSeen(string prefix, IReadOnlySet<string> present)
+    {
+        var remaining = InfoStationSeen.Prune(_infoStationSeen, prefix, present);
+        if (remaining.Count == _infoStationSeen.Count) return [];
+        var retired = _infoStationSeen.Except(remaining, StringComparer.Ordinal).ToList();
+        _infoStationSeen = remaining;
+        SaveInfoStationSeen();
+        return retired;
+    }
+
+    private void SaveInfoStationSeen()
+    {
+        if (_infoStationSeenPath != null && !AtomicFile.TryWrite(_infoStationSeenPath, JsonSerializer.SerializeToUtf8Bytes(_infoStationSeen), out _))
+            App.Log("信息站：保存已看记录失败");
     }
 
     public bool Remove(string id, bool notify = true)

@@ -35,7 +35,7 @@ public sealed record IslandActivity(
     //   快照型来源（日程、课表…）和复用同一 id 的提醒都该用它；Agent 会话这类逐步补全信息的事件不用。
     // ExactDuration：调用方明确给了时长（Island API 的 duration_seconds），运行中的卡片也按它过期，不再至少挂 10 分钟。
 
-    // AppId：点这一条时用来找软件的线索——系统通知的 AppUserModelId，或「cwd:目录」（命令行 Agent 跑在哪个终端 / 编辑器里）。只在内存里，不落盘、不写日志。
+    // AppId：点这一条时用来找软件的线索——AUMID、命令行 Agent 的 cwd:目录、任务栏闪烁的 hwnd:0x… 。只在内存里，不落盘、不写日志。
 
     /// <summary>点这一条时优先打开的链接（http(s) / codex:// 等）；只接受白名单里的协议。</summary>
     public static string? SafeUri(string? uri)
@@ -101,7 +101,7 @@ public static class PushMapping
         var (type, priority) = activity.Kind switch
         {
             ActivityKind.Error => ("error", "high"),
-            ActivityKind.WaitingApproval => ("warning", "high"),
+            ActivityKind.WaitingApproval => ("approval", "high"),
             ActivityKind.Warning => ("warning", activity.Priority >= 70 ? "high" : "normal"),
             ActivityKind.Done => ("success", "low"),
             ActivityKind.Running => ("info", "normal"),

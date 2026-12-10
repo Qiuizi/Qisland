@@ -30,14 +30,16 @@ public static class DebugJumpTarget
 
     private static string ResolvePlan(LiveActivity activity)
     {
-        var plan = JumpPlan.For(activity.Dispatch, activity.OpenUri, activity.AppId, Launcher.CanOpen(activity.Dispatch));
+        var plan = Launcher.Plan(activity);
         if (plan.Count == 0) return $"没有跳转目标：{activity.Id}";
         var steps = plan.Select(step => step switch
         {
             JumpStep.Uri => "直达链接",
-            JumpStep.WeChat => "微信窗口 / weixin:// / 快捷键",
+            JumpStep.ChatWindowHandle => "任务栏闪烁窗口（校验句柄和进程）",
+            JumpStep.ChatWindowTitle => "与通知同标题的会话窗口",
+            JumpStep.WeChat => "微信主窗口优先 / weixin:// / 快捷键",
             JumpStep.App => "来源软件",
-            JumpStep.Aumid => "按 AUMID 激活",
+            JumpStep.Aumid => "按 AUMID 匹配窗口（含通知标题优先）或激活应用",
             JumpStep.Terminal => "终端 / 编辑器",
             JumpStep.Calendar => "系统日历",
             _ => step.ToString(),

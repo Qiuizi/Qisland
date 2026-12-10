@@ -14,7 +14,7 @@ public sealed partial class App : Application
     public const int DefaultPort = 9840;
     public static int Port { get; private set; } = DefaultPort;
     private static App? _self;
-    private readonly ActivityStore _store = new();
+    private readonly ActivityStore _store = new(Path.Combine(DataDir, "infostation-seen.txt"));
     private IslandWindow? _window;
     private ApiServer? _api;
     private bool _apiReady; // 只有 Start() 成功后才为 true：监听失败时绝不让宿主把 Token 发给占端口的陌生进程

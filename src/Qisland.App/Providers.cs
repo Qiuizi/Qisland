@@ -170,7 +170,7 @@ public sealed class MessengerFlash : IDisposable
         // 已经有带正文的通知就不再叠一条“有新消息”
         if (_store.Ranked().Any(a => a.Dispatch == source && !a.Id.EndsWith(":flash", StringComparison.Ordinal))) return;
         _store.Upsert(new IslandActivity(source + ":flash", source, source == "wechat" ? "微信有新消息" : "QQ 有新消息",
-            "点一下打开", ActivityKind.Info, 74, DurationSeconds: 30 * 60, ResetTtl: false));
+            "点一下打开", ActivityKind.Info, 74, DurationSeconds: 30 * 60, ResetTtl: false, AppId: $"hwnd:0x{win.ToInt64():X}"));
     }
 
     /// <summary>每秒调用：前台切到了微信/QQ，就当你已经看了。</summary>
@@ -230,6 +230,7 @@ public sealed class HarnessWatcher
 /// <summary>信息监控站：截止 3 天内的常驻；新出现的高分资讯和每日简报只提醒一次。</summary>
 public sealed class InfoStationWatcher
 {
+    private const int FeaturedLimit = 8;
     private readonly ActivityStore _store;
     private readonly HttpClient _http;
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
@@ -256,14 +257,20 @@ public sealed class InfoStationWatcher
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var deadlines = await _http.GetStringAsync(BaseUrl + "/api/deadlines?horizon=7", cts.Token);
-        var dl = InfoStationProvider.ReadDeadlines(deadlines)
+        var dl = InfoStationProvider.ReadDeadlines(deadlines, out var deadlineIds)
             .Where(a => a.Priority >= 72) // 3 天内
             .Select(a => a with { Kind = a.Priority >= 84 ? ActivityKind.Warning : ActivityKind.Info, Priority = Math.Min(a.Priority, 70) })
             .ToList();
-        _store.ReplaceSource("info-deadline", dl.Select(a => a with { Source = "info-deadline" }), sticky: true, quiet: true); // 几天后的截止不占胶囊，展开能看到
+        if (deadlineIds != null)
+        {
+            _store.PruneInfoStationSeen(InfoStationSeen.DeadlinePrefix, deadlineIds);
+            _store.ReplaceSource("info-deadline", dl.Select(a => a with { Source = "info-deadline" }), sticky: true, quiet: true); // 几天后的截止不占胶囊，展开能看到
+        }
 
-        var items = await _http.GetStringAsync(BaseUrl + "/api/items?view=featured&sort=score&read=unread&limit=8", cts.Token);
-        foreach (var a in InfoStationProvider.ReadItems(items, 80))
+        var items = await _http.GetStringAsync(BaseUrl + "/api/items?view=featured&sort=score&read=unread&limit=" + FeaturedLimit, cts.Token);
+        var featured = InfoStationProvider.ReadItems(items, 80, out var featuredIds, FeaturedLimit);
+        if (featuredIds != null) _seen.ExceptWith(_store.PruneInfoStationSeen(InfoStationSeen.ItemPrefix, featuredIds));
+        foreach (var a in featured)
         {
             if (!_seen.Add(a.Id) || !_primed) continue;
             _store.Upsert(a with { DurationSeconds = 10 * 60 });
@@ -272,7 +279,10 @@ public sealed class InfoStationWatcher
         var brief = await _http.GetStringAsync(BaseUrl + "/api/briefs/today?refresh=false", cts.Token);
         // 简报每天只提醒一次，但不要求“在 Qisland 运行期间才生成”：早上 0 点生成、9 点开机也要提醒。
         // 已提醒过的日期记在文件里，重启不会重复弹。
-        if (InfoStationProvider.ReadBrief(brief, DateOnly.FromDateTime(DateTime.Now)) is { } b && _seen.Add(b.Id) && BriefShown() != b.Id)
+        var b = InfoStationProvider.ReadBrief(brief, DateOnly.FromDateTime(DateTime.Now), out var briefId);
+        if (briefId != null)
+            _seen.ExceptWith(_store.PruneInfoStationSeen(InfoStationSeen.BriefPrefix, new HashSet<string>(StringComparer.Ordinal) { briefId }));
+        if (b != null && _seen.Add(b.Id) && BriefShown() != b.Id)
         {
             _store.Upsert(b with { DurationSeconds = 10 * 60 });
             try { File.WriteAllText(BriefFile, b.Id); } catch { }

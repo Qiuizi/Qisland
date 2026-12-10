@@ -120,19 +120,23 @@ internal static class AppJump
     }
 
     /// <summary>按 AUMID 找已开着的窗口切过去；没有就让系统激活这个应用（商店应用走激活管理器，其它走 shell:AppsFolder）。</summary>
-    public static bool Aumid(string aumid, string label)
+    public static bool Aumid(string aumid, string label, string? title = null)
     {
         if (string.IsNullOrWhiteSpace(aumid)) return false;
         var wins = Windows();
         var exe = ExeName(aumid);
-        var hit = wins.FirstOrDefault(w => string.Equals(WindowAumid(w.H), aumid, StringComparison.OrdinalIgnoreCase))
-                  ?? wins.FirstOrDefault(w => string.Equals(ProcessAumid(w.Pid), aumid, StringComparison.OrdinalIgnoreCase))
-                  ?? (exe.Length > 0 ? wins.FirstOrDefault(w => string.Equals(w.Process, exe, StringComparison.OrdinalIgnoreCase)) : null);
+        Win? Find(IEnumerable<Win> candidates) =>
+            candidates.FirstOrDefault(w => string.Equals(WindowAumid(w.H), aumid, StringComparison.OrdinalIgnoreCase))
+            ?? candidates.FirstOrDefault(w => string.Equals(ProcessAumid(w.Pid), aumid, StringComparison.OrdinalIgnoreCase))
+            ?? (exe.Length > 0 ? candidates.FirstOrDefault(w => string.Equals(w.Process, exe, StringComparison.OrdinalIgnoreCase)) : null);
+        var preferred = string.IsNullOrWhiteSpace(title) ? null :
+            Find(wins.Where(w => w.Title.Contains(title, StringComparison.OrdinalIgnoreCase)));
+        var hit = preferred ?? Find(wins);
         if (hit != null)
         {
             Launcher.UnlockForeground();
             var ok = Launcher.ForceForeground(hit.H);
-            App.Log($"跳转 {label}: AUMID 窗口（{hit.Process}）→ {(ok ? "到前台" : "已显示，前台被系统拦下")}");
+            App.Log($"跳转 {label}: AUMID 窗口（{hit.Process}{(preferred != null ? "，标题匹配" : "")}）→ {(ok ? "到前台" : "已显示，前台被系统拦下")}");
             return true;
         }
         if (Launcher.DryRun) { App.Log($"  （只解析）{label} 没有开着的窗口，会让系统激活 AUMID"); return true; }

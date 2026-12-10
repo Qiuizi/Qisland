@@ -41,26 +41,30 @@ public sealed class InfoStationProvider : IActivityProvider
         => Enabled ? ActivityPriority.Rank(_items).Take(6).ToList() : Array.Empty<IslandActivity>();
 
     public static IReadOnlyList<IslandActivity> ReadItems(string json, int minScore)
+        => ReadItems(json, minScore, out _);
+
+    public static IReadOnlyList<IslandActivity> ReadItems(string json, int minScore, out IReadOnlySet<string>? presentIds, int limit = int.MaxValue)
     {
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        var array = root.ValueKind == JsonValueKind.Array
-            ? root
-            : root.TryGetProperty("items", out var items) ? items : default;
+        var array = ReadArray(doc.RootElement, "items");
+        // 满页时，没返回的资讯可能只是排到了下一页。
+        var present = array.ValueKind == JsonValueKind.Array && array.GetArrayLength() < limit ? new HashSet<string>(StringComparer.Ordinal) : null;
+        presentIds = present;
         if (array.ValueKind != JsonValueKind.Array) return Array.Empty<IslandActivity>();
         var list = new List<IslandActivity>();
         foreach (var item in array.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
-            if (Flag(item, "is_read")) continue;
-            var score = Number(item, "score") ?? Number(item, "rank_score") ?? 0;
-            if (score < minScore) continue;
             var id = First(item, "id");
             var title = First(item, "title");
-            if (title.Length == 0) continue;
+            var activityId = InfoStationSeen.ItemPrefix + (id.Length == 0 ? title : id);
+            if (id.Length > 0 || title.Length > 0) present?.Add(activityId);
+            if (Flag(item, "is_read")) continue;
+            var score = Number(item, "score") ?? Number(item, "rank_score") ?? 0;
+            if (score < minScore || title.Length == 0) continue;
             var source = First(item, "source_name", "source");
             list.Add(new IslandActivity(
-                Id: "info:item:" + (id.Length == 0 ? title : id),
+                Id: activityId,
                 Source: "info-station",
                 Title: title,
                 Body: Join(source, First(item, "summary"), score.ToString("0", CultureInfo.InvariantCulture) + " 分"),
@@ -68,55 +72,66 @@ public sealed class InfoStationProvider : IActivityProvider
                 Priority: score >= 90 ? 62 : 48,
                 DurationSeconds: 180,
                 ResetTtl: true,
-                OpenUri: IslandActivity.SafeUri(First(item, "url", "link"))));
+                OpenUri: ReadLink(item)));
         }
         return list;
     }
 
     public static IslandActivity? ReadBrief(string json, DateOnly today)
+        => ReadBrief(json, today, out _);
+
+    public static IslandActivity? ReadBrief(string json, DateOnly today, out string? observedId)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
+        observedId = root.ValueKind == JsonValueKind.Null ? "" : null;
         if (root.ValueKind != JsonValueKind.Object) return null;
         var dateText = First(root, "date");
         var generated = First(root, "generated_at", "created_at");
         var day = dateText.Length >= 10 ? dateText[..10] : generated.Length >= 10 ? generated[..10] : "";
+        if (DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            observedId = InfoStationSeen.BriefPrefix + day;
         if (!string.Equals(day, today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal))
             return null;
         var greeting = First(root, "greeting");
         if (greeting.Length == 0) greeting = "今日简报已生成";
         return new IslandActivity(
-            Id: "info:brief:" + day,
+            Id: InfoStationSeen.BriefPrefix + day,
             Source: "info-station",
             Title: "每日简报已就绪",
             Body: greeting,
             Kind: ActivityKind.Info,
             Priority: 36,
             DurationSeconds: 240,
-            ResetTtl: true);
+            ResetTtl: true,
+            OpenUri: ReadLink(root));
     }
 
     public static IReadOnlyList<IslandActivity> ReadDeadlines(string json)
+        => ReadDeadlines(json, out _);
+
+    public static IReadOnlyList<IslandActivity> ReadDeadlines(string json, out IReadOnlySet<string>? presentIds)
     {
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        var array = root.ValueKind == JsonValueKind.Array
-            ? root
-            : root.TryGetProperty("deadlines", out var items) ? items : default;
+        var array = ReadArray(doc.RootElement, "deadlines");
+        presentIds = null;
         if (array.ValueKind != JsonValueKind.Array) return Array.Empty<IslandActivity>();
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        presentIds = present;
         var list = new List<IslandActivity>();
         foreach (var item in array.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) continue;
             var days = Number(item, "days_left");
-            if (days is > 7) continue;
             var title = First(item, "title");
-            if (title.Length == 0) continue;
             var id = First(item, "id");
+            var activityId = InfoStationSeen.DeadlinePrefix + (id.Length == 0 ? title : id);
+            if (id.Length > 0 || title.Length > 0) present.Add(activityId);
+            if (days is > 7 || title.Length == 0) continue;
             var left = days is null ? "" : days <= 1 ? "今天或明天" : $"{days:0.#} 天后";
             var priority = days is null ? 44 : days <= 1 ? 84 : days <= 3 ? 72 : 46;
             list.Add(new IslandActivity(
-                Id: "info:deadline:" + (id.Length == 0 ? title : id),
+                Id: activityId,
                 Source: "info-station",
                 Title: title,
                 Body: Join(First(item, "source_name"), left, First(item, "deadline_note")),
@@ -124,10 +139,15 @@ public sealed class InfoStationProvider : IActivityProvider
                 Priority: priority,
                 DurationSeconds: 300,
                 ResetTtl: true,
-                OpenUri: IslandActivity.SafeUri(First(item, "url", "link"))));
+                OpenUri: ReadLink(item)));
         }
         return list;
     }
+
+    private static JsonElement ReadArray(JsonElement root, string key) => root.ValueKind == JsonValueKind.Array
+        ? root : root.ValueKind == JsonValueKind.Object && root.TryGetProperty(key, out var array) ? array : default;
+
+    private static string? ReadLink(JsonElement item) => IslandActivity.SafeUri(First(item, "url", "link", "open_url"));
 
     private static string Join(params string[] parts)
         => string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));

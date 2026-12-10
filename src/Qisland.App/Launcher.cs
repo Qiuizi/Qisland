@@ -13,10 +13,12 @@ public static class Launcher
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int capacity);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -37,14 +39,14 @@ public static class Launcher
 
     /// <summary>Hotkey：软件自带的「显示主窗口」快捷键（微信 Ctrl+Alt+W、QQ Ctrl+Alt+Z）。
     /// 这类软件在运行时绝不能再启动一次 exe：微信 4.x 支持多开，会弹出一个新的登录窗口。</summary>
-    private sealed record Target(string[] Processes, string[] Exes, string? Lnk = null, string? Shell = null, byte Hotkey = 0, string? MainTitle = null, string? Scheme = null);
+    private sealed record Target(string[] Processes, string[] Exes, string? Lnk = null, string? Shell = null, byte Hotkey = 0, IReadOnlyList<string>? MainTitles = null, string? Scheme = null);
 
     private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
     private static Target? For(string source) => source switch
     {
-        "wechat" => new(["Weixin", "WeChat"], [@"C:\Program Files\Tencent\Weixin\Weixin.exe"], "微信", null, (byte)'W', "微信"),
-        "qq" => new(["QQ"], [@"D:\Program Files\Tencent\QQNT\QQ.exe"], "QQ", null, (byte)'Z', "QQ"),
+        "wechat" => new(["Weixin", "WeChat"], [@"C:\Program Files\Tencent\Weixin\Weixin.exe"], "微信", null, (byte)'W', JumpPlan.WeChatMainTitles),
+        "qq" => new(["QQ"], [@"D:\Program Files\Tencent\QQNT\QQ.exe"], "QQ", null, (byte)'Z', JumpPlan.QqMainTitles),
         "deepseek-harness" or "deepseek" => new(["DeepSeek Harness"], [@"D:\Program Files (x86)\DSH\DeepSeek Harness.exe"], "DeepSeek Harness"),
         "doubao" => new(["Doubao", "doubao"], [Path.Combine(Local, "Doubao", "Application", "Doubao.exe")], "豆包"),
         "trae" => new(["Trae", "Trae CN"], [Path.Combine(Local, "Programs", "Trae", "Trae.exe"), Path.Combine(Local, "Programs", "Trae CN", "Trae CN.exe")], "Trae"),
@@ -115,16 +117,18 @@ public static class Launcher
     /// </summary>
     public static bool Open(LiveActivity a)
     {
-        var plan = JumpPlan.For(a.Dispatch, a.OpenUri, a.AppId, CanOpen(a.Dispatch));
+        var plan = Plan(a);
         App.Log($"跳转 {a.Id}: 计划 {string.Join(" → ", plan)}");
         foreach (var step in plan)
         {
             var ok = step switch
             {
                 JumpStep.Uri => OpenUri(a.OpenUri!, a.Dispatch),
+                JumpStep.ChatWindowHandle => FocusChatHandle(a.Dispatch, a.AppId),
+                JumpStep.ChatWindowTitle => Focus(For(a.Dispatch)!, a.Dispatch, a.Title),
                 JumpStep.WeChat => OpenWeChat(),
                 JumpStep.App => Open(a.Dispatch),
-                JumpStep.Aumid => AppJump.Aumid(a.AppId!, a.Dispatch),
+                JumpStep.Aumid => AppJump.Aumid(a.AppId!, a.Dispatch, a.Title),
                 JumpStep.Terminal => AppJump.Terminal(a.AppId, a.Dispatch),
                 JumpStep.Calendar => OpenCalendarApp(),
                 _ => false,
@@ -136,7 +140,10 @@ public static class Launcher
     }
 
     /// <summary>这一条点了能跳到某个软件 / 页面。</summary>
-    public static bool CanJump(LiveActivity a) => JumpPlan.For(a.Dispatch, a.OpenUri, a.AppId, CanOpen(a.Dispatch)).Count > 0;
+    public static bool CanJump(LiveActivity a) => Plan(a).Count > 0;
+
+    internal static IReadOnlyList<JumpStep> Plan(LiveActivity a) =>
+        JumpPlan.For(a.Dispatch, a.OpenUri, a.AppId, CanOpen(a.Dispatch), a.Title);
 
     /// <summary>正在放的歌 / 视频：浏览器先找标题含这个视频名的窗口，再按会话的 AUMID 找播放器窗口，最后按来源切 / 启动。</summary>
     public static bool OpenMedia(MediaState m)
@@ -288,32 +295,48 @@ public static class Launcher
     }
 
     /// <summary>只认「可见、有标题、有面积」的顶层窗口；缩在托盘里的隐藏窗口返回 false，交给重新启动处理。</summary>
-    private static bool Focus(Target t, string source = "")
+    private static bool Focus(Target t, string source, string? exactTitle = null)
     {
-        var pids = new HashSet<uint>();
-        foreach (var name in t.Processes)
-            foreach (var p in Process.GetProcessesByName(name)) { using (p) pids.Add((uint)p.Id); }
-        if (pids.Count == 0) return false;
+        if (!Running(t, out var pids)) return false;
 
-        IntPtr best = IntPtr.Zero; long bestArea = 0;
+        var handles = new List<IntPtr>();
+        var windows = new List<(string title, long area, bool iconic)>();
         EnumWindows((h, _) =>
         {
             GetWindowThreadProcessId(h, out var pid);
-            if (!pids.Contains(pid) || !IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero || GetWindowTextLength(h) == 0) return true;
+            var iconic = IsIconic(h);
+            if (!pids.Contains(pid) || !IsWindowVisible(h) && !iconic || exactTitle == null && GetWindow(h, 4) != IntPtr.Zero) return true;
+            var length = GetWindowTextLength(h);
+            if (length == 0) return true;
+            var title = new StringBuilder(length + 1);
+            if (GetWindowText(h, title, title.Capacity) == 0) return true;
             GetWindowRect(h, out var r);
             long area = (long)(r.R - r.L) * (r.B - r.T);
-            if (IsIconic(h)) area = Math.Max(area, 1);
-            if (area > bestArea) { bestArea = area; best = h; }
+            handles.Add(h);
+            windows.Add((title.ToString(), area, iconic));
             return true;
         }, IntPtr.Zero);
-        if (best == IntPtr.Zero || bestArea < 40_000 && !IsIconic(best)) return false;
+        var best = JumpPlan.PickWindow(windows, t.MainTitles ?? [], exactTitle, strict: exactTitle != null);
+        if (best < 0 || !IsWindow(handles[best])) return false;
 
-        if (!ForceForeground(best)) App.Log($"打开 {source}: 窗口已显示，但系统没让它到前台");
+        var ok = ForceForeground(handles[best], allowAltUnlock: exactTitle == null);
+        if (exactTitle != null) App.Log($"跳转 {source}: 通知标题匹配的窗口 → {(ok ? "到前台" : "前台被系统拦下")}");
+        else if (!ok) App.Log($"打开 {source}: 窗口已显示，但系统没让它到前台");
+        return true;
+    }
+
+    private static bool FocusChatHandle(string source, string? appId)
+    {
+        if (!JumpPlan.TryWindowHandle(appId, out var h) || !IsWindow(h) || !(IsWindowVisible(h) || IsIconic(h))) return false;
+        GetWindowThreadProcessId(h, out var pid);
+        if (!Running(For(source)!, out var pids) || !pids.Contains(pid)) return false;
+        var ok = ForceForeground(h, allowAltUnlock: false);
+        App.Log($"跳转 {source}: 任务栏闪烁窗口 → {(ok ? "到前台" : "前台被系统拦下")}");
         return true;
     }
 
     /// <summary>把窗口切到前台：先走正常路径；被前台锁拦下时临时挂到前台线程的输入队列上再切一次。</summary>
-    public static bool ForceForeground(IntPtr h)
+    public static bool ForceForeground(IntPtr h, bool allowAltUnlock = true)
     {
         if (DryRun)
         {
@@ -328,9 +351,12 @@ public static class Launcher
         SetForegroundWindow(h);
         if (GetForegroundWindow() == h) return true;
         // Win11 前台锁：再合成一次 Alt 解锁后重试
-        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
-        SetForegroundWindow(h);
-        if (GetForegroundWindow() == h) return true;
+        if (allowAltUnlock)
+        {
+            keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+            SetForegroundWindow(h);
+            if (GetForegroundWindow() == h) return true;
+        }
         var fg = GetForegroundWindow();
         var fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
         var me = GetCurrentThreadId();
@@ -369,7 +395,7 @@ public static class Launcher
         // 微信 4.x 是 Qt 窗口：强行 ShowWindow 隐藏的主窗口会白屏，这一步只给 QQ
         if (source == "wechat") { App.Log("打开 wechat: 没叫出主窗口，请从托盘打开微信"); return; }
         var h = IntPtr.Zero;
-        while ((h = FindWindowEx(IntPtr.Zero, h, null, t.MainTitle)) != IntPtr.Zero)
+        while ((h = FindWindowEx(IntPtr.Zero, h, null, t.MainTitles?[0])) != IntPtr.Zero)
         {
             GetWindowThreadProcessId(h, out var pid);
             if (!pids.Contains(pid)) continue;

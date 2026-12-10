@@ -113,7 +113,7 @@ public static class QislandIngest
                 return new[]
                 {
                     new IslandActivity(chat + ":" + decision.Title, chat, decision.Title, decision.Body,
-                        ActivityKind.Info, 75, DurationSeconds: 8, ResetTtl: true),
+                        ActivityKind.Info, 75, DurationSeconds: 8, ResetTtl: true, OpenUri: PushParser.ReadOpenUri(payload)),
                 };
             }
             case Shape.Hook:
@@ -180,7 +180,7 @@ public static class QislandIngest
         return new IslandActivity(ExternalActivity.Namespace(id), Text(root, "source").Length == 0 ? "push" : Text(root, "source"),
             Text(root, "title"), Text(root, "body"), ActivityKind.Info, 40,
             DurationSeconds: 30, ResetTtl: true,
-            OpenUri: IslandActivity.SafeUri(Text(root, "open_uri").Length > 0 ? Text(root, "open_uri") : Text(root, "url")),
+            OpenUri: PushParser.ReadOpenUri(root),
             AppId: Text(root, "app_id").Length > 0 ? Text(root, "app_id") : null,
             Dispatch: ExternalActivity.PushDispatch);
     }

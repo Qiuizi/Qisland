@@ -62,11 +62,19 @@ public static class PushParser
                 // 调用方明确给了时长：进度卡也按它来，不再抬到 600 秒
                 DurationExplicit = duration != null,
                 ResetTtl = true,
-                OpenUri = S("open_uri").Length > 0 ? S("open_uri") : S("url"),
+                OpenUri = ReadOpenUri(r),
             };
             return true;
         }
         catch (JsonException) { error = InboxDecoded.NotJsonError; return false; }
+    }
+
+    internal static string? ReadOpenUri(JsonElement root)
+    {
+        foreach (var key in new[] { "open_uri", "open_url", "url" })
+            if (root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String &&
+                IslandActivity.SafeUri(value.GetString()) is { } uri) return uri;
+        return null;
     }
 
     private static bool Int(JsonElement v, out int x)

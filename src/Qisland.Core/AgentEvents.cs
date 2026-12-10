@@ -94,7 +94,7 @@ public static class AgentEventParser
             Subtitle: subtitle,
             DurationSeconds: seconds,
             ResetTtl: kind is ActivityKind.Done or ActivityKind.Error,
-            OpenUri: IslandActivity.SafeUri(FirstString(root, "open_uri", "openUri", "url"))
+            OpenUri: IslandActivity.SafeUri(FirstString(root, "open_uri", "openUri", "open_url", "url"))
                      ?? (source == "codex" && Guid.TryParse(session, out _) ? "codex://threads/" + session : null),
             AppId: string.IsNullOrWhiteSpace(cwd) ? null : "cwd:" + cwd.Trim());
     }

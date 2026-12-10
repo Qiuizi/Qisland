@@ -16,6 +16,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Qisland.App;
 using Qisland.Core;
+using ActivityKind = Qisland.Core.ActivityKind;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using ComboBox = System.Windows.Controls.ComboBox;
@@ -59,6 +60,7 @@ internal static class Program
         Run("Updater security & lifecycle: SHA-256, size/zip limits, withdrawal, skip & race", () => VerifyUpdaterSecurityAndNotifications());
         Run("PluginHost swap rollback, crash recovery, legacy backup exclusion & receipt consistency", () => VerifyPluginSwapRollbackAndRecovery());
         Run("TrayControls & SettingsWindow: light/dark swatches, focus, single-page tray, DPI & opaque text", () => VerifyTrayControlsAndSettingsDpi());
+        Run("Activity click: consumed snapshots, push warnings and dry-run jump plans", VerifyActivityClickIntegration);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -85,6 +87,45 @@ internal static class Program
     private static void Assert(bool cond, string msg)
     {
         if (!cond) throw new InvalidOperationException("Assertion failed: " + msg);
+    }
+
+    private static void VerifyActivityClickIntegration()
+    {
+        var store = new ActivityStore();
+        const string id = "info:deadline:1";
+        var deadline = new IslandActivity(id, "info-deadline", "示例截止", "", ActivityKind.Warning, 70);
+        store.ReplaceSource("info-deadline", [deadline], sticky: true);
+        var storedDeadline = store.Get(id)!;
+        var infoWithoutTarget = new LiveActivity { Id = "test:info", Dispatch = "test-info", Kind = ActivityKind.Info };
+        Assert(!IslandWindow.CanJumpFromPill(infoWithoutTarget), "可消费但无跳转目标的信息条目在胶囊点击时展开列表");
+        Assert(IslandWindow.CanJumpFromPill(storedDeadline), "无链接的信息站截止支持从胶囊打开信息监控站软件");
+        Assert(IslandWindow.CanJumpFromPill(new LiveActivity { Id = "push:link", OpenUri = "https://example.com/detail" }),
+            "有链接的活动支持胶囊直接跳转");
+        Assert(!IslandWindow.CanJumpFromPill(new LiveActivity { Id = "otp:1", Dispatch = "otp" }), "验证码在胶囊点击时展开列表");
+        store.Consume(storedDeadline);
+        Assert(store.Get(id) == null, "点击可消费的常驻截止立即移除");
+        store.ReplaceSource("info-deadline", [deadline], sticky: true);
+        store.Upsert(deadline);
+        store.UpsertExternal(PushMapping.From(deadline with { Source = "info-station" }));
+        Assert(store.Get(id) == null, "快照和内外单条写入都过滤已看截止");
+        var pruned = store.PruneInfoStationSeen(InfoStationSeen.DeadlinePrefix, new HashSet<string>());
+        Assert(pruned.SequenceEqual([id]), "截止离开接口后移除已看记录");
+        store.ReplaceSource("info-deadline", [deadline], sticky: true);
+        Assert(store.Get(id) is { Sticky: true }, "退场后的截止能再次进岛");
+
+        var warning = PushMapping.From(deadline with { Id = "info:deadline:2", Source = "info-station", Priority = 84 });
+        var approval = PushMapping.From(new IslandActivity("agent:codex:1", "codex", "等待确认", "", ActivityKind.WaitingApproval, 90));
+        store.UpsertExternal(warning);
+        store.UpsertExternal(approval);
+        Assert(store.Get(warning.Id)?.Kind == ActivityKind.Warning, "高优先级的外部截止仍是提醒");
+        Assert(store.Get(approval.Id)?.Kind == ActivityKind.WaitingApproval, "显式的审批仍保持等待状态");
+
+        store.Upsert(new IslandActivity("wechat:flash", "wechat", "微信有新消息", "", ActivityKind.Info, 74, AppId: "hwnd:0x123"));
+        store.Upsert(new IslandActivity("qq:test", "qq", "项目群", "", ActivityKind.Info, 74, AppId: "QQ.exe"));
+        store.Upsert(new IslandActivity("notify:test", "notify", "示例", "", ActivityKind.Info, 74, AppId: "Example!App"));
+        Assert(DebugJumpTarget.Resolve(store, "wechat:flash", null).Contains("任务栏闪烁窗口（校验句柄和进程） → 微信主窗口优先"), "解析模式列出闪烁句柄和主窗回退");
+        Assert(DebugJumpTarget.Resolve(store, "qq:test", null).Contains("与通知同标题的会话窗口 → 来源软件"), "解析模式列出 QQ 通知标题匹配");
+        Assert(DebugJumpTarget.Resolve(store, "notify:test", null).Contains("含通知标题优先"), "解析模式列出通用 AUMID 的标题优先");
     }
 
     private static void VerifyRealWpfWindows(string root)

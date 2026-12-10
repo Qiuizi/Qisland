@@ -1183,7 +1183,7 @@ public sealed partial class IslandWindow : Window
         Grid.SetColumn(right, 2);
         g.Children.Add(right);
 
-        var canOpen = CanOpenItem(a); // 登录过期：点一下弹扫码
+        var canOpen = CanOpenItem(a);
         if (a.Dispatch == "otp" && a.Title.StartsWith("验证码 ", StringComparison.Ordinal))
         {
             var chips = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -1211,10 +1211,12 @@ public sealed partial class IslandWindow : Window
 
     // 内部动作只看 Dispatch：外部推送的来源标签写成 otp / download / update 也不会触发对应的内部动作
     private static bool CanOpenItem(LiveActivity a) => a.Dispatch == "otp" || Launcher.CanJump(a) || a.Dispatch is "update" or "system" or "battery" or "device" or "copy" or "download"
-        || a.Id is "ykt:expired" or "ykt:expired-note" or "xxt:expired" or "xxt:expired-note";
+        || a.Id == "call" || ActivityDismiss.IsLoginNotice(a.Id);
+
+    internal static bool CanJumpFromPill(LiveActivity a) => a.Dispatch != "otp" && CanOpenItem(a);
 
     /// <summary>
-    /// 收起的胶囊被点：显示的是来自某个软件的条目（或正在放的歌）就直接跳过去；否则照旧展开 / 收回。
+    /// 收起胶囊直接处理有跳转目标的条目。没有目标或条目是 OTP 时，交给调用方展开列表。
     /// </summary>
     private bool PillJump()
     {
@@ -1223,7 +1225,7 @@ public sealed partial class IslandWindow : Window
         if (ranked.Count > 0)
         {
             var a = ranked[0];
-            if (a.Dispatch == "otp" || !CanOpenItem(a)) return false;
+            if (!CanJumpFromPill(a)) return false;
             App.Log($"点击胶囊 {a.Id}");
             ActivateItem(a, true);
             return true;
@@ -1232,25 +1234,35 @@ public sealed partial class IslandWindow : Window
         return false;
     }
 
-    /// <summary>点一条（列表行或收起的胶囊）：能跳就跳到来源软件，跳了算已读；跳不了就当「已读」。</summary>
+    /// <summary>列表和胶囊点击共用消费规则，先收起提醒，再尝试跳转。</summary>
     private void ActivateItem(LiveActivity a, bool canOpen)
     {
+        if (a.Dispatch == "otp") { CopyOtp(a); return; }
+        var dismiss = ActivityDismiss.OnClick(a.Kind, a.Dispatch, a.Id, a.Sticky);
+        if (dismiss)
         {
-            if (a.Dispatch == "otp") { CopyOtp(a); return; }
-            if (!canOpen || OpenRequested?.Invoke(a) != true)
-            {
-                // 没有对应软件（计时、通知等）：点一下当作「已读」，已完成或非常驻的直接收掉
-                if (!a.Sticky || a.Kind == ActivityKind.Done) _store.Remove(a.Id);
-                return;
-            }
-            // 消息类点开即已读；Agent 运行中的保留，完成的收掉
-            if (!a.Sticky && (a.Kind != ActivityKind.Running && a.Kind != ActivityKind.WaitingApproval || a.Dispatch is "wechat" or "qq"))
-                _store.Remove(a.Id);
-            if (a.Dispatch is "wechat" or "qq") MessengerFlash.ClearFlash(a.Dispatch, _store);
-            _pinned = false;
-            _peekUntil = DateTime.MinValue;
-            SetMode(DesiredRestMode());
+            _store.Consume(a);
+            RestAfterActivation();
         }
+        if (!canOpen) return;
+        try
+        {
+            if (OpenRequested?.Invoke(a) != true) { App.Log($"跳转 {a.Dispatch}: 点击条目后未能打开目标"); return; }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"跳转 {a.Dispatch}: 打开目标失败（{ex.GetType().Name}）");
+            return;
+        }
+        if (a.Dispatch is "wechat" or "qq") MessengerFlash.ClearFlash(a.Dispatch, _store);
+        if (!dismiss) RestAfterActivation();
+    }
+
+    private void RestAfterActivation()
+    {
+        _pinned = false;
+        _peekUntil = DateTime.MinValue;
+        SetMode(DesiredRestMode());
     }
 
     // 主页上的待办：点圆圈直接完成，点文字或"还有 N 件"跳到待办页

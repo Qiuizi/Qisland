@@ -20,6 +20,88 @@ void Eq<T>(T actual, T expected, string name)
     failed++; Console.WriteLine($"FAIL  {name}: 期望 {expected}，实际 {actual}");
 }
 
+// ───────────── 活动点击与跳转 ─────────────
+{
+    foreach (var (kind, dispatch, id) in new (ActivityKind, string, string)[]
+    {
+        (ActivityKind.Running, "timer", "timer:focus"),
+        (ActivityKind.Info, "timer", "timer:focus"),
+        (ActivityKind.Running, "media", "media"),
+        (ActivityKind.Running, "codex", "agent:codex:1"),
+        (ActivityKind.WaitingApproval, "codex", "agent:codex:2"),
+        (ActivityKind.Warning, "call", "call"),
+        (ActivityKind.Running, "meeting", "call"),
+        (ActivityKind.Info, "otp", "otp:1"),
+        (ActivityKind.Warning, "homework", "ykt:expired"),
+        (ActivityKind.Warning, "homework", "ykt:expired-note"),
+        (ActivityKind.Warning, "homework", "xxt:expired"),
+        (ActivityKind.Warning, "homework", "xxt:expired-note"),
+    })
+        Check(!ActivityDismiss.OnClick(kind, dispatch, id), $"点击保留 {id} {kind}");
+
+    foreach (var (kind, dispatch, id) in new (ActivityKind, string, string)[]
+    {
+        (ActivityKind.Info, "wechat", "wechat:1"),
+        (ActivityKind.Info, "qq", "qq:flash"),
+        (ActivityKind.Info, "info-station", "info:item:1"),
+        (ActivityKind.Info, "info-station", "info:brief:2026-12-10"),
+        (ActivityKind.Warning, "info-deadline", "info:deadline:1"),
+        (ActivityKind.Warning, "weather-alert", "wx:alert:1"),
+        (ActivityKind.Running, "push", "ext:push:1"),
+        (ActivityKind.Done, "codex", "agent:codex:3"),
+        (ActivityKind.Error, "codex", "agent:codex:4"),
+        (ActivityKind.Done, "timer", "timer:done"),
+    })
+        Check(ActivityDismiss.OnClick(kind, dispatch, id), $"点击消费 {id} {kind}");
+    Check(ActivityDismiss.OnClick(ActivityKind.Warning, "info-deadline", "info:deadline:1", sticky: true), "常驻截止仍可点击消费");
+    Check(!ActivityDismiss.OnClick(ActivityKind.Info, "update", "update", sticky: true), "常驻更新提示沿用原行为");
+
+    var seen = InfoStationSeen.Recent(["info:deadline:old", "info:item:1", "info:deadline:keep", "info:item:1", "unrelated"]);
+    Check(seen.SequenceEqual(["info:deadline:old", "info:item:1", "info:deadline:keep"]), "已看记录去重并过滤无关 ID");
+    Check(!InfoStationSeen.Allows(seen, "info-station", "info:item:1"), "已看过的资讯过滤");
+    Check(!InfoStationSeen.Allows(seen, "info-deadline", "info:deadline:keep"), "已看过的截止过滤");
+    Check(InfoStationSeen.Allows(seen, "info-station", "info:deadline:new"), "新截止可显示");
+    Check(InfoStationSeen.Allows(seen, "push", "info:item:1"), "非信息站动作不受已看记录影响");
+    var pruned = InfoStationSeen.Prune(seen, InfoStationSeen.DeadlinePrefix, new HashSet<string> { "info:deadline:keep" });
+    Check(pruned.SequenceEqual(["info:item:1", "info:deadline:keep"]), "只修剪已离开接口的同类记录");
+    Check(InfoStationSeen.Allows(pruned, "info-deadline", "info:deadline:old"), "截止消失后重新出现可显示");
+    var capped = InfoStationSeen.Recent(Enumerable.Range(1, 205).Select(n => $"info:item:{n}"));
+    Eq(capped.Count, 200, "已看记录上限 200");
+    Eq(capped[^1], "info:item:200", "上限保留最近点击的 200 条");
+
+    var deadlines = InfoStationProvider.ReadDeadlines("""{"deadlines":[{"id":1,"title":"已看截止","days_left":5,"open_url":"https://example.com/due"}]}""", out var deadlineIds);
+    Check(deadlineIds?.Contains("info:deadline:1") == true, "截止离开 3 天展示范围时仍在接口内");
+    Eq(deadlines[0].OpenUri, "https://example.com/due", "信息站截止携带安全链接");
+    InfoStationProvider.ReadDeadlines("{}", out var invalidDeadlineIds);
+    Check(invalidDeadlineIds == null, "缺少截止列表的响应不可用于修剪");
+    InfoStationProvider.ReadItems("""[{"id":1,"title":"示例"}]""", 80, out var fullPage, limit: 1);
+    Check(fullPage == null, "资讯满页不凭缺失修剪已看记录");
+    var items = InfoStationProvider.ReadItems("""[{"id":1,"title":"示例","score":90,"link":"https://example.com/item"}]""", 80);
+    Eq(items[0].OpenUri, "https://example.com/item", "信息站资讯携带安全链接");
+
+    (string title, long area, bool iconic)[] windows = [("查看器", 960_000, false), ("Weixin", 180_000, false), ("项目群", 0, true)];
+    Eq(JumpPlan.PickWindow(windows, JumpPlan.WeChatMainTitles), 1, "主窗口标题优先于更大的查看器");
+    Eq(JumpPlan.PickWindow(windows, JumpPlan.WeChatMainTitles, "项目群"), 2, "最小化的同名会话优先于主窗口");
+    Eq(JumpPlan.PickWindow(windows, JumpPlan.WeChatMainTitles, "项目", strict: true), -1, "会话标题只做完全匹配");
+    Eq(JumpPlan.PickWindow(windows, ["QQ"]), 0, "主标题均不匹配时回退到面积最大窗口");
+
+    Check(JumpPlan.For("wechat", null, "hwnd:0x123", true, "项目群").SequenceEqual([JumpStep.ChatWindowHandle, JumpStep.WeChat]), "微信闪烁窗口优先，失效后回退主窗口");
+    Check(JumpPlan.For("wechat", null, "Weixin.Example", true, "项目群").SequenceEqual([JumpStep.ChatWindowTitle, JumpStep.WeChat]), "微信系统通知按同名会话再回退主窗口");
+    Check(JumpPlan.For("wechat", null, "Weixin.Example", true, "微信").SequenceEqual([JumpStep.WeChat]), "隐私标题直接找微信主窗口");
+    Check(JumpPlan.For("wechat", null, "hwnd:0x0", true, "项目群").SequenceEqual([JumpStep.WeChat]), "无效句柄直接回退微信主窗口");
+    Check(JumpPlan.For("qq", "https://example.com/session", "QQ.exe", true, "项目群").SequenceEqual([JumpStep.Uri, JumpStep.ChatWindowTitle, JumpStep.App, JumpStep.Aumid]), "安全直达链接在 QQ 会话和应用回退之前");
+    Check(JumpPlan.For("push", "file:///example", null, false).Count == 0, "跳转计划拒绝不在白名单里的协议");
+
+    const string push = """{"title":"示例","open_url":"https://example.com/push"}""";
+    foreach (var route in new[] { PayloadRoute.Push, PayloadRoute.Ingest, PayloadRoute.Auto })
+        Eq(IslandPayload.Decode(push, route).Cards.Single().Draft.OpenUri, "https://example.com/push", $"{route} 解析 open_url");
+    Eq(QislandIngest.Parse(push).Single().OpenUri, "https://example.com/push", "Ingest 普通卡片解析 open_url");
+    var agent = IslandPayload.Decode("""{"kind":"codex","payload":{"type":"task-complete","open_url":"codex://threads/example"}}""", PayloadRoute.Ingest);
+    Eq(agent.Cards.Single().Draft.OpenUri, "codex://threads/example", "Codex 接入事件解析 open_url");
+    Eq(IslandPayload.Decode("""{"title":"示例","open_url":"file:///example"}""", PayloadRoute.Push).Cards.Single().Draft.OpenUri, null, "推送过滤不安全的 open_url");
+    Eq(IslandPayload.Decode("""{"title":"示例","url":"https://example.com/legacy"}""", PayloadRoute.Push).Cards.Single().Draft.OpenUri, "https://example.com/legacy", "继续支持旧 url 字段");
+}
+
 // ───────────── AI 额度 ─────────────
 {
     var cred = AiUsage.ClaudeCredential("{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-x\",\"refreshToken\":\"r\",\"expiresAt\":1893456000000,\"subscriptionType\":\"max\"}}");
