@@ -129,7 +129,18 @@ public sealed partial class IslandWindow
 
     // ───────────── 天气 ─────────────
 
-    private FrameworkElement WeatherCard()
+    internal static TextBlock WeatherTemperature(string text, double size, Brush foreground)
+    {
+        var temp = new TextBlock
+        {
+            Text = text, FontSize = size, FontWeight = FontWeights.Bold, FontFamily = Theme.DefaultDisplay,
+            Foreground = foreground, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Align.Numeric(temp);
+        return temp;
+    }
+
+    private FrameworkElement WeatherCard(Button? edit)
     {
         var w = _weather;
         var x = _wx;
@@ -148,6 +159,11 @@ public sealed partial class IslandWindow
             sp.Children.Add(ic);
             var t = T("正在获取天气", 12.5, FontWeights.Medium, Theme.Secondary); t.Margin = new Thickness(0, 0, 0, 20); t.HorizontalAlignment = HorizontalAlignment.Center;
             sp.Children.Add(t);
+            if (edit != null)
+            {
+                card.Child = WithWidgetEdit(sp, edit, titleCenter: 10);
+                Grid.SetColumnSpan(sp, 2);
+            }
             return card;
         }
 
@@ -160,6 +176,7 @@ public sealed partial class IslandWindow
         var place = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
             Background = Brushes.Transparent,
             Cursor = Cursors.Hand,
             Child = city,
@@ -195,13 +212,12 @@ public sealed partial class IslandWindow
             top.Children.Add(right);
             UpdateSun();
         }
-        sp.Children.Add(top);
+        sp.Children.Add(edit == null ? top : WithWidgetEdit(top, edit));
 
         var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
-        var temp = T($"{w.Temperature:0}°", 46, FontWeights.Bold, Theme.Primary, display: true);
+        var temp = WeatherTemperature($"{w.Temperature:0}°", 46, Theme.Primary);
         temp.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(temp);
-        Align.Numeric(temp);
         line.Children.Add(temp);
         line.Children.Add(new WeatherIcon
         {
@@ -255,8 +271,20 @@ public sealed partial class IslandWindow
             Grid.SetColumn(upd, 1);
             bar.Children.Add(upd);
         }
-        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
         string[] names = ["逐时", "详情", x.Days.Count > 3 ? $"{Math.Min(7, x.Days.Count)} 天" : "三天"];
+        bar.Children.Add(WeatherTabs(names, _wxTabs, SetWxView));
+        sp.Children.Add(bar);
+
+        _wxBody = new Border { MinHeight = 92, Child = WeatherForecastView(x, _wxView, now) };
+        sp.Children.Add(_wxBody);
+        PaintTabs();
+        CollectIcons(sp);
+        return card;
+    }
+
+    internal static StackPanel WeatherTabs(string[] names, List<(TextBlock Label, Border Underline)> visuals, Action<int> select)
+    {
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal };
         for (var i = 0; i < names.Length; i++)
         {
             var idx = i;
@@ -271,19 +299,12 @@ public sealed partial class IslandWindow
                 HorizontalAlignment = HorizontalAlignment.Center,
             };
             var face = new StackPanel { Children = { hitText, underline } };
-            var hit = new Border { Padding = new Thickness(8, 3, 8, 3), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = face };
-            hit.MouseLeftButtonUp += (_, e) => { SetWxView(idx); e.Handled = true; };
-            _wxTabs.Add((hitText, underline));
+            var hit = new Border { Padding = new Thickness(i == 0 ? 0 : 8, 3, 8, 3), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = face };
+            hit.MouseLeftButtonUp += (_, e) => { select(idx); e.Handled = true; };
+            visuals.Add((hitText, underline));
             tabs.Children.Add(hit);
         }
-        bar.Children.Add(tabs);
-        sp.Children.Add(bar);
-
-        _wxBody = new Border { MinHeight = 92, Child = WeatherForecastView(x, _wxView, now) };
-        sp.Children.Add(_wxBody);
-        PaintTabs();
-        CollectIcons(sp);
-        return card;
+        return tabs;
     }
 
     private void PaintTabs()
@@ -327,7 +348,7 @@ public sealed partial class IslandWindow
 
     private static FrameworkElement WeatherHours(WeatherDetail x, DateTime now)
     {
-        var cells = new UniformGrid { Rows = 1, Columns = 6 };
+        var cells = new UniformGrid { Rows = 1 };
         var rainInk = WeatherRainBrush();
         void Add(string label, int code, double degrees, int rain, bool night, bool current)
         {
@@ -369,6 +390,7 @@ public sealed partial class IslandWindow
         var step = x.Hours.Count > 1 && (x.Hours[1].At - x.Hours[0].At).TotalMinutes <= 60 ? 2 : 1;
         foreach (var h in x.Hours.Where((_, i) => i % step == 0).Take(5))
             Add(h.At.Hour == 0 ? "明天" : h.At.ToString("H时"), h.Code, h.Temp, h.Rain, Theme.IsNight(h.At), current: false);
+        cells.Columns = cells.Children.Count;
         return cells;
     }
 

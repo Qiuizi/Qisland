@@ -110,7 +110,7 @@ public sealed partial class IslandWindow : Window
 
     private readonly TextBlock _idleClock = Txt(13.5, FontWeights.SemiBold, Theme.Primary);
     private readonly TextBlock _idleWeatherGlyph = WxGlyph("", 13, Theme.Secondary);
-    private readonly TextBlock _idleTemp = Txt(13, FontWeights.Bold, Theme.Secondary);
+    private readonly TextBlock _idleTemp = WeatherTemperature("", 13, Theme.Secondary);
     // 输入法中 / 英：收起时天气左边一个小字，默认关（托盘里开）
     private readonly TextBlock _idleIme = Txt(11.5, FontWeights.SemiBold, Theme.Tertiary);
 
@@ -248,7 +248,6 @@ public sealed partial class IslandWindow : Window
         wx.Children.Add(_idleWeatherGlyph);
         _idleTemp.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(_idleTemp);
-        Align.Numeric(_idleTemp);
         wx.Children.Add(_idleTemp);
         Grid.SetColumn(wx, 2);
         _idle.Children.Add(wx);
@@ -626,7 +625,7 @@ public sealed partial class IslandWindow : Window
         _idleClock.Foreground = Theme.Primary;
         _idleTemp.Foreground = Theme.Secondary;
         _idleWeatherGlyph.Foreground = Theme.Secondary;
-        _idleClock.FontFamily = Theme.Text; _idleTemp.FontFamily = Theme.Text; _idleIme.FontFamily = Theme.Text; _idleCountdown.FontFamily = Theme.Text;
+        _idleClock.FontFamily = Theme.Text; _idleIme.FontFamily = Theme.Text; _idleCountdown.FontFamily = Theme.Text;
         if (_hwnd != IntPtr.Zero) SetGlass(Theme.IsGlass);
         _pluginCards.Clear();
         _pageHosts.Clear();
@@ -797,17 +796,18 @@ public sealed partial class IslandWindow : Window
         {
             _idleWeatherGlyph.Text = Theme.WeatherGlyph(w.Code, Theme.IsNight(DateTime.Now));
             _idleTemp.Text = $"{w.Temperature:0}°";
+            _idleTemp.FontFamily = Theme.DefaultDisplay;
             _idleTemp.FontWeight = FontWeights.Bold;
         }
         else
         {
             _idleWeatherGlyph.Text = "";
             _idleTemp.Text = DateTime.Now.ToString("ddd", new CultureInfo("zh-CN"));
+            _idleTemp.FontFamily = Theme.Text;
             _idleTemp.FontWeight = FontWeights.Medium;
         }
         Align.Icon(_idleWeatherGlyph, 13);
         Align.Text(_idleTemp);
-        Align.Numeric(_idleTemp);
     }
 
     private void RebuildCompact()

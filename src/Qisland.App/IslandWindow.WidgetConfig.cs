@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -34,8 +35,8 @@ public sealed partial class IslandWindow
     private static string WidgetFile => System.IO.Path.Combine(App.DataDir, "widgets.txt");
     private List<(string Id, bool On)>? _widgetList;
     private bool _widgetEdit;
-    private const double WidgetEditRowH = 28, HalfH = 168;
-    private const double WidgetViewMax = MaxIslandH - 2 * PageInset - WidgetEditRowH - PageDotsHeight;
+    private const double HalfH = 168;
+    private const double WidgetViewMax = MaxIslandH - 2 * PageInset - PageDotsHeight;
     private Border? _wView;
     private StackPanel? _wInner;
     private readonly TranslateTransform _wScrollTT = new();
@@ -169,8 +170,15 @@ public sealed partial class IslandWindow
         // 设备电量：没有读到电量的已连接设备时整张卡不出现
         // 快捷按钮：一个都没配时也不占位
         var on = Widgets().Where(w => w.On && (w.Id != "devices" || HasDevices) && (w.Id != "quick" || QuickStore.Current.Count > 0)).Select(w => w.Id).ToList();
+        var edit = WidgetEditButton(() =>
+        {
+            _widgetEdit = true;
+            RebuildExpanded();
+        });
         for (var i = 0; i < on.Count;)
         {
+            var first = i == 0;
+            var editInWeather = first && on[i] == "weather";
             FrameworkElement el;
             if (Def(on[i]).Half && i + 1 < on.Count && Def(on[i + 1]).Half)
             {
@@ -183,7 +191,8 @@ public sealed partial class IslandWindow
                 row.Children.Add(a); row.Children.Add(b);
                 el = row; i += 2;
             }
-            else { el = Widget(on[i]); i++; }
+            else { el = Widget(on[i], editInWeather ? edit : null); i++; }
+            if (first && !editInWeather) el = WithWidgetEdit(el, edit, titleCenter: 22);
             if (inner.Children.Count > 0) el.Margin = new Thickness(0, 10, 0, 0);
             inner.Children.Add(el);
         }
@@ -191,20 +200,10 @@ public sealed partial class IslandWindow
         {
             var empty = Txt(12.5, FontWeights.Normal, Theme.Tertiary); empty.Text = "所有组件都关掉了";
             empty.HorizontalAlignment = HorizontalAlignment.Center; empty.Margin = new Thickness(0, 24, 0, 12);
-            inner.Children.Add(empty);
+            var row = WithWidgetEdit(empty, edit, titleCenter: 32);
+            Grid.SetColumnSpan(empty, 2);
+            inner.Children.Add(row);
         }
-
-        var edit = IslandButton(FluentIcons.Create(FluentIcon.Settings, 16, Theme.Secondary), () =>
-        {
-            _widgetEdit = true;
-            RebuildExpanded();
-        });
-        edit.Width = WidgetEditRowH;
-        edit.Height = WidgetEditRowH;
-        edit.HorizontalAlignment = HorizontalAlignment.Right;
-        edit.ToolTip = "编辑组件";
-        System.Windows.Automation.AutomationProperties.SetName(edit, "编辑组件");
-        stack.Children.Add(edit);
 
         // Canvas 按完整内容高度排版，外层只裁视口。滚到底后卡片的底边完全可见。
         inner.RenderTransform = _wScrollTT;
@@ -250,11 +249,40 @@ public sealed partial class IslandWindow
         else ApplyReveal();
     }
 
-    private FrameworkElement Widget(string id)
+    internal static Button WidgetEditButton(Action click)
+    {
+        var edit = IslandButton(FluentIcons.Create(FluentIcon.Settings, 16, Theme.Secondary), click);
+        edit.Width = edit.Height = 28;
+        edit.ToolTip = "编辑组件";
+        AutomationProperties.SetName(edit, "编辑组件");
+        return edit;
+    }
+
+    internal static Grid WithWidgetEdit(FrameworkElement content, Button edit, double? titleCenter = null)
+    {
+        const double gap = 12;
+        // 右侧预留点击区的宽度，Canvas 不把按钮高度计入内容。
+        var overlay = new Canvas
+        {
+            VerticalAlignment = titleCenter.HasValue ? VerticalAlignment.Top : VerticalAlignment.Center,
+            Children = { edit },
+        };
+        Canvas.SetLeft(edit, gap);
+        Canvas.SetTop(edit, (titleCenter ?? 0) - edit.Height / 2);
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(gap + edit.Width) });
+        Grid.SetColumn(overlay, 1);
+        row.Children.Add(content);
+        row.Children.Add(overlay);
+        return row;
+    }
+
+    private FrameworkElement Widget(string id, Button? weatherEdit = null)
     {
         switch (id)
         {
-            case "weather": return WeatherCard();
+            case "weather": return WeatherCard(weatherEdit);
             case "system": return SystemRow();
             case "school": return SchoolWidget();
             case "calendar":

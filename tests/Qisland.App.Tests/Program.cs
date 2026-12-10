@@ -9,7 +9,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -37,6 +39,12 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--island-weather"])
+        {
+            Run(nameof(VerifyIslandWeather), VerifyIslandWeather);
+            return _failed == 0 ? 0 : 1;
+        }
+
         var snapshotArg = Array.IndexOf(args, "--snapshots");
         if (snapshotArg >= 0)
         {
@@ -137,8 +145,27 @@ internal static class Program
             {
                 Theme.Apply(theme);
                 Theme.ApplyPack(null);
-                var hourly = (System.Windows.Controls.Primitives.UniformGrid)IslandWindow.WeatherForecastView(weather, 0, today.AddHours(8));
+                var now = today.AddHours(8);
+                var hourly = (UniformGrid)IslandWindow.WeatherForecastView(weather, 0, now);
                 Assert(hourly.Rows == 1 && hourly.Columns == 6 && hourly.Children.Count == 6, "逐时含现在和五个等宽预报列");
+                var shorter = (UniformGrid)IslandWindow.WeatherForecastView(weather with { Hours = hours[..8] }, 0, now);
+                Assert(shorter.Rows == 1 && shorter.Columns == 5 && shorter.Children.Count == 5, "四个可显示的预报时段与现在均分五列");
+                foreach (var forecast in new[] { hourly, shorter })
+                {
+                    const double width = 420;
+                    forecast.Measure(new Size(width, double.PositiveInfinity));
+                    forecast.Arrange(new Rect(0, 0, width, forecast.DesiredSize.Height));
+                    var columnWidth = width / forecast.Children.Count;
+                    for (var i = 0; i < forecast.Children.Count; i++)
+                    {
+                        var cell = (Grid)forecast.Children[i];
+                        var center = cell.TranslatePoint(new Point(cell.ActualWidth / 2, 0), forecast).X;
+                        Assert(Math.Abs(cell.ActualWidth - columnWidth) < 0.01 && Math.Abs(center - (i + 0.5) * columnWidth) < 0.01,
+                            "逐时列等宽且两侧留白对称");
+                    }
+                }
+                var nowOnly = (UniformGrid)IslandWindow.WeatherForecastView(weather with { Hours = [] }, 0, now);
+                Assert(nowOnly.Columns == 1 && nowOnly.Children.Count == 1, "没有未来预报时仅显示现在");
                 var current = (Grid)hourly.Children[0];
                 var nowLabel = (TextBlock)current.Children[0];
                 Assert(current.Background == null && nowLabel.Text == "现在" && nowLabel.Foreground == Theme.Primary && nowLabel.FontSize == 12,
@@ -152,7 +179,7 @@ internal static class Program
                     Typography.GetNumeralAlignment(temp) == FontNumeralAlignment.Tabular, "降水标签位于图标下方，温度使用等宽数字");
                 Assert(((TextBlock)hour.Children[0]).Foreground == Theme.Secondary, "后续时间用次级文本色");
 
-                var details = (System.Windows.Controls.Primitives.UniformGrid)IslandWindow.WeatherForecastView(weather, 1, today);
+                var details = (UniformGrid)IslandWindow.WeatherForecastView(weather, 1, today);
                 Assert(details.Rows == 2 && details.Columns == 4 && details.Children.Count == 8 &&
                     details.Children.Cast<StackPanel>().All(cell => cell.Background == null && cell.Children.Count == 2 &&
                         cell.Children[0] is TextBlock { FontSize: 12 } label && label.Foreground == Theme.Secondary &&
@@ -172,13 +199,76 @@ internal static class Program
                     first.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 3).Foreground == Theme.Secondary &&
                     first.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 5).Foreground == Theme.Primary,
                     "温度条高度为 4，低温和高温使用对应主题色");
+
+                VerifyWeatherHeaderLayout();
             }
+
+            Theme.ApplyPack(new ThemePack { Font = "Consolas" });
+            var temperature = IslandWindow.WeatherTemperature("18°", 46, Theme.Primary);
+            Assert(temperature.FontFamily == Theme.DefaultDisplay && temperature.FontWeight == FontWeights.Bold &&
+                Typography.GetNumeralAlignment(temperature) == FontNumeralAlignment.Tabular,
+                "天气温度使用内置 UI 粗体和等宽数字，主题包字体不覆盖");
         }
         finally
         {
             Theme.Apply(look);
             Theme.ApplyPack(pack);
         }
+    }
+
+    private static void VerifyWeatherHeaderLayout()
+    {
+        var city = new TextBlock { Text = "本地", FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+        var sun = new TextBlock { Text = "日落 18:06", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
+        var heading = new Grid { Children = { city, sun } };
+        var edit = IslandWindow.WidgetEditButton(() => { });
+        var row = IslandWindow.WithWidgetEdit(heading, edit);
+        var visuals = new List<(TextBlock Label, Border Underline)>();
+        var tabs = IslandWindow.WeatherTabs(["逐时", "详情", "三天"], visuals, _ => { });
+        var weather = new StackPanel { Children = { row, tabs } };
+        var viewport = new Border
+        {
+            ClipToBounds = true,
+            Padding = new Thickness(16, 12, 16, 10),
+            Child = weather,
+        };
+        const double viewportWidth = 420 + 2 * 16;
+        viewport.Measure(new Size(viewportWidth, double.PositiveInfinity));
+        viewport.Arrange(new Rect(0, 0, viewportWidth, viewport.DesiredSize.Height));
+
+        Assert(visuals[0].Label.TranslatePoint(new Point(), weather).X == city.TranslatePoint(new Point(), weather).X,
+            "首个页签文字与地名共享左缘");
+        foreach (var (label, underline) in visuals)
+            Assert(Math.Abs(label.TranslatePoint(new Point(label.ActualWidth / 2, 0), weather).X -
+                underline.TranslatePoint(new Point(underline.ActualWidth / 2, 0), weather).X) < 0.01, "页签下划线在文字下方居中");
+
+        var editLeft = edit.TranslatePoint(new Point(), weather).X;
+        var sunRight = sun.TranslatePoint(new Point(sun.ActualWidth, 0), weather).X;
+        var editCenter = edit.TranslatePoint(new Point(edit.ActualWidth / 2, edit.ActualHeight / 2), row);
+        Assert(row.ActualHeight == heading.DesiredSize.Height && Math.Abs(editCenter.Y - row.ActualHeight / 2) < 0.01 &&
+            Math.Abs(editLeft - sunRight - 12) < 0.01, "齿轮与天气标题同高居中，距离日落文字 12 DIP");
+        Assert(edit.ActualWidth == 28 && edit.ActualHeight == 28 &&
+            edit.Visibility == Visibility.Visible && edit.IsHitTestVisible && edit.IsEnabled &&
+            (string)edit.ToolTip == "编辑组件" && AutomationProperties.GetName(edit) == "编辑组件",
+            "同排齿轮保留 28×28 DIP 尺寸、提示与无障碍名称");
+
+        // 离屏树未接入呈现源，InputHitTest 会因 IsVisible 为 false 跳过整棵树。
+        Point[] hitPoints = [new(14, 14), new(0.5, 0.5), new(27.5, 0.5), new(0.5, 27.5), new(27.5, 27.5)];
+        foreach (var point in hitPoints)
+        {
+            var hit = VisualTreeHelper.HitTest(viewport, edit.TranslatePoint(point, viewport))?.VisualHit;
+            Assert(hit != null && (ReferenceEquals(hit, edit) || edit.IsAncestorOf(hit)),
+                $"同排齿轮命中区在视口内可命中（按钮坐标 {point}）");
+        }
+
+        var firstWidget = new Border { Height = 100 };
+        var fallbackEdit = IslandWindow.WidgetEditButton(() => { });
+        var fallback = IslandWindow.WithWidgetEdit(firstWidget, fallbackEdit, titleCenter: 22);
+        fallback.Measure(new Size(420, double.PositiveInfinity));
+        fallback.Arrange(new Rect(0, 0, 420, fallback.DesiredSize.Height));
+        var fallbackCenter = fallbackEdit.TranslatePoint(new Point(fallbackEdit.ActualWidth / 2, fallbackEdit.ActualHeight / 2), fallback);
+        Assert(fallback.ActualHeight == firstWidget.Height && fallbackCenter.Y == 22 && fallbackCenter.X > firstWidget.ActualWidth,
+            "没有天气时齿轮在第一张组件的标题行右侧，不增加该行高度");
     }
 
     private static void VerifyIslandShadow()

@@ -22,7 +22,7 @@ public sealed partial class IslandWindow
     private readonly TranslateTransform _dockShift = new();
     private readonly Grid _idleV = new() { Width = IslandLayout.SideW, Height = IslandLayout.SideH };
     private readonly TextBlock _vHour = Txt(15, FontWeights.SemiBold, Theme.Primary), _vMin = Txt(15, FontWeights.SemiBold, Theme.Primary);
-    private readonly TextBlock _vGlyph = WxGlyph("", 12, Theme.Secondary), _vTemp = Txt(11.5, FontWeights.Bold, Theme.Secondary);
+    private readonly TextBlock _vGlyph = WxGlyph("", 12, Theme.Secondary), _vTemp = WeatherTemperature("", 11.5, Theme.Secondary);
 
     internal static void LoadLayout((DockSide Dock, bool Minimal) pref) { Dock = pref.Dock; Minimal = pref.Minimal; }
 
@@ -86,10 +86,10 @@ public sealed partial class IslandWindow
     private void BuildSideIdle()
     {
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        foreach (var t in new[] { _vHour, _vMin, _vTemp }) { t.HorizontalAlignment = HorizontalAlignment.Center; t.FontFamily = Theme.Display; }
+        foreach (var t in new[] { _vHour, _vMin }) { t.HorizontalAlignment = HorizontalAlignment.Center; t.FontFamily = Theme.Display; }
         _vMin.Margin = new Thickness(0, -4, 0, 0);
         _vGlyph.HorizontalAlignment = HorizontalAlignment.Center; _vGlyph.Margin = new Thickness(0, 6, 0, 0);
-        Align.Numeric(_vTemp);
+        _vTemp.HorizontalAlignment = HorizontalAlignment.Center;
         sp.Children.Add(_vHour); sp.Children.Add(_vMin); sp.Children.Add(_vGlyph); sp.Children.Add(_vTemp);
         _idleV.Children.Add(sp);
         Canvas.SetTop(_idleV, TopGap);

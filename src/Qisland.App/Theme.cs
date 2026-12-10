@@ -7,7 +7,7 @@ namespace Qisland.App;
 internal static class Theme
 {
     private static readonly FontFamily DefaultText = new("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
-    private static readonly FontFamily DefaultDisplay = new("Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI");
+    internal static readonly FontFamily DefaultDisplay = new("Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI");
     /// <summary>正文字体；主题包写了 font 时换成它（没装这个字体时 WPF 按后面的备选回退）。</summary>
     public static FontFamily Text { get; private set; } = DefaultText;
     public static FontFamily Display { get; private set; } = DefaultDisplay;
