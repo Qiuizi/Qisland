@@ -123,17 +123,23 @@ public sealed partial class IslandWindow : Window
 
     public void SetPrivacyDots(bool mic, bool cam, string tip)
     {
-        _micDot.Visibility = mic ? Visibility.Visible : Visibility.Collapsed;
-        _camDot.Visibility = cam ? Visibility.Visible : Visibility.Collapsed;
         _micDot.ToolTip = _camDot.ToolTip = tip.Length > 0 ? tip : null;
+        var micVisibility = mic ? Visibility.Visible : Visibility.Collapsed;
+        var camVisibility = cam ? Visibility.Visible : Visibility.Collapsed;
+        if (_micDot.Visibility == micVisibility && _camDot.Visibility == camVisibility) return;
+        _micDot.Visibility = micVisibility;
+        _camDot.Visibility = camVisibility;
+        UpdateIdleWidth();
     }
 
     public void SetIme(string state)
     {
+        if (_idleIme.Text == state) return;
         _idleIme.Text = state;
         Align.Text(_idleIme);
         _idleIme.Foreground = state == "中" ? Theme.Secondary : Theme.Tertiary;
         _idleIme.Visibility = state.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateIdleWidth();
     }
     private double _compactW = 260, _expandedH = 140;
 
@@ -240,28 +246,24 @@ public sealed partial class IslandWindow : Window
         _idle.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _idle.ColumnDefinitions.Add(new ColumnDefinition());
         _idle.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _idleClock.Margin = new Thickness(16, 0, 0, 0);
+        // 两端内边距统一交给槽位，光学对齐只补偿时钟的上下位置。
         _idleClock.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(_idleClock);
         Align.Numeric(_idleClock);
-        _idle.Children.Add(_idleClock);
-        var wx = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 15, 0), VerticalAlignment = VerticalAlignment.Center };
         _idleIme.Margin = new Thickness(0, 0, 7, 0);
         _idleIme.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(_idleIme);
         _idleIme.Visibility = Visibility.Collapsed;
-        foreach (var dot in new[] { _micDot, _camDot }) { dot.Visibility = Visibility.Collapsed; dot.Margin = new Thickness(0, 0, 6, 0); dot.VerticalAlignment = VerticalAlignment.Center; wx.Children.Add(dot); }
-        wx.Children.Add(_idleIme);
+        foreach (var dot in new[] { _micDot, _camDot }) { dot.Visibility = Visibility.Collapsed; dot.Margin = new Thickness(0, 0, 6, 0); dot.VerticalAlignment = VerticalAlignment.Center; }
         // 天气图标与气温的间距走 token；Margin 必须在 Align.Icon 之前设好（补偿以当时的 Margin 为基准）。
         _idleWeatherGlyph.Margin = new Thickness(0, 0, DesignMetrics.IconTextGap(13, tile: false), 0);
         Align.Icon(_idleWeatherGlyph, 13);
-        wx.Children.Add(_idleWeatherGlyph);
+        _idleWeatherGlyph.Visibility = Visibility.Collapsed;
+        _idleWx.Children.Add(_idleWeatherGlyph);
         _idleTemp.VerticalAlignment = VerticalAlignment.Center;
         Align.Text(_idleTemp);
-        wx.Children.Add(_idleTemp);
-        Grid.SetColumn(wx, 2);
-        _idle.Children.Add(wx);
-        SetupIdleExtras(wx);
+        _idleWx.Children.Add(_idleTemp);
+        SetupIdleExtras();
 
         _pill.MouseLeftButtonUp += (_, e) => { if (PillJump()) { e.Handled = true; return; } _pinned = !_pinned; SetMode(_pinned ? Mode.Expanded : DesiredRestMode()); e.Handled = true; };
         _bubble.MouseLeftButtonUp += (_, e) => { _pinned = true; SetMode(Mode.Expanded); e.Handled = true; };
@@ -383,7 +385,14 @@ public sealed partial class IslandWindow : Window
     {
         var now = DateTime.Now;
         var text = now.ToString(Features.On(Features.Clock12) ? "h:mm" : "HH:mm", CultureInfo.InvariantCulture);
-        if (text != _clockText) { _clockText = text; _idleClock.Text = text; RebuildSideIdle(); _expDirty = true; }
+        if (text != _clockText)
+        {
+            _clockText = text;
+            _idleClock.Text = text;
+            UpdateIdleWidth();
+            RebuildSideIdle();
+            _expDirty = true;
+        }
         if (_expDirty && _mode == Mode.Expanded && !_animating) RebuildExpanded();
         UpdateMediaProgress();
         OnPageSecond();
@@ -835,6 +844,7 @@ public sealed partial class IslandWindow : Window
         if (_weather is { } w)
         {
             _idleWeatherGlyph.Text = Theme.WeatherGlyph(w.Code, Theme.IsNight(DateTime.Now));
+            _idleWeatherGlyph.Visibility = Visibility.Visible;
             _idleTemp.Text = $"{w.Temperature:0}°";
             _idleTemp.FontFamily = Theme.DefaultDisplay;
             _idleTemp.FontWeight = FontWeights.Bold;
@@ -842,6 +852,7 @@ public sealed partial class IslandWindow : Window
         else
         {
             _idleWeatherGlyph.Text = "";
+            _idleWeatherGlyph.Visibility = Visibility.Collapsed;
             _idleTemp.Text = DateTime.Now.ToString("ddd", new CultureInfo("zh-CN"));
             _idleTemp.FontFamily = Theme.Text;
             _idleTemp.FontWeight = FontWeights.Medium;

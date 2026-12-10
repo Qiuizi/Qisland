@@ -63,6 +63,7 @@ internal static class Program
             Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
             Run(nameof(VerifyDirectPageCancelsFlip), VerifyDirectPageCancelsFlip);
             Run(nameof(VerifyCompactTitleAlignment), VerifyCompactTitleAlignment);
+            Run(nameof(VerifyIdleCapsuleLayout), VerifyIdleCapsuleLayout);
             Run(nameof(VerifyDownloads), VerifyDownloads);
             Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
             return _failed == 0 ? 0 : 1;
@@ -85,7 +86,10 @@ internal static class Program
         Console.WriteLine($"[Qisland.App.Tests] PluginsRepo = {pluginsRepo ?? "(standalone main-only mode)"}");
 
         Run("Real WPF UI: Settings / Workshop No-Overwrite Export / Anti-Spoofing / Theme", () => VerifyRealWpfWindows(root));
-        Run("Full Isolated E2E: Cross-Dir Actions Sim -> Reject -> Resubmit -> Preview Coexist -> Publish -> Validate -> Revoke", () => VerifyFullIsolatedE2E(root, pluginsRepo));
+        if (args.Contains("--skip-plugin-e2e"))
+            Console.WriteLine("SKIP  跨仓插件工作流 E2E（包含 git commit/push）");
+        else
+            Run("Full Isolated E2E: Cross-Dir Actions Sim -> Reject -> Resubmit -> Preview Coexist -> Publish -> Validate -> Revoke", () => VerifyFullIsolatedE2E(root, pluginsRepo));
         Run("Real Installed Cards: long-task-watch & ai-task-handoff (Default Port / Custom Port / API Token + Consent)", () => VerifyLiveTasksAndAgentHandoff(root));
         Run("Community snapshot: builtin install only for bundled resources; community verified & installs online (blocker 3)", () => VerifyCommunitySnapshotInstall());
         Run("API listen failure: no token fallback to an occupied port (blocker 6)", () => VerifyApiListenFailure());
@@ -103,6 +107,7 @@ internal static class Program
         Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
         Run(nameof(VerifyDirectPageCancelsFlip), VerifyDirectPageCancelsFlip);
         Run(nameof(VerifyCompactTitleAlignment), VerifyCompactTitleAlignment);
+        Run(nameof(VerifyIdleCapsuleLayout), VerifyIdleCapsuleLayout);
         Run(nameof(VerifyDownloads), VerifyDownloads);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
@@ -423,6 +428,167 @@ internal static class Program
             CheckTitle("大写锁定");
         }
         finally { island.Close(); }
+    }
+
+    private static void VerifyIdleCapsuleLayout()
+    {
+        const double expectedWidth = 132;
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var store = new ActivityStore();
+        var island = new IslandWindow(store, warmIcons: false) { SnapshotMode = true, Left = -4000, Top = -4000 };
+        T Field<T>(string name) => (T)typeof(IslandWindow).GetField(name, members)!.GetValue(island)!;
+        var grid = Field<Grid>("_idle");
+        var shell = Field<RectangleGeometry>("_pillGeo");
+        var clock = Field<TextBlock>("_idleClock");
+        var temp = Field<TextBlock>("_idleTemp");
+        var spring = Field<Spring>("_w");
+        var startWidth = spring.Value;
+        var statsOn = Features.On(Features.CapsuleStats);
+        var quotaOn = Features.On(Features.QuotaCapsule);
+        var statsItems = IslandWindow.CapsuleItems;
+        var mode = typeof(IslandWindow).GetMethod("SetMode", members)!;
+
+        void Layout()
+        {
+            island.SettleNow();
+            island.UpdateLayout();
+        }
+
+        (double Left, double Right) Bounds(FrameworkElement item)
+        {
+            var x = item.TranslatePoint(new Point(), grid).X + Canvas.GetLeft(grid);
+            return (x, x + item.ActualWidth);
+        }
+
+        void AssertFits(params FrameworkElement[] items)
+        {
+            Layout();
+            var previousRight = shell.Rect.Left;
+            foreach (var item in items)
+            {
+                var (left, right) = Bounds(item);
+                Assert(item.Visibility == Visibility.Visible && right > left && left >= previousRight - 0.5 && right <= shell.Rect.Right,
+                    $"{item.GetType().Name} 完整排在胶囊内，且与左侧内容不重叠");
+                previousRight = right;
+            }
+        }
+
+        void CheckTransition(double from, double to)
+        {
+            Assert(spring.Value == from && spring.Target == to, $"从 {from} DIP 启动形变，目标 {to} DIP");
+            var render = typeof(IslandWindow).GetMethod("OnRendering", members)!;
+            for (var frame = 0; frame < 120 && Field<bool>("_animating"); frame++)
+            {
+                var time = Field<TimeSpan>("_lastRender") + TimeSpan.FromSeconds(1.0 / 60);
+                var args = Activator.CreateInstance(typeof(RenderingEventArgs), members, null, [time], null);
+                render.Invoke(island, [null, args]);
+                if (frame == 0)
+                    Assert(spring.Value > Math.Min(from, to) && spring.Value < Math.Max(from, to), "第一帧经过中间宽度");
+            }
+            Assert(!Field<bool>("_animating") && shell.Rect.Width == to, $"形变停稳在 {to} DIP");
+        }
+
+        try
+        {
+            // 让 Loaded 跑完，覆盖光学对齐重新应用边距的那一步。
+            island.Show();
+            island.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert(island.IsLoaded, "使用实际 Loaded 后的布局测量");
+            AssertFits(clock, temp);
+            var left = Bounds(clock).Left - shell.Rect.Left;
+            var right = shell.Rect.Right - Bounds(temp).Right;
+            Assert(Math.Abs(left - right) <= 2, $"收起两端留白相差 ≤ 2 DIP（左 {left:F1}，右 {right:F1}，宽 {shell.Rect.Width:F0}）");
+            Assert(startWidth == expectedWidth && shell.Rect.Width == expectedWidth && shell.Rect.Height == 34 && Field<double>("_idleExtraW") == 0,
+                "默认宽度、初始弹簧与底宽相同，高度保持 34 DIP");
+
+            var swell = typeof(IslandWindow).GetMethod("SetSwell", members)!;
+            var swollen = Math.Round(expectedWidth * IslandMotion.SwellW);
+            swell.Invoke(island, [true]);
+            CheckTransition(expectedWidth, swollen);
+            var rim = Field<System.Windows.Shapes.Path>("_rim");
+            var pixel = 1 / VisualTreeHelper.GetDpi(island).PixelsPerDip;
+            var shadow = Field<System.Windows.Shapes.Path[]>("_contactShadow")[0];
+            var (spread, _) = DesignMetrics.ShadowLayer(0, IslandShadow.Contact(0));
+            Assert(rim.StrokeThickness == pixel && Math.Abs(((RectangleGeometry)rim.Data).Rect.Width + pixel - swollen) < 0.01 &&
+                Math.Abs(((RectangleGeometry)shadow.Data).Rect.Width - 2 * spread - swollen) < 0.01,
+                "悬停时阴影和 1 像素描边跟随壳体宽度");
+            swell.Invoke(island, [false]);
+            CheckTransition(swollen, expectedWidth);
+            island.PeekFor(600);
+            CheckTransition(expectedWidth, 452);
+            mode.Invoke(island, [Enum.Parse(mode.GetParameters()[0].ParameterType, "Idle")]);
+            CheckTransition(452, expectedWidth);
+
+            var previewLayout = CapsuleLayout.Default();
+            foreach (var id in new[] { "countdown", "stats", "quota" }) previewLayout.Set(CapsuleState.Idle, id, on: false);
+            var preview = SettingsWindow.CapsulePreview(previewLayout, CapsuleState.Idle);
+            preview.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert(preview.DesiredSize.Width == expectedWidth, "设置页预览采用相同的胶囊底宽");
+
+            island.SetWeather(new WeatherSnapshot(-18, 2, -18, 55, 12, 0, -10, -20), null);
+            var glyph = Field<TextBlock>("_idleWeatherGlyph");
+            AssertFits(clock, glyph, temp);
+            Assert(shell.Rect.Width == expectedWidth, "单独显示天气时仍使用底宽");
+            island.SetPrivacyDots(true, true, "麦克风和摄像头");
+            island.SetIme("英");
+            var mic = Field<FrameworkElement>("_micDot");
+            var camera = Field<FrameworkElement>("_camDot");
+            var ime = Field<TextBlock>("_idleIme");
+            AssertFits(clock, mic, camera, ime, glyph, temp);
+            Assert(Field<double>("_idleExtraW") > 0 && Bounds(mic).Left - Bounds(clock).Right >= 6,
+                "指示项过多时自动扩宽，并在两侧内容间留出至少 6 DIP");
+            island.SetIme("中");
+            AssertFits(clock, mic, camera, ime, glyph, temp);
+            island.SetPrivacyDots(false, false, "");
+            island.SetIme("");
+            island.ClearWeather();
+            Layout();
+            Assert(shell.Rect.Width == expectedWidth, "指示项消失后回到底宽");
+
+            Features.Set(Features.CapsuleStats, true);
+            IslandWindow.CapsuleItems = CompactStats.Items.Cpu | CompactStats.Items.Mem | CompactStats.Items.Net;
+            island.UpdateIdleExtras();
+            var stats = Field<StackPanel>("_idleStats");
+            AssertFits(clock, stats, temp);
+            Assert(Field<double>("_idleExtraW") > 0, "精简状态会撑宽胶囊");
+
+            Features.Set(Features.QuotaCapsule, true);
+            var codex = new CodexQuota(a => a());
+            codex.Demo(34, 62);
+            island.QuotaWatch = new QuotaWatch(store) { Codex = codex };
+            Features.Set(Features.CapsuleStats, false);
+            island.UpdateIdleExtras();
+            var quota = Field<Grid>("_idleQuota");
+            AssertFits(clock, quota, temp);
+            Assert(Field<double>("_idleExtraW") > 0, "额度环保留额外宽度");
+
+            Features.Set(Features.QuotaCapsule, false);
+            File.WriteAllText(Countdowns.PathName, $"{DateTime.Today.AddDays(2):yyyy-MM-dd} 课程示例 | 数据结构期末考试\n");
+            using var countdowns = new Countdowns();
+            island.Countdown = countdowns;
+            island.OnCountdownChanged();
+            var countdown = Field<TextBlock>("_idleCountdown");
+            AssertFits(clock, countdown, temp);
+            Assert(Field<double>("_idleExtraW") > 0, "长倒计时会撑宽胶囊");
+
+            island.ApplyLayout(DockSide.Left, minimal: false);
+            Layout();
+            Assert(shell.Rect.Size == new Size(40, 96), "侧边胶囊仍为 40 × 96 DIP");
+            island.ApplyLayout(DockSide.Top, minimal: true);
+            Layout();
+            Assert(shell.Rect.Size == new Size(44, 5), "顶部极简条仍为 44 × 5 DIP");
+        }
+        finally
+        {
+            Field<DispatcherTimer>("_poll").Stop();
+            Field<DispatcherTimer>("_tick").Stop();
+            island.ApplyLayout(DockSide.Top, minimal: false);
+            island.SettleNow();
+            island.Close();
+            Features.Set(Features.CapsuleStats, statsOn);
+            Features.Set(Features.QuotaCapsule, quotaOn);
+            IslandWindow.CapsuleItems = statsItems;
+        }
     }
 
     private static void VerifyDownloads()

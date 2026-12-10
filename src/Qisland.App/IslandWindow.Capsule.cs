@@ -16,7 +16,7 @@ public sealed partial class IslandWindow
 {
     // ───────────── 收起胶囊：精简系统状态 + 额度小环 ─────────────
 
-    private const double IdleBaseW = 176;
+    internal const double IdleBaseW = 132, IdleEdgeInset = 15;
     private double _idleExtraW;
     private double IdleW => IdleBaseW + _idleExtraW;
     private readonly SystemStats _capStats = new();
@@ -28,12 +28,11 @@ public sealed partial class IslandWindow
     private DateTime _capSampled = DateTime.MinValue;
 
     // 5.0 槽位：左 / 中 / 右三个横排容器；隐私小点和输入法指示固定在右槽最前面
-    private readonly StackPanel _idleL = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+    private readonly StackPanel _idleL = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(IdleEdgeInset, 0, 0, 0) };
     private readonly StackPanel _idleC = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
-    private readonly StackPanel _idleR = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 15, 0) };
+    private readonly StackPanel _idleR = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, IdleEdgeInset, 0) };
     private bool _idleTrueCenter;
     private readonly StackPanel _idleWx = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private readonly List<FrameworkElement> _idleFixed = [];
     // 播放胶囊里可选的时间 / 额度环（每次重建胶囊时新建，时间每秒更新）
     private TextBlock? _compactClock;
     private RingArc? _compactQuotaRing;
@@ -45,24 +44,14 @@ public sealed partial class IslandWindow
         set { try { System.IO.File.WriteAllText(CapsuleStatsFile, CompactStats.Serialize(value)); } catch { } }
     }
 
-    /// <summary>建胶囊时调一次：把原来固定在右边的那串（隐私点、输入法、天气）拆成可编排的几项。</summary>
-    private void SetupIdleExtras(StackPanel wx)
+    private void SetupIdleExtras()
     {
-        // wx 里现在是：麦克风点、摄像头点、输入法、天气符号、气温。前三个是固定指示，后两个合成「天气」一项
-        foreach (var el in wx.Children.OfType<FrameworkElement>().ToList())
-        {
-            wx.Children.Remove(el);
-            if (el == _idleWeatherGlyph || el == _idleTemp) _idleWx.Children.Add(el);
-            else _idleFixed.Add(el);
-        }
-        _idle.Children.Remove(wx);
-        _idle.Children.Remove(_idleClock);
-        _idleClock.Margin = new Thickness(0);
         Grid.SetColumn(_idleL, 0); Grid.SetColumn(_idleC, 1); Grid.SetColumn(_idleR, 2);
         _idle.Children.Add(_idleL); _idle.Children.Add(_idleC); _idle.Children.Add(_idleR);
         _idleQuota.Children.Add(_idleQuotaRing);
         _idleQuota.Visibility = Visibility.Collapsed;
         _idleStats.Visibility = Visibility.Collapsed;
+        _idleCountdown.Visibility = Visibility.Collapsed;
         CapsuleStore.Changed += () => Dispatcher.BeginInvoke(OnCapsuleLayoutChanged);
         ArrangeIdle();
     }
@@ -95,7 +84,9 @@ public sealed partial class IslandWindow
         Align.Text(_idleCountdown);
         Align.Numeric(_idleCountdown);
         var layout = CapsuleStore.Current;
-        foreach (var f in _idleFixed) _idleR.Children.Add(f);
+        _idleR.Children.Add(_micDot);
+        _idleR.Children.Add(_camDot);
+        _idleR.Children.Add(_idleIme);
         foreach (var (slot, panel) in new[] { (CapsuleSlot.Left, _idleL), (CapsuleSlot.Center, _idleC), (CapsuleSlot.Right, _idleR) })
         {
             var ids = layout.Shown(CapsuleState.Idle, slot);
@@ -179,7 +170,12 @@ public sealed partial class IslandWindow
             _compactQuotaRing.Progress = Math.Max(0.04, Math.Clamp(tight.Used / 100, 0, 1));
         }
 
-        // 宽度：三个槽位量一次就固定（数字格本身按最宽值预留），不随读数变
+        UpdateIdleWidth();
+    }
+
+    // 内容变化才重算槽宽，系统状态的数字格按最宽值预留，读数变化时宽度保持稳定。
+    private void UpdateIdleWidth()
+    {
         var m = new Size(double.PositiveInfinity, double.PositiveInfinity);
         _idleL.Measure(m); _idleC.Measure(m); _idleR.Measure(m);
         var center = _idleC.Children.OfType<UIElement>().Any(c => c.Visibility == Visibility.Visible) ? _idleC.DesiredSize.Width : 0;

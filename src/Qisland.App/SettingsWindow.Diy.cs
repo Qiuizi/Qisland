@@ -288,7 +288,7 @@ public sealed partial class SettingsWindow
     internal static FrameworkElement CapsulePreview(CapsuleLayout layout, CapsuleState st, Action<string, CapsuleSlot, int>? place = null)
     {
         var h = st == CapsuleState.Idle ? 34.0 : 36.0;
-        var grid = new Grid { Height = h, MinWidth = st == CapsuleState.Idle ? 176 : 200 };
+        var grid = new Grid { Height = h, MinWidth = st == CapsuleState.Idle ? 0 : 200 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -353,14 +353,14 @@ public sealed partial class SettingsWindow
             return null;
         }
         var items = new List<(string Id, CapsuleSlot Slot, FrameworkElement El)>();
-        var inset = st == CapsuleState.Idle ? 16.0 : 14.0;
+        var inset = st == CapsuleState.Idle ? IslandWindow.IdleEdgeInset : 14.0;
         foreach (var (slot, col) in new[] { (CapsuleSlot.Left, 0), (CapsuleSlot.Center, 1), (CapsuleSlot.Right, 2) })
         {
             var sp = new StackPanel
             {
                 Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = slot == CapsuleSlot.Center ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
-                Margin = slot switch { CapsuleSlot.Left => new Thickness(inset, 0, 0, 0), CapsuleSlot.Right => new Thickness(0, 0, st == CapsuleState.Idle ? 15 : 16, 0), _ => new Thickness(10, 0, 10, 0) },
+                Margin = slot switch { CapsuleSlot.Left => new Thickness(inset, 0, 0, 0), CapsuleSlot.Right => new Thickness(0, 0, st == CapsuleState.Idle ? inset : 16, 0), _ => new Thickness(10, 0, 10, 0) },
             };
             var ids = layout.Shown(st, slot);
             for (var i = 0; i < ids.Count; i++)
@@ -382,6 +382,7 @@ public sealed partial class SettingsWindow
         }
         if (place != null) WirePreviewDrag(grid, h, st, items, place);
         var pill = new Border { CornerRadius = new CornerRadius(h / 2), Background = Theme.Pill, Child = grid, SnapsToDevicePixels = true };
+        if (st == CapsuleState.Idle) pill.MinWidth = IslandWindow.IdleBaseW;
         if (Theme.Rim != null) { pill.BorderBrush = Theme.Rim; pill.BorderThickness = new Thickness(1); }
         pill.Opacity = Theme.IslandOpacity;
         // E2 叠层阴影做成兄弟元素，不再用 DropShadowEffect（避免预览内容被转位图发糊）
