@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -29,20 +31,59 @@ public sealed partial class IslandWindow
 
     public static string FullscreenListPath => Path.Combine(App.DataDir, "fullscreen.txt");
 
+    private const int DpiDebounceMs = 120;
+    private readonly DispatcherTimer _dpiTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(DpiDebounceMs) };
+    private bool _dpiPending, _dpiDebounce, _dpiHandling;
+    private double _dpiScaleX;   // MoveTo 落屏时记录的目标屏 DPI 缩放，用于识别「落回原屏」的空转事件
+
+    /// <summary>DpiChanged 入口：只置 pending 并保证有一个防抖拍在排队，绝不 BeginInvoke 堆积。</summary>
+    private void OnDpiChanged()
+    {
+        _dpiPending = true;
+        if (_dpiDebounce || _dpiHandling) return;   // 处理期间再来：留在 pending，由收尾拍补一次
+        _dpiDebounce = true;
+        _dpiTimer.Start();
+    }
+
+    private void DpiDebounceTick()
+    {
+        _dpiTimer.Stop();
+        _dpiDebounce = false;
+        if (_dpiHandling) return;                   // 处理中产生的新事件：留 pending，这里再排一拍
+        if (!_dpiPending) return;
+        _dpiPending = false;
+        _dpiHandling = true;
+        try { HandleDpiChange(); }
+        finally
+        {
+            _dpiHandling = false;
+            if (_dpiPending) OnDpiChanged();        // 处理期间又来了事件：补一拍，收敛为止
+        }
+    }
+
+    /// <summary>合并后的 DPI 变化处理：窗口实际所在屏和 DPI 都没变（乒乓落回原屏）就直接跳过。</summary>
+    private void HandleDpiChange()
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var mon = MonitorFromWindow(_hwnd, 2 /*MONITOR_DEFAULTTONEAREST*/);
+        if (mon == _monitor && Math.Abs(dpi.DpiScaleX - _dpiScaleX) < 0.001) return;
+        _dpiScaleX = dpi.DpiScaleX;
+        MoveTo(mon);
+        RebuildCompact();
+        if (_mode == Mode.Expanded) RebuildExpanded(source: "dpi"); else _expDirty = true;
+        ApplyFrame();
+        FollowShadow(restack: true);
+    }
+
     private void SetupScreen()
     {
         if (SnapshotMode) return;
         if (!RegisterHotKey(_hwnd, HotkeyId, 0x0002 | 0x0001 | 0x4000 /*Ctrl+Alt, NOREPEAT*/, 0x51 /*Q*/))
             App.Log("热键 Ctrl+Alt+Q 被占用");
         ApplyAiHotkeys();
-        DpiChanged += (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            MoveTo(_monitor);
-            RebuildCompact();
-            if (_mode == Mode.Expanded) RebuildExpanded(); else _expDirty = true;
-            ApplyFrame();
-            FollowShadow(restack: true);
-        });
+        // 多屏不同 DPI 下 WPF 收到 WM_DPICHANGED 会按新 DPI 重设窗口物理尺寸，尺寸变化又可能跨屏再触发一轮。
+        // 高频重复事件一律合并：先记 pending，防抖窗口内只执行一次；处理期间再来的事件由收尾拍补一次，绝不排队堆积。
+        DpiChanged += (_, _) => OnDpiChanged();
         if (!File.Exists(FullscreenListPath))
         {
             try
@@ -252,7 +293,10 @@ public sealed partial class IslandWindow
             x = Dock == DockSide.Left ? w.Left : w.Right - widthPx;
             y = w.Top + (w.Bottom - w.Top - heightPx) / 2 + shift;
         }
+        // 目标屏没变、算出的落点就是当前位置：跳过 SetWindowPos，避免无谓的位置写入把窗口推过 DPI 边界又拉回来。
+        if (mon == _monitor && Native.GetWindowRect(_hwnd, out var cur) && cur.Left == x && cur.Top == y) return;
         _monitor = mon;
+        _dpiScaleX = dx / 96.0;
         _monRect = Dock == DockSide.Top ? m : w; _winAtTop = Dock == DockSide.Top && y == m.Top;
         SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
         FollowShadow();

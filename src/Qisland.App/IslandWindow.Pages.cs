@@ -48,15 +48,15 @@ public sealed partial class IslandWindow
             {
                 _page = p;
                 var t = System.Diagnostics.Stopwatch.StartNew();
-                RebuildExpanded();
+                RebuildExpanded(track: false);   // 预热一轮 13 连建：合法批量，不进风暴计数
                 _expanded.UpdateLayout();
                 App.Log($"warm {p}: {t.Elapsed.TotalMilliseconds:0.0} ms");
             }
             // 预热完把每页都放进缓存（RebuildExpanded 会清缓存，所以逐页建完再按顺序留存）
             var built = new Dictionary<Page, (StackPanel, double, Border?, TextBlock?)>();
-            foreach (var p in Enum.GetValues<Page>()) { _page = p; RebuildExpanded(); built[p] = (_expStack!, _expandedH, _mediaFill, _mediaTime); }
+            foreach (var p in Enum.GetValues<Page>()) { _page = p; RebuildExpanded(track: false); built[p] = (_expStack!, _expandedH, _mediaFill, _mediaTime); }
             _page = keep;
-            RebuildExpanded();
+            RebuildExpanded(track: false);
             foreach (var kv in built) if (kv.Key != keep) _pageCache[kv.Key] = kv.Value;
         };
         warm.Start();

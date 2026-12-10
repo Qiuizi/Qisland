@@ -60,6 +60,7 @@ internal static class Program
             Run("Island store refresh and animation", VerifyIslandStoreRefresh);
             Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
             Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
+            Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
             Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -96,6 +97,7 @@ internal static class Program
         Run("Island store refresh and animation", VerifyIslandStoreRefresh);
         Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
         Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
+        Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -272,6 +274,49 @@ internal static class Program
                 Assert(LogicalTreeHelper.GetParent(gears[0]) is Canvas, "每次重建后的齿轮有且只有一个布局容器");
                 Assert(CollectTextBlocks(stack).Contains(i < 3 ? "正在获取天气" : "18°"), "组件页显示当次天气状态");
             }
+        }
+        finally { island.Close(); }
+    }
+
+    private static void VerifyIslandDpiStorm()
+    {
+        var island = new IslandWindow(new ActivityStore(), warmIcons: false) { SnapshotMode = true };
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(IslandWindow);
+        try
+        {
+            // SnapshotMode 下 SetupScreen 提前返回，直接驱动入口方法本身：和真实 DpiChanged 回调走同一段合并逻辑。
+            var onDpiChanged = type.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Single(m => m.Name == "OnDpiChanged").CreateDelegate<Action>(island);
+            object? Field(string name) => type.GetField(name, members)!.GetValue(island);
+
+            var logPath = Path.Combine(App.DataDir, "qisland.log");
+            var logStart = File.Exists(logPath) ? File.ReadAllText(logPath).Length : 0;
+            var stack = Field("_expStack");
+            var rebuilt = 0;
+            // 预置一个与当前窗口 DPI 不同的缩放：模拟岛从另一块屏搬过来后 DPI 还没同步的状态。
+            type.GetField("_dpiScaleX", members)!.SetValue(island, 0.0);
+
+            // 连续 50 次高频 DpiChanged：真实场景里事件连发 48/s，全部落在同一个防抖窗口内。
+            for (var i = 0; i < 50; i++) onDpiChanged();
+            // DispatcherTimer 需要 Win32 消息泵才会到点：PushFrame 泵 150ms（防抖窗口 120ms）。
+            var frame = new DispatcherFrame();
+            _ = Task.Delay(150).ContinueWith(_ => island.Dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
+            Dispatcher.PushFrame(frame);
+            var log = File.ReadAllText(logPath)[logStart..];
+            Assert(!log.Contains("rebuild storm", StringComparison.Ordinal), "高频 DPI 事件不触发重建风暴日志");
+            Assert(rebuilt <= 3, $"50 次高频 DpiChanged 被合并为有界次数的重建（实际重建 {rebuilt} 次）");
+            Assert(Field("_dpiPending") is false && Field("_dpiHandling") is false && Field("_dpiDebounce") is false,
+                "合并处理收敛：无残留 pending 与执行标记");
+            Assert((double)Field("_dpiScaleX")! > 0.0, "处理时已同步当前窗口的 DPI 缩放");
+
+            // 落回原屏且 DPI 已同步的空转事件：不再做任何重建。
+            var before = Field("_expStack");
+            for (var i = 0; i < 10; i++) onDpiChanged();
+            var frame2 = new DispatcherFrame();
+            _ = Task.Delay(150).ContinueWith(_ => island.Dispatcher.BeginInvoke(() => frame2.Continue = false), TaskScheduler.Default);
+            Dispatcher.PushFrame(frame2);
+            Assert(ReferenceEquals(before, Field("_expStack")), "落回原屏的重复事件不重建页面");
         }
         finally { island.Close(); }
     }

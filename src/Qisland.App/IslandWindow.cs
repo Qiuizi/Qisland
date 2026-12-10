@@ -161,6 +161,7 @@ public sealed partial class IslandWindow : Window
         BuildVisuals();
         Content = _root;
         LayoutUpdated += (_, _) => Stats.Count("layout");
+        _dpiTimer.Tick += (_, _) => DpiDebounceTick();   // DPI 防抖拍：构造时就挂上，SnapshotMode（测试）也能驱动同一段合并逻辑
 
         _store.Changed += QueueStoreRefresh;
         // 真实软件图标在后台读好后，重建一次用到图标的地方
@@ -299,7 +300,7 @@ public sealed partial class IslandWindow : Window
     public void OnMediaChanged()
     {
         RebuildCompact();
-        if (_mode == Mode.Expanded) RebuildExpanded(waitForSettle: true);
+        if (_mode == Mode.Expanded) RebuildExpanded(waitForSettle: true, source: "media");
         else { _expDirty = true; SetMode(DesiredRestMode()); }
     }
 
@@ -925,8 +926,12 @@ public sealed partial class IslandWindow : Window
     }
 
     private const long AnimatedRebuildInterval = 100;
+    // 外部事件源（媒体 / DPI 变化这类系统回调）在非动画态的合并窗口：窗口内的重复触发只置脏不重建。
+    // 用户点击 / 翻页 / 配置开关不带 source，不受此限制，保持即时响应。
+    private const long ExternalRebuildInterval = 250;
     private bool _rebuildingExpanded;
     private long _lastExpandedRebuild = -AnimatedRebuildInterval;
+    private long _lastExternalRebuild = -ExternalRebuildInterval;
     private (string name, string file, int line)? _deferredRebuildCaller;
     private readonly Queue<long> _expandedRebuildTimes = new();
     private long _lastRebuildStormLog = -60_000;
@@ -934,29 +939,35 @@ public sealed partial class IslandWindow : Window
     private bool CanRebuildExpanded(long now) =>
         !_rebuildingExpanded && (!_animating || now - _lastExpandedRebuild >= AnimatedRebuildInterval);
 
-    private void RebuildExpanded(bool waitForSettle = false, [CallerMemberName] string caller = "",
-        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+    private void RebuildExpanded(bool waitForSettle = false, string? source = null, bool track = true,
+        [CallerMemberName] string caller = "", [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         var now = Environment.TickCount64;
-        if (!CanRebuildExpanded(now) || waitForSettle && _animating)
+        if (!CanRebuildExpanded(now) || waitForSettle && _animating
+            || source is { } && now - _lastExternalRebuild < ExternalRebuildInterval)
         {
             // 复用停稳分支；收起时留给下次展开，避免同一轮反复排队。
             _expDirty = true;
             _deferredRebuildCaller = (caller, file, line);
             return;
         }
+        if (source is { }) _lastExternalRebuild = now;
 
         _lastExpandedRebuild = now;
         _deferredRebuildCaller = null;
         _rebuildingExpanded = true;
         try
         {
-            while (_expandedRebuildTimes.TryPeek(out var oldest) && now - oldest >= 1000) _expandedRebuildTimes.Dequeue();
-            _expandedRebuildTimes.Enqueue(now);
-            if (_expandedRebuildTimes.Count > 10 && now - _lastRebuildStormLog >= 60_000)
+            // 启动预热一轮连建 13 页属于合法批量重建：不进风暴计数，避免误报。
+            if (track)
             {
-                _lastRebuildStormLog = now;
-                App.Log($"rebuild storm: {_expandedRebuildTimes.Count}/s, caller={caller} ({System.IO.Path.GetFileName(file)}:{line})");
+                while (_expandedRebuildTimes.TryPeek(out var oldest) && now - oldest >= 1000) _expandedRebuildTimes.Dequeue();
+                _expandedRebuildTimes.Enqueue(now);
+                if (_expandedRebuildTimes.Count > 10 && now - _lastRebuildStormLog >= 60_000)
+                {
+                    _lastRebuildStormLog = now;
+                    App.Log($"rebuild storm: {_expandedRebuildTimes.Count}/s, caller={caller} ({System.IO.Path.GetFileName(file)}:{line})");
+                }
             }
             BuildExpandedTree();
         }
