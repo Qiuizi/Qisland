@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -298,7 +299,7 @@ public sealed partial class IslandWindow : Window
     public void OnMediaChanged()
     {
         RebuildCompact();
-        if (_mode == Mode.Expanded) { if (!_animating) RebuildExpanded(); else _expDirty = true; SetMode(Mode.Expanded); }
+        if (_mode == Mode.Expanded) RebuildExpanded(waitForSettle: true);
         else { _expDirty = true; SetMode(DesiredRestMode()); }
     }
 
@@ -308,13 +309,13 @@ public sealed partial class IslandWindow : Window
         var wasExpanded = _mode == Mode.Expanded;
         var opening = m == Mode.Expanded && !wasExpanded;
         if (m != Mode.Expanded && _mode == Mode.Expanded) OnCollapsed();
-        if (m == Mode.Expanded && _expDirty) RebuildExpanded();
+        if (m == Mode.Expanded && _expDirty && !_animating) RebuildExpanded();
         _mode = m;
         if (opening) { StaggerIn(); RaiseTop(); }
         var top = _store.Pill();
         (_w.Target, _h.Target, _r.Target) = m switch
         {
-            Mode.Expanded => (ExpandedW, _expandedH, ExpandedShellRadius),
+            Mode.Expanded => (ExpandedW, wasExpanded && _animating ? _h.Target : _expandedH, ExpandedShellRadius),
             Mode.Compact => SideCompact ? (IslandLayout.SideW, IslandLayout.SideH, IslandLayout.SideW / 2) : (_compactW, CompactH, CompactH / 2),
             _ => RestSize(),
         };
@@ -466,7 +467,7 @@ public sealed partial class IslandWindow : Window
         if (_edgeGate.Update(onEdge && _edgeArmed && _mode != Mode.Expanded, dipX, dipY, now))
         {
             _edgeArmed = false; _edgeSummoned = true; _edgeGate.Reset();
-            if (_hidden) { _edgeShow = true; _hidden = false; _show.Target = 1; Kick(); }   // 全屏时也给呼出，收回后下一秒自动再藏
+            if (_hidden) { _edgeShow = true; _hidden = false; _show.Target = 1; }   // SetMode 启动同一段展开和显隐动画
             SetMode(Mode.Expanded);
         }
         // 从顶边呼出后，鼠标还贴在顶部那一条里就别收回去，给它时间挪进岛
@@ -565,8 +566,20 @@ public sealed partial class IslandWindow : Window
             App.Log(Stats.End(_mode.ToString(), App.Hz));
             _frames = 0; _slowFrames = 0; _maxDt = 0;
             if (_mode != Mode.Expanded) App.TrimSoon();
-            else if (_expDirty && !_animating) RebuildExpanded();
-            else SchedulePrebuild();
+            else if (!_animating)
+            {
+                if (_pendingPageFlip is { } flip) GoTo(flip.page, flip.dir);
+                else
+                {
+                    if (_expDirty)
+                    {
+                        if (_deferredRebuildCaller is { } caller) RebuildExpanded(caller: caller.name, file: caller.file, line: caller.line);
+                        else RebuildExpanded();
+                    }
+                    if (!_animating) RetargetExpandedHeight();
+                }
+                SchedulePrebuild();
+            }
         }
     }
 
@@ -911,13 +924,52 @@ public sealed partial class IslandWindow : Window
         }
     }
 
-    private void RebuildExpanded()
+    private const long AnimatedRebuildInterval = 100;
+    private bool _rebuildingExpanded;
+    private long _lastExpandedRebuild = -AnimatedRebuildInterval;
+    private (string name, string file, int line)? _deferredRebuildCaller;
+    private readonly Queue<long> _expandedRebuildTimes = new();
+    private long _lastRebuildStormLog = -60_000;
+
+    private bool CanRebuildExpanded(long now) =>
+        !_rebuildingExpanded && (!_animating || now - _lastExpandedRebuild >= AnimatedRebuildInterval);
+
+    private void RebuildExpanded(bool waitForSettle = false, [CallerMemberName] string caller = "",
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+    {
+        var now = Environment.TickCount64;
+        if (!CanRebuildExpanded(now) || waitForSettle && _animating)
+        {
+            // 复用停稳分支；收起时留给下次展开，避免同一轮反复排队。
+            _expDirty = true;
+            _deferredRebuildCaller = (caller, file, line);
+            return;
+        }
+
+        _lastExpandedRebuild = now;
+        _deferredRebuildCaller = null;
+        _rebuildingExpanded = true;
+        try
+        {
+            while (_expandedRebuildTimes.TryPeek(out var oldest) && now - oldest >= 1000) _expandedRebuildTimes.Dequeue();
+            _expandedRebuildTimes.Enqueue(now);
+            if (_expandedRebuildTimes.Count > 10 && now - _lastRebuildStormLog >= 60_000)
+            {
+                _lastRebuildStormLog = now;
+                App.Log($"rebuild storm: {_expandedRebuildTimes.Count}/s, caller={caller} ({System.IO.Path.GetFileName(file)}:{line})");
+            }
+            BuildExpandedTree();
+        }
+        finally { _rebuildingExpanded = false; }
+    }
+
+    private void BuildExpandedTree()
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        _expDirty = false;
         _expanded.Children.Clear();
         _expanded.Width = ExpandedW;
         Place(_expanded, ExpandedW);
-        _expDirty = false;
         var stack = NewExpandedStack();
         _mediaFill = null; _mediaTime = null;
         BuildPage(stack);
@@ -927,15 +979,21 @@ public sealed partial class IslandWindow : Window
         _expStack = stack;
         ApplyPageOffset();
         _expanded.Children.Add(stack);
-        var previousHeight = _expandedH;
         _expandedH = MeasureExpanded(stack);
         _expanded.Height = _expandedH;
-        if (_mode == Mode.Expanded) _h.Target = _expandedH;
         _pageCache[_page] = (stack, _expandedH, _mediaFill, _mediaTime);
-        if (_mode == Mode.Expanded && previousHeight != _expandedH) Kick();
+        // 动画跑完再接收数据刷新测出的高度，避免高度弹簧一直追着变化的目标。
+        if (_mode == Mode.Expanded && !_animating) RetargetExpandedHeight();
         if (sw.Elapsed.TotalMilliseconds > 6) App.Log($"rebuild {_page}: {sw.Elapsed.TotalMilliseconds:0.0} ms{(_animating ? "（动画中）" : "")}");
         Stats.Count("rebuild");
         SchedulePrebuild();
+    }
+
+    private void RetargetExpandedHeight()
+    {
+        if (Math.Abs(_h.Target - _expandedH) <= 0.5) return;
+        _h.Target = _expandedH;
+        Kick();
     }
 
     // ── 翻页预建：展开着的时候，趁 UI 空闲把左右相邻的页先建好放进缓存，翻过去直接换上（原来每次翻页现建 30–100 ms）
@@ -1020,9 +1078,12 @@ public sealed partial class IslandWindow : Window
 
     // 翻页时优先复用已经建好的页面（组件页每秒刷新，始终现建）
     private readonly Dictionary<Page, (StackPanel stack, double h, Border? fill, TextBlock? time)> _pageCache = [];
+    private bool NeedsExpandedRebuild(Page page) => _expDirty || page == Page.Widgets || !_pageCache.ContainsKey(page);
+
     private void ShowPage()
     {
-        if (_expDirty || _page == Page.Widgets || !_pageCache.TryGetValue(_page, out var c)) { RebuildExpanded(); return; }
+        if (NeedsExpandedRebuild(_page)) { RebuildExpanded(); return; }
+        var c = _pageCache[_page];
         (c.stack.Parent as Panel)?.Children.Remove(c.stack);
         _expanded.Children.Clear();
         _mediaFill = c.fill; _mediaTime = c.time;

@@ -151,7 +151,6 @@ public sealed partial class IslandWindow
             CornerRadius = ExpandedCardCorners,
             Background = Theme.IsGlass ? Theme.Pill : Brushes.Transparent,
             Padding = new Thickness(16, 12, 16, 10),
-            Child = sp,
         };
         if (w == null)
         {
@@ -164,9 +163,11 @@ public sealed partial class IslandWindow
                 card.Child = WithWidgetEdit(sp, edit, titleCenter: 10);
                 Grid.SetColumnSpan(sp, 2);
             }
+            else card.Child = sp;
             return card;
         }
 
+        card.Child = sp;
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition());
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

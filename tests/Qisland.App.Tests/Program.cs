@@ -58,6 +58,9 @@ internal static class Program
         if (args.Contains("--island-refresh"))
         {
             Run("Island store refresh and animation", VerifyIslandStoreRefresh);
+            Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
+            Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
+            Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
             return _failed == 0 ? 0 : 1;
         }
 
@@ -91,6 +94,8 @@ internal static class Program
         Run("Island weather: flat forecast layouts and theme colors", VerifyIslandWeather);
         Run("Island shadow: visibility and contour updates", VerifyIslandShadow);
         Run("Island store refresh and animation", VerifyIslandStoreRefresh);
+        Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
+        Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -180,6 +185,95 @@ internal static class Program
             island.SettleNow();
             island.Close();
         }
+    }
+
+    private static void VerifyIslandMediaRefresh()
+    {
+        var island = new IslandWindow(new ActivityStore(), warmIcons: false) { SnapshotMode = true };
+        var media = new MediaWatcher(island.Dispatcher);
+        island.Media = media;
+        media.Changed += island.OnMediaChanged;
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(IslandWindow);
+        object? Field(string name) => type.GetField(name, members)!.GetValue(island);
+        void Call(string name, params object?[] args) => type.GetMethod(name, members)!.Invoke(island, args);
+        bool Animating() => Field("_animating") is true;
+
+        try
+        {
+            var logPath = Path.Combine(App.DataDir, "qisland.log");
+            var logStart = File.Exists(logPath) ? File.ReadAllText(logPath).Length : 0;
+            // 重放全屏隐藏停稳、顶边呼出时的显隐目标，再走公开的展开入口。
+            type.GetField("_hidden", members)!.SetValue(island, true);
+            ((Spring)Field("_show")!).Target = 0;
+            Call("Kick");
+            island.SettleNow();
+            Assert(Field("_mode")!.ToString() == "Idle" && Field("_hidden") is true &&
+                ((Spring)Field("_show")!).Value == 0 && !Animating(), "起点是已停稳的隐藏 Idle");
+            type.GetField("_hidden", members)!.SetValue(island, false);
+            ((Spring)Field("_show")!).Target = 1;
+            Call("Kick");
+            island.PeekFor(600);
+            Assert(Field("_mode")!.ToString() == "Expanded" && Animating(), "已呼出并开始展开动画");
+
+            var playing = new MediaState("媒体测试", "", "Chrome", "chrome", true,
+                BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[4], 4),
+                TimeSpan.Zero, TimeSpan.FromMinutes(2), DateTime.Now, Video: true);
+            var timestamp = TimeSpan.FromSeconds(1);
+            var stack = Field("_expStack");
+            var rebuilt = 0;
+            var settled = 0;
+            for (var i = 0; i < 120; i++)
+            {
+                // 40 Hz 注入会话出现 / 消失。ShowDemo 和系统媒体刷新触发同一个 Changed。
+                media.ShowDemo(i % 2 == 0 ? playing : null!);
+                if (Animating())
+                {
+                    timestamp += TimeSpan.FromMilliseconds(25);
+                    var frame = Activator.CreateInstance(typeof(RenderingEventArgs), members, null, [timestamp], null);
+                    Call("OnRendering", null, frame);
+                }
+                if (!ReferenceEquals(stack, Field("_expStack"))) { stack = Field("_expStack"); rebuilt++; }
+                if (!Animating()) settled++;
+            }
+            Console.WriteLine($"  120 次媒体变化，重建 {rebuilt} 次，停稳帧 {settled}");
+            var log = File.ReadAllText(logPath)[logStart..];
+            Assert(rebuilt < 30 && log.Contains("anim → Expanded", StringComparison.Ordinal),
+                $"连续媒体变化时重建有界且动画到达停稳分支（重建 {rebuilt}/120）");
+        }
+        finally
+        {
+            media.Changed -= island.OnMediaChanged;
+            island.SettleNow();
+            island.Close();
+        }
+    }
+
+    private static void VerifyIslandWeatherRebuild()
+    {
+        var island = new IslandWindow(new ActivityStore(), warmIcons: false) { SnapshotMode = true };
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(IslandWindow);
+        var page = type.GetField("_page", members)!;
+        page.SetValue(island, Enum.Parse(page.FieldType, "Widgets"));
+        try
+        {
+            // 走启动预热用的构建入口，先测天气尚未加载，再测已有天气。
+            var rebuild = type.GetMethod("RebuildExpanded", members)!;
+            for (var i = 0; i < 6; i++)
+            {
+                if (i == 3) island.SetWeather(new WeatherSnapshot(18, 2, 16, 55, 12, 0, 21, 12), null);
+                rebuild.Invoke(island, new object?[rebuild.GetParameters().Length]);
+                var stack = (StackPanel)type.GetField("_expStack", members)!.GetValue(island)!;
+                // Walk 同时遍历可视树和逻辑树，同一实例会被重复访问：按引用去重后再数齿轮个数。
+                var gears = FindVisualChildren<System.Windows.Controls.Button>(stack)
+                    .Where(b => AutomationProperties.GetName(b) == "编辑组件").Distinct().ToList();
+                Assert(gears.Count == 1, $"每次重建后整页只有一个编辑齿轮（发现 {gears.Count} 个）");
+                Assert(LogicalTreeHelper.GetParent(gears[0]) is Canvas, "每次重建后的齿轮有且只有一个布局容器");
+                Assert(CollectTextBlocks(stack).Contains(i < 3 ? "正在获取天气" : "18°"), "组件页显示当次天气状态");
+            }
+        }
+        finally { island.Close(); }
     }
 
     private static void VerifyIslandLayout()
@@ -1584,9 +1678,14 @@ internal static class Program
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            // 工作流脚本按 UTF-8 输出 JSON（ensure_ascii=False）；机器默认代码页是 GBK 时
+            // 子进程 stdout 也走 GBK，中文错位会吞掉 JSON 字符串的收尾引号。固定成 UTF-8。
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
         psi.ArgumentList.Add(script);
         foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEnd();
         var stderr = p.StandardError.ReadToEnd();

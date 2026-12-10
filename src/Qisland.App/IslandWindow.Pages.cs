@@ -60,6 +60,7 @@ public sealed partial class IslandWindow
             foreach (var kv in built) if (kv.Key != keep) _pageCache[kv.Key] = kv.Value;
         };
         warm.Start();
+        Closed += (_, _) => warm.Stop();
         Deactivated += (_, _) => EndEditing();
         AllowDrop = true;
         PreviewMouseWheel += (_, e) => { OnScroll(-e.Delta); e.Handled = true; };
@@ -210,10 +211,18 @@ public sealed partial class IslandWindow
         return IntPtr.Zero;
     }
 
+    private (Page page, int dir)? _pendingPageFlip;
+
     private void GoTo(Page p, int dir)
     {
         _pageFlippedAt = DateTime.Now;
+        _pendingPageFlip = null;
         if (p == _page) return;
+        if (NeedsExpandedRebuild(p) && !CanRebuildExpanded(Environment.TickCount64))
+        {
+            _pendingPageFlip = (p, dir);
+            return;
+        }
         ResetNoticeList();
         if (p == Page.Widgets) { _wScroll = 0; _wScrollTT.BeginAnimation(TranslateTransform.YProperty, null); _wScrollTT.Y = 0; } // 每次翻进来都从顶部开始
         if (_page == Page.Widgets && _widgetEdit) { _widgetEdit = false; _pageCache.Remove(Page.Widgets); }
@@ -223,6 +232,7 @@ public sealed partial class IslandWindow
         _page = p;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         ShowPage();
+        if (_mode == Mode.Expanded) RetargetExpandedHeight();
         var t1 = sw.Elapsed.TotalMilliseconds;
         if (p == Page.Widgets) { EnterWidgets(); PopWidgets(); }
         else PopChildren();
@@ -368,6 +378,7 @@ public sealed partial class IslandWindow
     {
         // 收起后回到主页，下次悬停先看到消息
         EndEditing();
+        _pendingPageFlip = null;
         if (_showAllNotices) { ResetNoticeList(); _expDirty = true; }
         if (_page != Page.Home && !_dragging) { _page = Page.Home; _expDirty = true; }
         // 收起后别的页的预建缓存用不到了：丢掉，下次展开空闲时再建（省几 MB 到几十 MB 的可视树）
