@@ -26,7 +26,7 @@ public sealed partial class IslandWindow
         if (task == null) return;
         _focusDone = task;
         _focusDoneAt = DateTime.Now;
-        _page = Page.Home;
+        SetPage(Page.Home);
         _expDirty = true;
         _peekUntil = DateTime.Now.AddSeconds(12);
         if (_mode == Mode.Expanded) RebuildExpanded();
@@ -37,7 +37,7 @@ public sealed partial class IslandWindow
     /// <summary>点了待办提醒：展开到待办页，停留几秒。</summary>
     public void OpenTodoPage()
     {
-        _page = Page.Todo;
+        SetPage(Page.Todo);
         _expDirty = true;
         _peekUntil = DateTime.Now.AddSeconds(8);
         if (_mode == Mode.Expanded) RebuildExpanded();

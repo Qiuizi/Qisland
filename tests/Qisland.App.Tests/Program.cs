@@ -61,6 +61,9 @@ internal static class Program
             Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
             Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
             Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
+            Run(nameof(VerifyDirectPageCancelsFlip), VerifyDirectPageCancelsFlip);
+            Run(nameof(VerifyCompactTitleAlignment), VerifyCompactTitleAlignment);
+            Run(nameof(VerifyDownloads), VerifyDownloads);
             Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -98,6 +101,9 @@ internal static class Program
         Run(nameof(VerifyIslandMediaRefresh), VerifyIslandMediaRefresh);
         Run(nameof(VerifyIslandWeatherRebuild), VerifyIslandWeatherRebuild);
         Run(nameof(VerifyIslandDpiStorm), VerifyIslandDpiStorm);
+        Run(nameof(VerifyDirectPageCancelsFlip), VerifyDirectPageCancelsFlip);
+        Run(nameof(VerifyCompactTitleAlignment), VerifyCompactTitleAlignment);
+        Run(nameof(VerifyDownloads), VerifyDownloads);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -280,45 +286,213 @@ internal static class Program
 
     private static void VerifyIslandDpiStorm()
     {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(IslandWindow);
+        var anchor = new IntPtr(1);
+        var actual = anchor;
+        var scale = 1.0;
+        var moves = new List<IntPtr>();
+        var sources = new List<string?>();
+        var frames = 0;
+        Action? onDpiChanged = null;
+        var island = new IslandWindow(new ActivityStore(), warmIcons: false)
+        {
+            SnapshotMode = true,
+            FrameAppliedForTest = () => frames++,
+            ExpandedRebuiltForTest = sources.Add,
+            ReadDpiForTest = () => (actual, scale),
+            MoveForDpiTest = monitor =>
+            {
+                moves.Add(monitor);
+                onDpiChanged!();  // 模拟移动触发新的 DPI 事件，且窗口暂时仍跨屏。
+            },
+        };
+        try
+        {
+            onDpiChanged = type.GetMethods(members | BindingFlags.DeclaredOnly)
+                .Single(m => m.Name == "OnDpiChanged").CreateDelegate<Action>(island);
+            object? Field(string name) => type.GetField(name, members)!.GetValue(island);
+            type.GetField("_monitor", members)!.SetValue(island, anchor);
+            type.GetField("_dpiScaleX", members)!.SetValue(island, scale);
+            island.PeekFor(600);
+            island.SettleNow();
+            Assert(Field("_mode")!.ToString() == "Expanded" && Field("_expStack") is StackPanel && Field("_animating") is false,
+                "在已有展开页且弹簧停稳时重放 DPI 事件");
+
+            var logPath = Path.Combine(App.DataDir, "qisland.log");
+            var logStart = File.Exists(logPath) ? File.ReadAllText(logPath).Length : 0;
+            Assert(((DispatcherTimer)Field("_dpiTimer")!).Interval == TimeSpan.FromMilliseconds(120), "保留 120ms 防抖");
+            void Burst(Func<int, double> dpiAt, int expectedRebuilds, int expectedFrames, int expectedMoves)
+            {
+                var before = Field("_expStack");
+                sources.Clear();
+                frames = 0;
+                moves.Clear();
+                for (var i = 0; i < 50; i++) { scale = dpiAt(i); onDpiChanged(); }
+                Assert(sources.Count == 0 && frames == 0 && moves.Count == 0,
+                    "防抖回调执行前没有重建、应用帧或移动");
+                // 留出两拍，覆盖纠偏导致的追加 DPI 事件。
+                WaitWithPump(Task.Delay(330));
+                Assert(sources.Count == expectedRebuilds && sources.All(source => source == "dpi") &&
+                    ReferenceEquals(before, Field("_expStack")) == (expectedRebuilds == 0), $"DPI 重建应为 {expectedRebuilds} 次，实际 {sources.Count} 次");
+                Assert(frames == expectedFrames, $"DPI ApplyFrame 应为 {expectedFrames} 次，实际 {frames} 次");
+                Assert(moves.Count == expectedMoves && moves.All(m => m == anchor), $"应向原锚点移动 {expectedMoves} 次，实际 {moves.Count} 次");
+                Assert(Field("_dpiPending") is false && Field("_dpiHandling") is false && Field("_dpiDebounce") is false,
+                    "合并处理收敛：无残留 pending 与执行标记");
+            }
+
+            Burst(_ => 1.0, 0, 0, 0);
+            Burst(i => i % 2 == 0 ? 1.0 : 1.25, 1, 1, 0);
+            Burst(i => i % 2 == 0 ? 1.5 : 1.25, 0, 0, 0);
+            actual = new IntPtr(2);
+            Burst(_ => 1.5, 1, 1, 1);
+            Burst(_ => 1.5, 0, 0, 0);
+            Assert((IntPtr)Field("_monitor")! == anchor, "跨屏纠偏不接管原锚点");
+            actual = anchor;
+            Burst(_ => 1.5, 0, 0, 0);
+            Assert((double)Field("_dpiScaleX")! == 1.5, "已同步最后一个 DPI");
+            var log = File.Exists(logPath) ? File.ReadAllText(logPath)[logStart..] : "";
+            Assert(!log.Contains("rebuild storm", StringComparison.Ordinal), "高频 DPI 事件不触发重建风暴日志");
+            Console.WriteLine("  50 次同屏重复：0 重建、0 帧、0 移动；50 次交替 DPI：1 次 dpi 重建；跨屏：1 次纠偏。");
+        }
+        finally { island.SettleNow(); island.Close(); }
+    }
+
+    private static void VerifyDirectPageCancelsFlip()
+    {
         var island = new IslandWindow(new ActivityStore(), warmIcons: false) { SnapshotMode = true };
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(IslandWindow);
+        object? Field(string name) => type.GetField(name, members)!.GetValue(island);
+        try
+        {
+            island.PeekFor(600);
+            var goTo = type.GetMethod("GoTo", members)!;
+            type.GetField("_lastExpandedRebuild", members)!.SetValue(island, Environment.TickCount64);
+            goTo.Invoke(island, [Enum.Parse(goTo.GetParameters()[0].ParameterType, "Widgets"), 1]);
+            Assert(Field("_animating") is true && Field("_pendingPageFlip") != null, "展开动画中已有待执行的组件页翻页");
+            island.OpenTodoPage();
+            Assert(Field("_page")!.ToString() == "Todo", "待办入口立即改变目标页");
+
+            var render = type.GetMethod("OnRendering", members)!;
+            for (var i = 0; i < 120 && Field("_animating") is true; i++)
+            {
+                var timestamp = (TimeSpan)Field("_lastRender")! + TimeSpan.FromSeconds(1.0 / 60);
+                var args = Activator.CreateInstance(typeof(RenderingEventArgs), members, null, [timestamp], null);
+                render.Invoke(island, [null, args]);
+            }
+            Assert(Field("_animating") is false && Field("_page")!.ToString() == "Todo" && Field("_pendingPageFlip") == null,
+                "弹簧停稳后仍在待办页，旧翻页没有覆盖直接跳转");
+            Assert(CollectTextBlocks((StackPanel)Field("_expStack")!).Contains("待办"), "停稳后可见内容属于待办页");
+        }
+        finally { island.SettleNow(); island.Close(); }
+    }
+
+    private static void VerifyCompactTitleAlignment()
+    {
+        var store = new ActivityStore();
+        var island = new IslandWindow(store, warmIcons: false) { SnapshotMode = true };
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(IslandWindow);
         try
         {
-            // SnapshotMode 下 SetupScreen 提前返回，直接驱动入口方法本身：和真实 DpiChanged 回调走同一段合并逻辑。
-            var onDpiChanged = type.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
-                .Single(m => m.Name == "OnDpiChanged").CreateDelegate<Action>(island);
-            object? Field(string name) => type.GetField(name, members)!.GetValue(island);
+            var grid = (Grid)type.GetField("_compact", members)!.GetValue(island)!;
+            void CheckTitle(string titleText)
+            {
+                type.GetMethod("RebuildCompact", members)!.Invoke(island, null);
+                var title = grid.Children.OfType<TextBlock>().Single(t => Grid.GetColumn(t) == 1);
+                grid.Measure(new Size(grid.Width, grid.Height));
+                grid.Arrange(new Rect(0, 0, grid.Width, grid.Height));
+                var dpi = VisualTreeHelper.GetDpi(title);
+                var text = new FormattedText(title.Text, System.Globalization.CultureInfo.CurrentCulture, title.FlowDirection,
+                    new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch), title.FontSize, title.Foreground, dpi.PixelsPerDip);
+                var left = title.TranslatePoint(new Point(), grid).X;
+                var textX = left + (title.TextAlignment == TextAlignment.Center ? title.ActualWidth : text.Width) / 2;
+                var columnX = grid.ColumnDefinitions[0].ActualWidth + grid.ColumnDefinitions[1].ActualWidth / 2;
+                var deltaPx = Math.Abs(textX - columnX) * dpi.DpiScaleX;
+                Assert(title.Text == titleText && title.TextTrimming == TextTrimming.CharacterEllipsis && grid.Width == 200, "短标题保留 200 DIP 和省略号规则");
+                Assert(title.HorizontalAlignment == System.Windows.HorizontalAlignment.Center && title.TextAlignment == TextAlignment.Center && deltaPx <= 1,
+                    $"{titleText} 标题在中槽内居中，偏差 {deltaPx:F2}px");
+            }
 
-            var logPath = Path.Combine(App.DataDir, "qisland.log");
-            var logStart = File.Exists(logPath) ? File.ReadAllText(logPath).Length : 0;
-            var stack = Field("_expStack");
-            var rebuilt = 0;
-            // 预置一个与当前窗口 DPI 不同的缩放：模拟岛从另一块屏搬过来后 DPI 还没同步的状态。
-            type.GetField("_dpiScaleX", members)!.SetValue(island, 0.0);
-
-            // 连续 50 次高频 DpiChanged：真实场景里事件连发 48/s，全部落在同一个防抖窗口内。
-            for (var i = 0; i < 50; i++) onDpiChanged();
-            // DispatcherTimer 需要 Win32 消息泵才会到点：PushFrame 泵 150ms（防抖窗口 120ms）。
-            var frame = new DispatcherFrame();
-            _ = Task.Delay(150).ContinueWith(_ => island.Dispatcher.BeginInvoke(() => frame.Continue = false), TaskScheduler.Default);
-            Dispatcher.PushFrame(frame);
-            var log = File.ReadAllText(logPath)[logStart..];
-            Assert(!log.Contains("rebuild storm", StringComparison.Ordinal), "高频 DPI 事件不触发重建风暴日志");
-            Assert(rebuilt <= 3, $"50 次高频 DpiChanged 被合并为有界次数的重建（实际重建 {rebuilt} 次）");
-            Assert(Field("_dpiPending") is false && Field("_dpiHandling") is false && Field("_dpiDebounce") is false,
-                "合并处理收敛：无残留 pending 与执行标记");
-            Assert((double)Field("_dpiScaleX")! > 0.0, "处理时已同步当前窗口的 DPI 缩放");
-
-            // 落回原屏且 DPI 已同步的空转事件：不再做任何重建。
-            var before = Field("_expStack");
-            for (var i = 0; i < 10; i++) onDpiChanged();
-            var frame2 = new DispatcherFrame();
-            _ = Task.Delay(150).ContinueWith(_ => island.Dispatcher.BeginInvoke(() => frame2.Continue = false), TaskScheduler.Default);
-            Dispatcher.PushFrame(frame2);
-            Assert(ReferenceEquals(before, Field("_expStack")), "落回原屏的重复事件不重建页面");
+            store.Upsert(new IslandActivity("download:test", "download", "test.exe", "", ActivityKind.Running, 62), sticky: true);
+            CheckTitle("test.exe");
+            var osd = type.GetField("_osd", members)!;
+            osd.SetValue(island, Enum.Parse(osd.FieldType, "Lock"));
+            type.GetField("_lockName", members)!.SetValue(island, "大写锁定");
+            CheckTitle("大写锁定");
         }
         finally { island.Close(); }
+    }
+
+    private static void VerifyDownloads()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(App.DataDir, "downloads"));
+        var store = new ActivityStore();
+        var now = DateTime.UtcNow;
+        var watch = new SystemWatch(store, dir.FullName, () => now);
+        string Partial(string name) => Path.Combine(dir.FullName, name + ".crdownload");
+        void Write(string file, int bytes, DateTime written)
+        {
+            File.WriteAllBytes(file, new byte[bytes]);
+            File.SetLastWriteTimeUtc(file, written);
+        }
+        void Poll() { watch.Downloads(); now = now.AddSeconds(1); }
+
+        var stale = Partial("abandoned.exe");
+        Write(stale, 242_121, now.AddHours(-5));
+        for (var i = 0; i < 5; i++) Poll();
+        Assert(!store.Ranked().Any(a => a.Id.StartsWith("download:", StringComparison.Ordinal)), "五次轮询都不显示未增长的旧下载");
+        Write(Path.Combine(dir.FullName, "abandoned.exe"), 1, now);
+        File.Delete(stale);
+        Poll();
+        Assert(store.Ranked().Count == 0, "删除从未活跃的旧下载不报完成，即使目录里有同名成品");
+
+        var stalled = Partial("stalled.exe");
+        Write(stalled, 100, now);
+        Poll();
+        Assert(store.Get("download:" + stalled)?.Kind == ActivityKind.Running, "首次看到最近写入的非空文件就显示");
+        now = now.AddSeconds(91);
+        Poll();
+        Write(Path.Combine(dir.FullName, "unrelated.exe"), 1, now);
+        File.Delete(stalled);
+        Poll();
+        Assert(store.Ranked().Count == 0, "停滞残片消失时不把新写入的无关文件当成下载成品");
+
+        var running = Partial("test.exe");
+        var id = "download:" + running;
+        Write(running, 0, now);
+        Poll();
+        Poll();
+        Assert(store.Get(id) == null, "Chrome 新建的空占位文件不显示");
+        Write(running, 100, now.AddHours(-5));
+        Poll();
+        Assert(store.Get(id)?.Kind == ActivityKind.Running, "文件增长时开始显示，即使 mtime 较旧");
+        File.SetLastWriteTimeUtc(running, now);
+        Poll();
+        Assert(store.Get(id)?.Kind == ActivityKind.Running, "短暂停顿且 mtime 较新时仍显示");
+        now = now.AddSeconds(91);
+        Poll();
+        Assert(store.Get(id) == null, "超过 90 秒无更新后移除下载活动");
+
+        Write(running, 200, now);
+        Poll();
+        Assert(store.Get(id)?.Kind == ActivityKind.Running, "停滞文件恢复增长后重新显示");
+        var final = Path.Combine(dir.FullName, "test.exe");
+        File.Move(running, final);
+        Poll();
+        var done = store.Get("download:done:" + final);
+        Assert(store.Get(id) == null && done is { Kind: ActivityKind.Done, Title: "下载完成" }, "活跃文件完成重命名后显示 Done");
+
+        var island = new IslandWindow(store, warmIcons: false) { SnapshotMode = true };
+        try
+        {
+            var opened = false;
+            island.OpenRequested = a => opened = a.Id == done!.Id;
+            typeof(IslandWindow).GetMethod("ActivateItem", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(island, [done, true]);
+            Assert(opened && store.Get(done!.Id) == null, "点击下载完成提醒会跳转并消费条目");
+        }
+        finally { island.SettleNow(); island.Close(); }
     }
 
     private static void VerifyIslandLayout()

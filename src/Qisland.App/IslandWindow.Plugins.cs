@@ -131,7 +131,7 @@ public sealed partial class IslandWindow
         {
             var keys = ids.Select(i => "p:" + i).ToList();
             _widgetList = keys.Select(k => (k, true)).Concat(WidgetIds().Where(k => !keys.Contains(k)).Select(k => (k, false))).ToList();
-            _page = Page.Widgets; _expDirty = true; _pageCache.Clear(); _wScroll = 0;
+            SetPage(Page.Widgets); _expDirty = true; _pageCache.Clear(); _wScroll = 0;
             await Shot(dir, name, Mode.Expanded);
         }
         await Show("40-declarative-cards", "github-repo-radar", "countdown-milestone");

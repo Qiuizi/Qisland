@@ -46,7 +46,7 @@ public sealed partial class IslandWindow
             var keep = _page;
             foreach (var p in Enum.GetValues<Page>())
             {
-                _page = p;
+                SetPage(p);
                 var t = System.Diagnostics.Stopwatch.StartNew();
                 RebuildExpanded(track: false);   // 预热一轮 13 连建：合法批量，不进风暴计数
                 _expanded.UpdateLayout();
@@ -54,8 +54,8 @@ public sealed partial class IslandWindow
             }
             // 预热完把每页都放进缓存（RebuildExpanded 会清缓存，所以逐页建完再按顺序留存）
             var built = new Dictionary<Page, (StackPanel, double, Border?, TextBlock?)>();
-            foreach (var p in Enum.GetValues<Page>()) { _page = p; RebuildExpanded(track: false); built[p] = (_expStack!, _expandedH, _mediaFill, _mediaTime); }
-            _page = keep;
+            foreach (var p in Enum.GetValues<Page>()) { SetPage(p); RebuildExpanded(track: false); built[p] = (_expStack!, _expandedH, _mediaFill, _mediaTime); }
+            SetPage(keep);
             RebuildExpanded(track: false);
             foreach (var kv in built) if (kv.Key != keep) _pageCache[kv.Key] = kv.Value;
         };
@@ -213,11 +213,17 @@ public sealed partial class IslandWindow
 
     private (Page page, int dir)? _pendingPageFlip;
 
+    private void SetPage(Page page)
+    {
+        // 直接跳页优先于上一轮动画里排队的翻页。
+        _pendingPageFlip = null;
+        _page = page;
+    }
+
     private void GoTo(Page p, int dir)
     {
         _pageFlippedAt = DateTime.Now;
-        _pendingPageFlip = null;
-        if (p == _page) return;
+        if (p == _page) { _pendingPageFlip = null; return; }
         if (NeedsExpandedRebuild(p) && !CanRebuildExpanded(Environment.TickCount64))
         {
             _pendingPageFlip = (p, dir);
@@ -229,7 +235,7 @@ public sealed partial class IslandWindow
         var from = (int)_page;
         var old = _expStack;
         var (carryX, carryV) = _flipping ? (_pageX.Value, _pageX.Velocity) : (0, 0);
-        _page = p;
+        SetPage(p);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         ShowPage();
         if (_mode == Mode.Expanded) RetargetExpandedHeight();
@@ -380,7 +386,7 @@ public sealed partial class IslandWindow
         EndEditing();
         _pendingPageFlip = null;
         if (_showAllNotices) { ResetNoticeList(); _expDirty = true; }
-        if (_page != Page.Home && !_dragging) { _page = Page.Home; _expDirty = true; }
+        if (_page != Page.Home && !_dragging) { SetPage(Page.Home); _expDirty = true; }
         // 收起后别的页的预建缓存用不到了：丢掉，下次展开空闲时再建（省几 MB 到几十 MB 的可视树）
         foreach (var p in _pageCache.Keys.Where(p => p != Page.Home).ToList()) _pageCache.Remove(p);
     }
@@ -526,7 +532,7 @@ public sealed partial class IslandWindow
         if (_page != Page.Shelf || _mode != Mode.Expanded)
         {
             var wasOpen = _mode == Mode.Expanded;
-            _page = Page.Shelf;
+            SetPage(Page.Shelf);
             RebuildExpanded();
             if (wasOpen) { _pageX.Value = 110; _pageX.Velocity = 0; _pageX.Target = 0; ApplyPageOffset(); Kick(); }
             SetMode(Mode.Expanded);
@@ -546,7 +552,7 @@ public sealed partial class IslandWindow
         e.Handled = true;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
-            _page = Page.Shelf;
+            SetPage(Page.Shelf);
             _shelf.Add(files);
             App.Log($"文件架 +{files.Length}");
         }

@@ -21,7 +21,7 @@ public partial class IslandWindow
         _expDirty = true;
         if (grew)
         {
-            _page = Page.Home;
+            SetPage(Page.Home);
             _peekUntil = DateTime.Now + ApprovalBroker.Wait;
             if (_mode == Mode.Expanded) RebuildExpanded();
             SetMode(Mode.Expanded);

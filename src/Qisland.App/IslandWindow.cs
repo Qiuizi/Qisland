@@ -61,6 +61,8 @@ public sealed partial class IslandWindow : Window
     private double _maxDt;
     /// <summary>逐帧统计（帧间隔、UI 线程每帧耗时、改区域 / 改高度 / 布局 / 玻璃贴图 / GC 次数），停稳时写一行日志。</summary>
     internal static readonly FrameStats Stats = new();
+    internal Action? FrameAppliedForTest { get; init; }
+    internal Action<string?>? ExpandedRebuiltForTest { get; init; }
     private readonly System.Diagnostics.Stopwatch _frameSw = new();
     private readonly Action _frameDone;
     private (long refresh, long frame, long late, long dropped, long missed)? _dwm0;
@@ -586,6 +588,7 @@ public sealed partial class IslandWindow : Window
 
     private void ApplyFrame()
     {
+        FrameAppliedForTest?.Invoke();
         StepFlip();
         ApplyPageOffset();
         // 极简小条只有 5 DIP 厚：下限放到 4，半径不超过一半厚度
@@ -874,8 +877,10 @@ public sealed partial class IslandWindow : Window
         var src = Theme.SourceName(a.Source);
         var titleGap = DesignMetrics.IconTextGap(13, tile: true);
         var title = Txt(13, FontWeights.Bold, Theme.Primary);
+        title.HorizontalAlignment = HorizontalAlignment.Center;
+        title.TextAlignment = TextAlignment.Center;
         title.VerticalAlignment = VerticalAlignment.Center;
-        title.Margin = new Thickness(titleGap, 0, 10, 0);
+        title.Margin = new Thickness(titleGap, 0, titleGap, 0);
         // 左边的图标已经说明了来源（微信、QQ、Codex…），文字只放内容本身，不再跟一个「微信」
         title.Text = string.IsNullOrWhiteSpace(a.Title) ? src : a.Title;
         Align.Text(title);
@@ -970,6 +975,7 @@ public sealed partial class IslandWindow : Window
                 }
             }
             BuildExpandedTree();
+            ExpandedRebuiltForTest?.Invoke(source);
         }
         finally { _rebuildingExpanded = false; }
     }
@@ -1027,16 +1033,21 @@ public sealed partial class IslandWindow : Window
             var p = (Page)((int)_page + d);
             if ((int)p < 0 || (int)p > LastPage || p == Page.Widgets || _pageCache.ContainsKey(p)) continue;
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var keep = (_page, _expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone);
+            var keepPage = _page;
+            var keep = (_expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone);
             try
             {
-                _page = p; _mediaFill = null; _mediaTime = null;
+                SetPage(p); _mediaFill = null; _mediaTime = null;
                 var stack = NewExpandedStack();
                 BuildPage(stack);
                 _pageCache[p] = (stack, MeasureExpanded(stack), _mediaFill, _mediaTime);
                 _pageHosts[p] = (_gaugeHost, _timerHost, _dropZone);
             }
-            finally { (_page, _expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone) = keep; }
+            finally
+            {
+                SetPage(keepPage);
+                (_expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone) = keep;
+            }
             if (sw.Elapsed.TotalMilliseconds > 6) App.Log($"prebuild {p}: {sw.Elapsed.TotalMilliseconds:0.0} ms");
             SchedulePrebuild();
             return;

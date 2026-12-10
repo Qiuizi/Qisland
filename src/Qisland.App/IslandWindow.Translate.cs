@@ -142,7 +142,7 @@ public sealed partial class IslandWindow
     private void ShowAiCard(AiCard card, double seconds)
     {
         _ai = card;
-        _page = Page.Home;
+        SetPage(Page.Home);
         _peekUntil = DateTime.Now.AddSeconds(seconds);
         _expDirty = true;
         if (_mode == Mode.Expanded) RebuildExpanded();

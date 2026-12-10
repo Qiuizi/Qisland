@@ -136,6 +136,8 @@ public sealed partial class IslandWindow
         _compact.Children.Add(key);
         var t = Txt(13, FontWeights.SemiBold, Theme.Primary);
         t.Text = _lockName; t.VerticalAlignment = VerticalAlignment.Center; t.Margin = new Thickness(10, 0, 10, 0);
+        t.HorizontalAlignment = HorizontalAlignment.Center;
+        t.TextAlignment = TextAlignment.Center;
         Align.Text(t);
         Grid.SetColumn(t, 1); _compact.Children.Add(t);
         var st = Txt(12, FontWeights.SemiBold, _lockOn ? Theme.Primary : Theme.Tertiary);

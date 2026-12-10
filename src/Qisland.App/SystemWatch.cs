@@ -15,7 +15,14 @@ namespace Qisland.App;
 public sealed partial class SystemWatch
 {
     private readonly ActivityStore _store;
-    public SystemWatch(ActivityStore store) { _store = store; _downloads = DownloadsFolder(); }
+    public SystemWatch(ActivityStore store) : this(store, DownloadsFolder(), () => DateTime.UtcNow) { }
+
+    internal SystemWatch(ActivityStore store, string downloads, Func<DateTime> utcNow)
+    {
+        _store = store;
+        _downloads = downloads;
+        _utcNow = utcNow;
+    }
 
     public void Tick(int n)
     {
@@ -33,7 +40,8 @@ public sealed partial class SystemWatch
         if (a.Id.StartsWith("download:done:", StringComparison.Ordinal))
         {
             var path = a.Id["download:done:".Length..];
-            if (File.Exists(path)) { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); _store.Remove(a.Id); return true; }
+            _store.Remove(a.Id);
+            if (File.Exists(path)) { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); return true; }
         }
         if (a.Dispatch == "download" && Directory.Exists(_downloads)) { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_downloads}\"") { UseShellExecute = true }); return true; }
         return false;
@@ -122,43 +130,57 @@ public sealed partial class SystemWatch
 
     // ───────── 浏览器下载 ─────────
     private readonly string _downloads;
-    private readonly Dictionary<string, (long size, DateTime t, double speed)> _dl = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Func<DateTime> _utcNow;
+    private readonly Dictionary<string, (long size, DateTime t, double speed, bool active, bool wasActive)> _dl = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan DownloadActivityWindow = TimeSpan.FromSeconds(90);
     private static readonly string[] Partial = [".crdownload", ".part", ".downloading", ".tmp.download", ".xltd", ".bc!"];
 
-    private void Downloads()
+    internal void Downloads()
     {
         if (!Directory.Exists(_downloads)) return;
-        var now = DateTime.Now;
+        var now = _utcNow();
         var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var f in Directory.EnumerateFiles(_downloads))
         {
             var ext = Partial.FirstOrDefault(e => f.EndsWith(e, StringComparison.OrdinalIgnoreCase));
             if (ext == null) continue;
-            long size;
-            try { size = new FileInfo(f).Length; } catch { continue; }
             live.Add(f);
-            var name = FinalName(Path.GetFileName(f)[..^ext.Length]);
-            if (_dl.TryGetValue(f, out var prev))
+            long size;
+            DateTime written;
+            try
             {
-                var dt = (now - prev.t).TotalSeconds;
-                var inst = dt > 0 ? (size - prev.size) / dt : 0;
-                var speed = prev.speed <= 0 ? inst : prev.speed * 0.6 + inst * 0.4;
-                _dl[f] = (size, now, speed);
-                if (size == 0 && speed <= 0) continue;   // Chrome 刚建的占位文件
+                var info = new FileInfo(f);
+                size = info.Length;
+                written = info.LastWriteTimeUtc;
+            }
+            catch { continue; }
+
+            var known = _dl.TryGetValue(f, out var prev);
+            var elapsed = (now - prev.t).TotalSeconds;
+            var inst = known && elapsed > 0 ? (size - prev.size) / elapsed : 0;
+            var speed = prev.speed <= 0 ? inst : prev.speed * 0.6 + inst * 0.4;
+            var grew = known && size > prev.size;
+            // Chrome 刚建的空占位文件不显示；有数据的文件按增长或最近写入判断是否还在下载。
+            var active = (size > 0 || speed > 0) && (grew || now - written <= DownloadActivityWindow);
+            _dl[f] = (size, now, active ? speed : 0, active, active || prev.wasActive);
+            if (active)
+            {
+                var name = FinalName(Path.GetFileName(f)[..^ext.Length]);
                 _store.Upsert(new IslandActivity("download:" + f, "download", name, $"{Mb(size)} · {Mb((long)Math.Max(0, speed))}/s", ActivityKind.Running, 62), sticky: true, progress: null);
             }
-            else _dl[f] = (size, now, 0);
+            else if (prev.active) _store.Remove("download:" + f);
         }
         foreach (var gone in _dl.Keys.Where(k => !live.Contains(k)).ToList())
         {
-            _dl.Remove(gone);
+            _dl.Remove(gone, out var prev);
+            if (!prev.wasActive) continue;  // 旧残片或空占位文件消失，不算一次完成。
             _store.Remove("download:" + gone);
             var ext = Partial.First(e => gone.EndsWith(e, StringComparison.OrdinalIgnoreCase));
             var final = gone[..^ext.Length];
-            // Chrome：xxx.crdownload → xxx；Edge 的 “未确认 123.crdownload” 会被改成真实文件名，取最近写入的文件
-            if (!File.Exists(final))
+            // “未确认 123.crdownload” 改名后可取最近写入的文件；已停滞的残片消失时只认同名成品。
+            if (!File.Exists(final) && prev.active)
                 final = new DirectoryInfo(_downloads).EnumerateFiles().Where(i => !Partial.Any(e => i.Name.EndsWith(e, StringComparison.OrdinalIgnoreCase)))
-                    .OrderByDescending(i => i.LastWriteTime).FirstOrDefault(i => now - i.LastWriteTime < TimeSpan.FromSeconds(5))?.FullName ?? "";
+                    .OrderByDescending(i => i.LastWriteTimeUtc).FirstOrDefault(i => now - i.LastWriteTimeUtc < TimeSpan.FromSeconds(5))?.FullName ?? "";
             if (final.Length > 0 && File.Exists(final))
                 _store.Upsert(new IslandActivity("download:done:" + final, "download", "下载完成", Path.GetFileName(final), ActivityKind.Done, 66, DurationSeconds: 8, ResetTtl: true));
         }

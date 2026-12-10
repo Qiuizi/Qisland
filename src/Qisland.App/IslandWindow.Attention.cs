@@ -151,7 +151,11 @@ public sealed partial class IslandWindow
     /// <summary>调试：展开几秒（测展开状态下的占用）。</summary>
     public void PeekFor(double seconds, string? page = null)
     {
-        if (page != null && Enum.TryParse<Page>(page, true, out var pg) && pg != _page) { _page = pg; _expDirty = true; }
+        if (page != null && Enum.TryParse<Page>(page, true, out var pg))
+        {
+            if (pg != _page) _expDirty = true;
+            SetPage(pg);
+        }
         Peek(seconds);
     }
 

@@ -34,7 +34,10 @@ public sealed partial class IslandWindow
     private const int DpiDebounceMs = 120;
     private readonly DispatcherTimer _dpiTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(DpiDebounceMs) };
     private bool _dpiPending, _dpiDebounce, _dpiHandling;
-    private double _dpiScaleX;   // MoveTo 落屏时记录的目标屏 DPI 缩放，用于识别「落回原屏」的空转事件
+    private bool _movingTo, _dpiReanchored;
+    private double _dpiScaleX;   // 上次已处理的窗口 DPI，用于识别空转事件
+    internal Func<(IntPtr monitor, double scale)>? ReadDpiForTest { get; init; }
+    internal Action<IntPtr>? MoveForDpiTest { get; init; }
 
     /// <summary>DpiChanged 入口：只置 pending 并保证有一个防抖拍在排队，绝不 BeginInvoke 堆积。</summary>
     private void OnDpiChanged()
@@ -61,14 +64,22 @@ public sealed partial class IslandWindow
         }
     }
 
-    /// <summary>合并后的 DPI 变化处理：窗口实际所在屏和 DPI 都没变（乒乓落回原屏）就直接跳过。</summary>
+    private (IntPtr monitor, double scale) ReadDpiState() => ReadDpiForTest?.Invoke()
+        ?? (MonitorFromWindow(_hwnd, 2 /*MONITOR_DEFAULTTONEAREST*/), VisualTreeHelper.GetDpi(this).DpiScaleX);
+
     private void HandleDpiChange()
     {
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var mon = MonitorFromWindow(_hwnd, 2 /*MONITOR_DEFAULTTONEAREST*/);
-        if (mon == _monitor && Math.Abs(dpi.DpiScaleX - _dpiScaleX) < 0.001) return;
-        _dpiScaleX = dpi.DpiScaleX;
-        MoveTo(mon);
+        var (actual, scale) = ReadDpiState();
+        if (actual == _monitor) _dpiReanchored = false;
+        else if (!_movingTo && !_dpiReanchored && _monitor != IntPtr.Zero)
+        {
+            // WPF 按新 DPI 改尺寸时可能跨屏。保留前台跟随选定的锚点；回到锚点前只纠偏一次，避免回调来回挪窗口。
+            _dpiReanchored = true;
+            if (MoveForDpiTest is { } move) move(_monitor); else MoveTo(_monitor);
+            (_, scale) = ReadDpiState();
+        }
+        if (Math.Abs(scale - _dpiScaleX) < 0.001) return;
+        _dpiScaleX = scale;
         RebuildCompact();
         if (_mode == Mode.Expanded) RebuildExpanded(source: "dpi"); else _expDirty = true;
         ApplyFrame();
@@ -81,6 +92,7 @@ public sealed partial class IslandWindow
         if (!RegisterHotKey(_hwnd, HotkeyId, 0x0002 | 0x0001 | 0x4000 /*Ctrl+Alt, NOREPEAT*/, 0x51 /*Q*/))
             App.Log("热键 Ctrl+Alt+Q 被占用");
         ApplyAiHotkeys();
+        _dpiScaleX = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // 多屏不同 DPI 下 WPF 收到 WM_DPICHANGED 会按新 DPI 重设窗口物理尺寸，尺寸变化又可能跨屏再触发一轮。
         // 高频重复事件一律合并：先记 pending，防抖窗口内只执行一次；处理期间再来的事件由收尾拍补一次，绝不排队堆积。
         DpiChanged += (_, _) => OnDpiChanged();
@@ -273,7 +285,7 @@ public sealed partial class IslandWindow
 
     private void MoveTo(IntPtr mon)
     {
-        if (_hwnd == IntPtr.Zero || mon == IntPtr.Zero) return;
+        if (_movingTo || _hwnd == IntPtr.Zero || mon == IntPtr.Zero) return;
         var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
         if (!Native.GetMonitorInfo(mon, ref info)) return;
         if (GetDpiForMonitor(mon, 0, out var dx, out _) != 0) dx = 96;
@@ -295,10 +307,12 @@ public sealed partial class IslandWindow
         }
         // 目标屏没变、算出的落点就是当前位置：跳过 SetWindowPos，避免无谓的位置写入把窗口推过 DPI 边界又拉回来。
         if (mon == _monitor && Native.GetWindowRect(_hwnd, out var cur) && cur.Left == x && cur.Top == y) return;
+        if (mon != _monitor) _dpiReanchored = false;
         _monitor = mon;
-        _dpiScaleX = dx / 96.0;
         _monRect = Dock == DockSide.Top ? m : w; _winAtTop = Dock == DockSide.Top && y == m.Top;
-        SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
+        _movingTo = true;
+        try { SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
+        finally { _movingTo = false; }
         FollowShadow();
     }
 

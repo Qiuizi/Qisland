@@ -30,7 +30,7 @@ public sealed partial class IslandWindow
         await Task.Delay(300);
         await Shot(dir, "02-compact", Mode.Compact);
         _peekUntil = DateTime.MinValue;
-        _page = Page.Home; _expDirty = true;
+        SetPage(Page.Home); _expDirty = true;
         await Shot(dir, "03-home", Mode.Expanded);
         foreach (var (p, name) in new[] { (Page.Widgets, "04-widgets"), (Page.Clip, "05-clipboard") })
         {
@@ -45,7 +45,7 @@ public sealed partial class IslandWindow
                 _translated[fox] = "敏捷的棕色狐狸跳过了那只懒狗。";
                 _clips.Insert(0, new ClipItem("图片 1920×1080", null, DateTime.Now.AddSeconds(-20), DemoImage()));
             }
-            _page = p; _expDirty = true;
+            SetPage(p); _expDirty = true;
             await Shot(dir, name, Mode.Expanded);
             if (p == Page.Widgets)
             {
@@ -55,7 +55,7 @@ public sealed partial class IslandWindow
                 if (Timer != null) { Timer.Start(25, "专注"); _pageCache.Clear(); await Shot(dir, "09-widgets-focus", Mode.Expanded); Timer.Cancel(); _pageCache.Clear(); }
             }
         }
-        _page = Page.Home;
+        SetPage(Page.Home);
         SetMode(Mode.Compact);
         foreach (var s in Springs) s.Snap(s.Target);
         foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id);
@@ -68,7 +68,7 @@ public sealed partial class IslandWindow
         OnCountdownChanged();
         await Task.Delay(300);
         await Shot(dir, "10-class-compact", Mode.Compact);
-        _page = Page.Home; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Home); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "11-class-home", Mode.Expanded);
         foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id);
         SetMode(Mode.Idle);
@@ -87,7 +87,7 @@ public sealed partial class IslandWindow
         OnLyricsChanged();
         await Task.Delay(300);
         await Shot(dir, "13-lyrics-compact", Mode.Compact);
-        _page = Page.Home; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Home); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "14-lyrics-home", Mode.Expanded);
         // 作业 DDL：演示数据
         Media = null;
@@ -95,7 +95,7 @@ public sealed partial class IslandWindow
         var realHw = Homework;
         Homework = HomeworkHub.Demo(_store);
         OnHomeworkChanged();
-        _page = Page.Home; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Home); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "15-homework-home", Mode.Expanded);
         SetMode(Mode.Idle);
         await Shot(dir, "16-homework-idle", Mode.Idle);
@@ -109,25 +109,25 @@ public sealed partial class IslandWindow
         Approvals.Changed += OnApprovalsChanged;
         _ = Approvals.Request("codex", "{\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"dotnet publish src/Qisland.App -c Release -o app && git commit -am 'v2 step 5'\"},\"cwd\":\"C:\\\\src\\\\Qisland\"}");
         await Task.Delay(200);
-        _page = Page.Home; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Home); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "17-codex-approval", Mode.Expanded);
         Approvals.CancelAll();
         await Task.Delay(200);
         Quota.Demo(91, 74);
-        _page = Page.Home; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Home); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "18-codex-quota", Mode.Expanded);
         // 4.3：本机 AI 额度（演示数据，不读真实令牌）
         Usage = new AiUsageService(a => a()); Usage.Demo();
-        _page = Page.Agents; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Agents); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "19-ai-usage", Mode.Expanded);
         // 设备电量（演示数据，不读真实设备）
         Devices = new PeripheralWatcher(_store, a => a()); Devices.Demo();
         _widgetList = Widgets().OrderBy(w => w.Id == "devices" ? 0 : 1).ToList();   // 只在快照进程里把设备卡挪到最上面，不写 widgets.txt
-        _page = Page.Widgets; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Widgets); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "20-devices", Mode.Expanded);
         _widgetList = null;
         await SnapshotDiy(dir);
-        _page = Page.Home;
+        SetPage(Page.Home);
         App.Log("snapshot 完成: " + dir);
     }
 
@@ -137,7 +137,7 @@ public sealed partial class IslandWindow
         foreach (var a in _store.Ranked().ToList()) _store.Remove(a.Id);
         QuickStore.Demo(DemoQuick);
         _widgetList = Widgets().OrderBy(w => w.Id == "quick" ? 0 : w.Id == "weather" ? 1 : 2).ToList();
-        _page = Page.Widgets; _expDirty = true; _pageCache.Clear();
+        SetPage(Page.Widgets); _expDirty = true; _pageCache.Clear();
         await Shot(dir, "21-quick-buttons", Mode.Expanded);
 
         // 收起胶囊编排：空闲时天气放左、时间居中；播放时右边加上时间
@@ -171,7 +171,7 @@ public sealed partial class IslandWindow
             if (!names.TryGetValue(key, out var shot)) continue;
             ThemeStore.Demo(e.Pack);
             ApplyLook(ThemeStore.LookFor(e.Pack, Theme.Look.Dark));
-            _page = Page.Widgets; _expDirty = true; _pageCache.Clear(); _wScroll = 0;
+            SetPage(Page.Widgets); _expDirty = true; _pageCache.Clear(); _wScroll = 0;
             await Shot(dir, shot + "-widgets", Mode.Expanded);
             SetMode(Mode.Idle);
             await Shot(dir, shot + "-idle", Mode.Idle);
