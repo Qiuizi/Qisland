@@ -39,9 +39,25 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        var temp = Directory.CreateTempSubdirectory("qisland-app-tests-").FullName;
+        App.DataDir = temp;
+        try { return RunTests(args); }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static int RunTests(string[] args)
+    {
         if (args is ["--island-weather"])
         {
             Run(nameof(VerifyIslandWeather), VerifyIslandWeather);
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--island-refresh"))
+        {
+            Run("Island store refresh and animation", VerifyIslandStoreRefresh);
             return _failed == 0 ? 0 : 1;
         }
 
@@ -74,6 +90,7 @@ internal static class Program
         Run("Island layout: concentric cards and aligned notice text", VerifyIslandLayout);
         Run("Island weather: flat forecast layouts and theme colors", VerifyIslandWeather);
         Run("Island shadow: visibility and contour updates", VerifyIslandShadow);
+        Run("Island store refresh and animation", VerifyIslandStoreRefresh);
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -100,6 +117,69 @@ internal static class Program
     private static void Assert(bool cond, string msg)
     {
         if (!cond) throw new InvalidOperationException("Assertion failed: " + msg);
+    }
+
+    private static void VerifyIslandStoreRefresh()
+    {
+        var store = new ActivityStore();
+        var island = new IslandWindow(store, warmIcons: false) { SnapshotMode = true };
+        try
+        {
+            const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+            object? Field(string name) => typeof(IslandWindow).GetField(name, members)!.GetValue(island);
+            void Call(string name, params object?[] args) => typeof(IslandWindow).GetMethod(name, members)!.Invoke(island, args);
+            void DrainChanges() => island.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            bool Animating() => Field("_animating") is true;
+
+            var mic = new IslandActivity("privacy:mic", "mic", "麦克风正在使用", "示例", ActivityKind.Info, 60, ResetTtl: true);
+            var changes = 0;
+            store.Changed += () => changes++;
+            store.Upsert(mic);
+            var live = store.Get(mic.Id)!;
+            var updated = live.Updated;
+            live.Expires = DateTime.Now.AddSeconds(-1);
+            store.Upsert(mic);
+            Assert(changes == 1 && live.Updated == updated && live.Expires > DateTime.Now, "相同活动只续期，保留通知时间和 Changed 计数");
+
+            var queued = 0;
+            DispatcherHookEventHandler countPosts = (_, _) => queued++;
+            island.Dispatcher.Hooks.OperationPosted += countPosts;
+            try
+            {
+                for (var i = 0; i < 60; i++) store.Upsert(mic with { Body = $"更新 {i}" });
+            }
+            finally { island.Dispatcher.Hooks.OperationPosted -= countPosts; }
+            island.Dispatcher.Invoke(() => Assert(Field("_lastTopId") == null, "渲染优先于排队的活动刷新"), DispatcherPriority.Render);
+            DrainChanges();
+            Assert(Field("_expStack") == null, $"收起时不重建 Home（本轮排入 {queued} 个回调）");
+            Assert(queued == 0, "同一轮的 60 条变化复用已排入队列的刷新");
+            island.SettleNow();
+            Call("OnSecond");
+            Assert(Field("_expStack") == null, "收起停稳后，每秒计时器也不重建脏页");
+
+            island.PeekFor(600);
+            var opening = Field("_expStack") as StackPanel;
+            Assert(opening != null && Animating(), "展开时构建 Home 并开始动画");
+            Assert(CollectTextBlocks(opening!).Contains("更新 59"), "展开立即显示收起期间的最新数据");
+            store.Upsert(mic with { Body = "动画期间的新内容" });
+            DrainChanges();
+            Assert(ReferenceEquals(Field("_expStack"), opening), "动画中保留当前 Home 视觉树");
+
+            for (var frame = 1; frame <= 120 && Animating(); frame++)
+            {
+                var timestamp = (TimeSpan)Field("_lastRender")! + TimeSpan.FromSeconds(1.0 / 60);
+                var args = Activator.CreateInstance(typeof(RenderingEventArgs), members, null, [timestamp], null);
+                Call("OnRendering", null, args);
+            }
+            Assert(!Animating(), "有限帧内完成动画并退订渲染回调");
+            Assert(CollectTextBlocks((StackPanel)Field("_expStack")!).Contains("动画期间的新内容"), "停稳后刷新可见的 Home");
+            Assert(changes == 62, "构建 Home 和动画帧不触发 ActivityStore.Changed");
+        }
+        finally
+        {
+            island.SettleNow();
+            island.Close();
+        }
     }
 
     private static void VerifyIslandLayout()
@@ -709,9 +789,11 @@ internal static class Program
 
             // Step E: Run 5（全新干净目录）通过本地 HTTP 镜像拉取预览包字节校验 + 正式发布 + 严格验签
             var runPublish = NewCleanRunner("5-publish");
-            using (var httpMirror = new LocalFileHttpServer(runPublish.CloneDir))
+            const string previewPath = "/preview/packages/issue-77/my-days-countdown-diy-v1.0.0.zip";
+            var previewBytes = File.ReadAllBytes(Path.Combine(runPublish.CloneDir, previewPath[1..]));
+            using (var httpMirror = new RawCaptureServer(path => path == previewPath ? previewBytes : null))
             {
-                var mirrorPreviewZip = $"{httpMirror.BaseUrl}/preview/packages/issue-77/my-days-countdown-diy-v1.0.0.zip";
+                var mirrorPreviewZip = $"http://127.0.0.1:{httpMirror.Port}{previewPath}";
                 var vp = RunWorkflowJson(wfScript, "verify-preview", "--repo", runPublish.CloneDir, "--state-dir", runPublish.StateDir,
                     "--ref-id", "issue-77", "--plugin-id", "my-days-countdown-diy", "--version", "1.0.0", "--url", mirrorPreviewZip, "--pub-hex", testPubHex);
                 Assert(vp.GetProperty("ok").GetBoolean(), "发布前从实际预览 HTTP 下载地址取包核验字节一致");
@@ -983,7 +1065,7 @@ internal static class Program
             Assert(handoffBadges.Contains("进行中 1") && handoffBadges.Contains("主会话 Codex"), $"[Token+内部快照] ai-task-handoff 真实卡片取数成功: {handoffBadges}");
 
             // 3) 凭据零转发验证：使用假令牌 fake-host-token，验证插件访问同端口非白名单路径、其他本机端口均绝对收不到 X-Qisland-Token
-            using var captureServer = new HeaderCaptureLocalServer();
+            using var captureServer = new RawCaptureServer();
             var capPort = captureServer.Port;
             var tmpLeak = Path.Combine(tmpA, "token-boundary");
             Directory.CreateDirectory(tmpLeak);
@@ -1017,10 +1099,10 @@ internal static class Program
             var probeEntry = hostLeakCheck.Find("probe-other-path")!;
             WaitWithPump(hostLeakCheck.RefreshAndWaitAsync(probeEntry));
             Assert(captureServer.Captured.Any(x => x.Path == "/v1/island/push"), "非白名单路径确已收到探测请求");
-            Assert(captureServer.Captured.All(x => x.TokenHeader == null), "假令牌绝不会随非白名单本机路径转发给任何接口");
+            Assert(captureServer.Captured.All(x => x.Token == null), "假令牌绝不会随非白名单本机路径转发给任何接口");
 
             // 就算路径也是 /v1/island/tasks，但宿主监听失败 (HostApiPort() == 0) 或目标不是宿主端口 -> 绝对不能把假令牌发给占端口的陌生进程
-            using var otherServer = new HeaderCaptureLocalServer();
+            using var otherServer = new RawCaptureServer();
             var hostDisabledApi = new PluginHost(ui, Path.Combine(tmpA, "failed-listen"))
             {
                 Active = () => true,
@@ -1049,7 +1131,7 @@ internal static class Program
             """;
             Assert(hostDisabledApi.SaveCustomPlugin(alienTasksCard, enableImmediately: true).Ok, "安装陌生端口测试卡");
             WaitWithPump(hostDisabledApi.RefreshAndWaitAsync(hostDisabledApi.Find("probe-alien-port")!));
-            Assert(otherServer.Captured.Any(x => x.Path == "/v1/island/tasks") && otherServer.Captured.All(x => x.TokenHeader == null),
+            Assert(otherServer.Captured.Any(x => x.Path == "/v1/island/tasks") && otherServer.Captured.All(x => x.Token == null),
                 "宿主未监听或陌生端口即使路径匹配 /v1/island/tasks 也绝不会收到宿主假令牌");
 
             // 4) 关闭 InternalLocalSource、仅走白名单受控本机 HTTP（端口重写 9840->port + 自动携带 Token）同样取数成功
@@ -1308,10 +1390,12 @@ internal static class Program
         public sealed record CapturedReq(string Path, string? Token);
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _cts = new();
+        private readonly Func<string, byte[]?>? _serveFile;
         public int Port { get; }
         public List<CapturedReq> Captured { get; } = [];
-        public RawCaptureServer()
+        public RawCaptureServer(Func<string, byte[]?>? serveFile = null)
         {
+            _serveFile = serveFile;
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _ = Task.Run(LoopAsync);
@@ -1333,22 +1417,25 @@ internal static class Program
                 using (client)
                 {
                     var stream = client.GetStream();
-                    var buf = new byte[16384];
-                    var n = await stream.ReadAsync(buf, _cts.Token).ConfigureAwait(false);
-                    var text = Encoding.ASCII.GetString(buf, 0, n);
-                    var lines = text.Split("\r\n");
-                    var path = lines.Length > 0 && lines[0].Split(' ').Length > 1 ? lines[0].Split(' ')[1] : "";
-                    string? token = null;
-                    foreach (var line in lines)
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    var request = await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false);
+                    if (request?.Split(' ') is not { Length: >= 2 } fields) return;
+                    var path = fields[1].Split('?', 2)[0];
+                    string? token = null, legacyToken = null;
+                    while (await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false) is { Length: > 0 } line)
                     {
                         if (line.StartsWith("X-Qisland-Token:", StringComparison.OrdinalIgnoreCase))
                             token = line["X-Qisland-Token:".Length..].Trim();
+                        if (line.StartsWith("X-WinIslands-Token:", StringComparison.OrdinalIgnoreCase))
+                            legacyToken = line["X-WinIslands-Token:".Length..].Trim();
                     }
-                    lock (Captured) Captured.Add(new CapturedReq(path, token));
-                    var body = Encoding.UTF8.GetBytes("{\"ok\":true}");
-                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                    lock (Captured) Captured.Add(new CapturedReq(path, token ?? legacyToken));
+                    var body = _serveFile == null ? """{"ok":true}"""u8.ToArray() : _serveFile(path);
+                    var status = body == null ? "404 Not Found" : "200 OK";
+                    var contentType = _serveFile == null ? "application/json" : "application/octet-stream";
+                    var head = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {contentType}\r\nContent-Length: {body?.Length ?? 0}\r\nConnection: close\r\n\r\n");
                     await stream.WriteAsync(head, _cts.Token).ConfigureAwait(false);
-                    await stream.WriteAsync(body, _cts.Token).ConfigureAwait(false);
+                    if (body != null) await stream.WriteAsync(body, _cts.Token).ConfigureAwait(false);
                 }
             }
             catch { try { client.Close(); } catch { } }
@@ -1399,6 +1486,8 @@ internal static class Program
         };
         foreach (var arg in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", runner, "-Scenario", scenario, "-TaskId", taskId, "-Port", port.ToString() })
             psi.ArgumentList.Add(arg);
+        psi.Environment["APPDATA"] = App.DataDir;
+        psi.Environment.Remove("QISLAND_API_TOKEN_FILE");
         if (!string.IsNullOrEmpty(token)) psi.Environment["QISLAND_TOKEN"] = token;
         else psi.Environment.Remove("QISLAND_TOKEN");
         using var proc = Process.Start(psi)!;
@@ -1576,114 +1665,6 @@ internal static class Program
             };
             resp.Content.Headers.ContentLength = bytes.Length;
             return Task.FromResult(resp);
-        }
-    }
-
-    private sealed class LocalFileHttpServer : IDisposable
-    {
-        private readonly string _root;
-        private readonly HttpListener _listener = new();
-        private readonly CancellationTokenSource _cts = new();
-
-        public string BaseUrl { get; }
-
-        public LocalFileHttpServer(string root)
-        {
-            _root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            int port;
-            using (var sock = new TcpListener(IPAddress.Loopback, 0))
-            {
-                sock.Start();
-                port = ((IPEndPoint)sock.LocalEndpoint).Port;
-            }
-            BaseUrl = $"http://127.0.0.1:{port}";
-            _listener.Prefixes.Add(BaseUrl + "/");
-            _listener.Start();
-            _ = Task.Run(LoopAsync);
-        }
-
-        private async Task LoopAsync()
-        {
-            while (!_cts.IsCancellationRequested)
-            {
-                HttpListenerContext ctx;
-                try { ctx = await _listener.GetContextAsync().ConfigureAwait(false); }
-                catch { break; }
-                try
-                {
-                    var rel = (ctx.Request.Url?.AbsolutePath ?? "/").TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
-                    var full = Path.GetFullPath(Path.Combine(_root, rel));
-                    if (!full.StartsWith(_root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
-                    {
-                        ctx.Response.StatusCode = 404;
-                        ctx.Response.Close();
-                        continue;
-                    }
-                    var bytes = await File.ReadAllBytesAsync(full, _cts.Token).ConfigureAwait(false);
-                    ctx.Response.StatusCode = 200;
-                    ctx.Response.ContentLength64 = bytes.Length;
-                    await ctx.Response.OutputStream.WriteAsync(bytes, _cts.Token).ConfigureAwait(false);
-                    ctx.Response.Close();
-                }
-                catch { try { ctx.Response.Abort(); } catch { } }
-            }
-        }
-
-        public void Dispose()
-        {
-            _cts.Cancel();
-            try { _listener.Stop(); _listener.Close(); } catch { }
-            _cts.Dispose();
-        }
-    }
-
-    private sealed class HeaderCaptureLocalServer : IDisposable
-    {
-        public sealed record CapturedReq(string Path, string? TokenHeader);
-        private readonly HttpListener _listener = new();
-        private readonly CancellationTokenSource _cts = new();
-        public int Port { get; }
-        public List<CapturedReq> Captured { get; } = [];
-
-        public HeaderCaptureLocalServer()
-        {
-            using (var sock = new TcpListener(IPAddress.Loopback, 0))
-            {
-                sock.Start();
-                Port = ((IPEndPoint)sock.LocalEndpoint).Port;
-            }
-            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-            _listener.Start();
-            _ = Task.Run(LoopAsync);
-        }
-
-        private async Task LoopAsync()
-        {
-            while (!_cts.IsCancellationRequested)
-            {
-                HttpListenerContext ctx;
-                try { ctx = await _listener.GetContextAsync().ConfigureAwait(false); }
-                catch { break; }
-                try
-                {
-                    var tok = ctx.Request.Headers["X-Qisland-Token"] ?? ctx.Request.Headers["X-WinIslands-Token"];
-                    lock (Captured) Captured.Add(new CapturedReq(ctx.Request.Url?.AbsolutePath ?? "/", tok));
-                    var body = Encoding.UTF8.GetBytes("""{"ok":true}""");
-                    ctx.Response.StatusCode = 200;
-                    ctx.Response.ContentType = "application/json";
-                    ctx.Response.ContentLength64 = body.Length;
-                    await ctx.Response.OutputStream.WriteAsync(body, _cts.Token).ConfigureAwait(false);
-                    ctx.Response.Close();
-                }
-                catch { try { ctx.Response.Abort(); } catch { } }
-            }
-        }
-
-        public void Dispose()
-        {
-            _cts.Cancel();
-            try { _listener.Stop(); _listener.Close(); } catch { }
-            _cts.Dispose();
         }
     }
 

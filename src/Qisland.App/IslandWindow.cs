@@ -9,7 +9,6 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using System.Windows.Threading;
 using Qisland.App.Design;
 using Qisland.Core;
 
@@ -56,6 +55,7 @@ public sealed partial class IslandWindow : Window
     private readonly ScaleTransform _bubbleScale = new(1, 1);
     private readonly TranslateTransform _bubbleShift = new();
     private bool _expDirty = true;
+    private DispatcherOperation? _storeRefresh;
     private int _frames, _slowFrames;
     private double _maxDt;
     /// <summary>逐帧统计（帧间隔、UI 线程每帧耗时、改区域 / 改高度 / 布局 / 玻璃贴图 / GC 次数），停稳时写一行日志。</summary>
@@ -134,7 +134,9 @@ public sealed partial class IslandWindow : Window
     }
     private double _compactW = 260, _expandedH = 140;
 
-    public IslandWindow(ActivityStore store)
+    public IslandWindow(ActivityStore store) : this(store, warmIcons: true) { }
+
+    internal IslandWindow(ActivityStore store, bool warmIcons)
     {
         _store = store;
         Perf.Load();   // perf.txt 的排查开关启动时就读（以前只在跑测速时才读，平时写了也不生效）
@@ -159,9 +161,7 @@ public sealed partial class IslandWindow : Window
         Content = _root;
         LayoutUpdated += (_, _) => Stats.Count("layout");
 
-        // 数据变化后的重建放到 Dispatcher 队列里异步做：存储的删除/写入在 UI 线程上提交后要能立刻返回，
-        // 不被这里的界面重建（以及它可能很慢的布局）拖住（例如 API 的 DELETE 请求）。
-        _store.Changed += () => Dispatcher.BeginInvoke(new Action(OnStoreChanged));
+        _store.Changed += QueueStoreRefresh;
         // 真实软件图标在后台读好后，重建一次用到图标的地方
         AppIcons.Loaded += () => Dispatcher.BeginInvoke(() =>
         {
@@ -169,8 +169,9 @@ public sealed partial class IslandWindow : Window
             RebuildBubble(_store.Pill());
             if (_mode == Mode.Expanded && !_animating) RebuildExpanded(); else _expDirty = true;
         });
-        foreach (var src in new[] { "wechat", "qq", "music", "qqmusic", "codex", "deepseek-harness", "doubao", "trae", "workbuddy", "info-station", "spotify", "kugou", "kuwo", "potplayer", "applemusic", "foobar" })
-            AppIcons.Warm(src);
+        if (warmIcons)
+            foreach (var src in new[] { "wechat", "qq", "music", "qqmusic", "codex", "deepseek-harness", "doubao", "trae", "workbuddy", "info-station", "spotify", "kugou", "kuwo", "potplayer", "applemusic", "foobar" })
+                AppIcons.Warm(src);
         _poll.Tick += (_, _) => Poll();
         _tick.Tick += (_, _) => OnSecond();
         SourceInitialized += (_, _) => SetupHwnd();
@@ -181,7 +182,12 @@ public sealed partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) => { if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.VisualStyle) Dispatcher.BeginInvoke(OnSystemLookChanged); };
         LocationChanged += (_, _) => { _sys?.Follow(); FollowShadow(); };
         SizeChanged += (_, _) => _sys?.Follow();
-        Closed += (_, _) => _sys?.Dispose();
+        Closed += (_, _) =>
+        {
+            _store.Changed -= QueueStoreRefresh;
+            _storeRefresh?.Abort();
+            _sys?.Dispose();
+        };
     }
 
     // ───────────────────────────── 外壳 ─────────────────────────────
@@ -298,6 +304,7 @@ public sealed partial class IslandWindow : Window
 
     private void SetMode(Mode m)
     {
+        var modeChanged = m != _mode;
         var wasExpanded = _mode == Mode.Expanded;
         var opening = m == Mode.Expanded && !wasExpanded;
         if (m != Mode.Expanded && _mode == Mode.Expanded) OnCollapsed();
@@ -321,6 +328,7 @@ public sealed partial class IslandWindow : Window
         _compact.IsHitTestVisible = false;
         _expanded.IsHitTestVisible = m == Mode.Expanded;
         _content.IsHitTestVisible = m == Mode.Expanded;
+        if (!modeChanged && !_animating && Springs.All(s => s.IsSettled)) return;
         if (ReducedMotion)
         {
             _idleOp.Snap(_idleOp.Target);
@@ -331,6 +339,17 @@ public sealed partial class IslandWindow : Window
         }
         if (_glass != null && _glass.Host.Visibility == Visibility.Visible) _glass.Refresh();
         Kick();
+    }
+
+    private void QueueStoreRefresh()
+    {
+        // 合并同一批写入，刷新让渲染和输入先走，写入方也不用等界面重建。
+        if (_storeRefresh != null) return;
+        _storeRefresh = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _storeRefresh = null;
+            OnStoreChanged();
+        }));
     }
 
     private void OnStoreChanged()
@@ -348,8 +367,11 @@ public sealed partial class IslandWindow : Window
         RebuildCompact();
         if (newTop && _mode == Mode.Compact && _compactOp.Value > 0.5) CompactSwapIn();
         RebuildBubble(ranked);
-        RebuildExpanded(); // 数据变化时就预先建好展开视图，悬停展开那一帧不再临时造控件
-        if (_mode == Mode.Expanded) SetMode(Mode.Expanded);
+        _expDirty = true;
+        if (_mode == Mode.Expanded)
+        {
+            if (!_animating) RebuildExpanded();
+        }
         else if (!(fresh && Attend(top!))) SetMode(DesiredRestMode());
     }
 
@@ -358,7 +380,7 @@ public sealed partial class IslandWindow : Window
         var now = DateTime.Now;
         var text = now.ToString(Features.On(Features.Clock12) ? "h:mm" : "HH:mm", CultureInfo.InvariantCulture);
         if (text != _clockText) { _clockText = text; _idleClock.Text = text; RebuildSideIdle(); _expDirty = true; }
-        if (_expDirty && !_animating) RebuildExpanded();
+        if (_expDirty && _mode == Mode.Expanded && !_animating) RebuildExpanded();
         UpdateMediaProgress();
         OnPageSecond();
         TickCapsuleStats();
@@ -539,11 +561,12 @@ public sealed partial class IslandWindow : Window
             ApplyFrame(); // 停稳后把窗口区域收回到最终大小
             if (_glass.Host.Visibility == Visibility.Visible) _glass.Refresh(); // 停稳立刻补一张当前背景，不等下一个 50 ms
             if (_afterSettle is { } after) { _afterSettle = null; after(); }
-            if (_mode == Mode.Expanded) SchedulePrebuild();
             DwmDelta();
             App.Log(Stats.End(_mode.ToString(), App.Hz));
             _frames = 0; _slowFrames = 0; _maxDt = 0;
             if (_mode != Mode.Expanded) App.TrimSoon();
+            else if (_expDirty && !_animating) RebuildExpanded();
+            else SchedulePrebuild();
         }
     }
 

@@ -12,7 +12,7 @@ namespace Qisland.App;
 internal sealed class Shelf
 {
     public const int Max = 12;
-    private static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Qisland", "shelf.txt");
+    private readonly string _filePath = Path.Combine(App.DataDir, "shelf.txt");
     private readonly List<string> _items = [];
     public IReadOnlyList<string> Items => _items;
     public event Action? Changed;
@@ -21,8 +21,8 @@ internal sealed class Shelf
     {
         try
         {
-            if (File.Exists(FilePath))
-                foreach (var l in File.ReadAllLines(FilePath))
+            if (File.Exists(_filePath))
+                foreach (var l in File.ReadAllLines(_filePath))
                     if (l.Length > 0 && (File.Exists(l) || Directory.Exists(l)) && !_items.Contains(l)) _items.Add(l);
         }
         catch { }
@@ -49,7 +49,7 @@ internal sealed class Shelf
 
     private void Save()
     {
-        try { Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!); File.WriteAllLines(FilePath, _items); } catch { }
+        try { Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!); File.WriteAllLines(_filePath, _items); } catch { }
         Changed?.Invoke();
     }
 }

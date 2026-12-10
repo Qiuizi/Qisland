@@ -65,7 +65,7 @@ public sealed partial class App : Application
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     /// <summary>数据目录。只有 --snapshot 渲染素材时才认环境变量 QISLAND_DATA（换一个干净目录，截图里不会带出本机的待办、倒计时和设置）。</summary>
-    public static string DataDir { get; } =
+    public static string DataDir { get; internal set; } =
 #if QISLAND_CRASHTEST
         Environment.GetEnvironmentVariable("QISLAND_DATA") is { Length: > 0 } testDir ? testDir :
 #endif
