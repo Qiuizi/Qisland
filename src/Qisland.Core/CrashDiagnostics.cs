@@ -85,6 +85,26 @@ public static class RunMarker
 public enum TaskTarget { None, Current, OtherExisting, OtherMissing, Unknown }
 public enum RunAction { Leave, Delete, SetCurrent }
 
+/// <summary>
+/// Startup-only side effects. An explicit --no-autostart does not change
+/// the user's task/Run value and must not lose its semantics on a crash restart.
+/// Manual tray commands and the normal product's services remain available.
+/// </summary>
+public readonly record struct StartupRegistrationPlan(
+    bool ConflictingManualAndLogon,
+    bool RegisterCrashRestart,
+    bool EnsureLogonDefault,
+    bool SyncInstalledVersion)
+{
+    public static StartupRegistrationPlan ForArgs(string[] args)
+    {
+        var manual = args.Contains("--no-autostart", StringComparer.Ordinal);
+        var automatic = args.Contains("--autostart", StringComparer.Ordinal);
+        var demo = args.Contains("--demo", StringComparer.Ordinal);
+        return new(manual && automatic, !manual, !manual && !demo, !manual);
+    }
+}
+
 public static class AutostartPolicy
 {
     /// <summary>从 Run 项的值（<c>"C:\x\Qisland.exe" --autostart</c> 或不带引号的路径）里取出 exe 路径。</summary>

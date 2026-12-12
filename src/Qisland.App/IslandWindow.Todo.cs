@@ -148,8 +148,9 @@ public sealed partial class IslandWindow
                 if (e.Key == Key.Enter && !e.IsRepeat)
                 {
                     var text = _todoBox.Text;
-                    _todoBox.Clear();
-                    if (text.Trim().Length > 0) Todo?.Add(text);
+                    // 只有保存成功才清空；写入失败时保留原稿，可直接回车重试。
+                    if (string.IsNullOrWhiteSpace(text) || Todo?.Add(text) == TodoEditResult.Ok)
+                        _todoBox.Clear();
                     e.Handled = true;
                 }
                 else if (e.Key == Key.Escape) { EndEditing(); e.Handled = true; }

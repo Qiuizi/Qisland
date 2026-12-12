@@ -46,7 +46,7 @@ public sealed partial class SettingsWindow : Window
         ["翻译、AI 与快捷键", "AI 额度", "邮箱验证码"],
         ["插件"],
         ["接入其他软件"],
-        ["常用", "更新与数据"],
+        ["常用", "更新与数据", AboutGroup],
     ];
 
     /// <summary>旧导航 0–14 → 新页 index + 分组锚点；对外接口继续接受旧 index。</summary>
@@ -97,7 +97,7 @@ public sealed partial class SettingsWindow : Window
             ("AI 与效率", FluentIcon.Sparkle, p => { Group(p, "翻译、AI 与快捷键", Ai); Group(p, "AI 额度", AiQuota); Group(p, "邮箱验证码", MailOtpPage); }),
             ("插件", FluentIcon.PuzzlePiece, p => Group(p, "插件", PluginsPage, header: false)),
             ("接入其他软件", FluentIcon.PlugConnected, p => Group(p, "接入其他软件", q => { Mirror(q, "Codex"); WorkBuddyCheckinSection(q); Mirror(q, "接入其他 AI 工具"); Mirror(q, "对其他软件的改动"); }, header: false)),
-            ("通用", FluentIcon.Settings, p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); }),
+            ("通用", FluentIcon.Settings, p => { Group(p, "常用", Common); Group(p, "更新与数据", UpdateData); Group(p, AboutGroup, About); }),
         ];
         SelectCategory(category);
         var grid = new Grid { Height = 500 };
@@ -133,6 +133,7 @@ public sealed partial class SettingsWindow : Window
         Action syncTheme = () => Dispatcher.BeginInvoke(() => { if (IsLoaded) { RenderNav(); Render(); } });
         Theme.ThemeChanged += syncTheme;
         Closed += (_, _) => Theme.ThemeChanged -= syncTheme;
+        Closed += (_, _) => StopAboutCopyFeedback();
     }
 
     private void SelectCategory(int? category)
@@ -217,6 +218,7 @@ public sealed partial class SettingsWindow : Window
 
     private void Render()
     {
+        StopAboutCopyFeedback();
         _body.Children.Clear();
         _groupAnchors.Clear();
         _captureSwitch = null;

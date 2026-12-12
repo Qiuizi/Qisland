@@ -87,7 +87,9 @@ public sealed partial class IslandWindow : Window
     private readonly Spring _expOp = new(0) { Response = 0.34, DampingRatio = 1, Epsilon = 0.004 };
     private readonly Spring _bubbleOp = new(0) { Response = 0.36, DampingRatio = 0.9, Epsilon = 0.004 };
     private readonly Spring _show = new(1) { Response = 0.40, DampingRatio = 1, Epsilon = 0.004 };
-    private Spring[] Springs => [_w, _h, _r, _idleOp, _compactOp, _expOp, _bubbleOp, _show, _pageX];
+    // Stable for this UI-thread-owned island: the same ordered spring references on every frame.
+    private Spring[]? _springs;
+    private Spring[] Springs => _springs ??= [_w, _h, _r, _idleOp, _compactOp, _expOp, _bubbleOp, _show, _pageX];
 
     private Mode _mode = Mode.Idle;
     private bool _animating, _clickThrough = true, _pinned, _hidden;

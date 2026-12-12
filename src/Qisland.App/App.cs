@@ -79,6 +79,9 @@ public sealed partial class App : Application
     {
         if (args.Length >= 2 && args[0] == "hook") return HookRelay.Run(args[1], args.Contains("--approve"));
         if (args.Length == 1 && args[0] == "--workbuddy-checkin") return WorkBuddyCheckinService.CheckFromCommandLine();
+        // This is a regular, explicitly requested manual run. Do not seed
+        // Windows logon/restart registration, or let contradictory flags start it.
+        if (StartupRegistrationPlan.ForArgs(args).ConflictingManualAndLogon) return 64;
         var snapshot = args.Contains("--snapshot");
         var mutexName = snapshot ? @"Local\Qisland.Snapshot" : @"Local\Qisland.Island";
 #if QISLAND_CRASHTEST
@@ -143,9 +146,10 @@ public sealed partial class App : Application
         if (Updater.RecoverInterruptedUpdate()) { Log("退出：交给更新恢复脚本（上次更新没做完）"); Shutdown(); return; }
         ReportPreviousRunAndMark();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnProcessExit();
-        Autostart.InstallCrashRestart();
+        var startup = StartupRegistrationPlan.ForArgs(args);
+        if (startup.RegisterCrashRestart) Autostart.InstallCrashRestart();
 #if !QISLAND_CRASHTEST
-        if (!args.Contains("--demo"))
+        if (startup.EnsureLogonDefault)
         {
             if (args.Contains("--autostart") && Autostart.IsExplicitlyDisabledForCurrent())
             {
@@ -156,7 +160,7 @@ public sealed partial class App : Application
             Autostart.EnsureDefault();
         }
 #endif
-        SyncSetupVersion();
+        if (startup.SyncInstalledVersion) SyncSetupVersion();
         if (args.Contains("--restarted")) Log("已自动重启");
 
         // WPF 默认按 60 fps 出帧；这台屏是 120 Hz，60 帧的弹簧动画看起来就是「有点卡」。
@@ -1102,6 +1106,19 @@ public sealed partial class App : Application
         openData.Click += (_, _) => OpenDataDirectory();
         SetVerb(openData, "打开");
         menu.Items.Add(openData);
+        var safeShelf = new System.Windows.Forms.ToolStripMenuItem("文件架安全拖出（仅复制）")
+        {
+            Checked = !DiyFiles.Snapshot && SafeShelfCopy.ModeFor(DataDir) == SafeShelfCopy.Route.CopyOnly,
+            ToolTipText = "开启后只交付副本。关闭沿用原文件架，拖出时可能移动原件。",
+        };
+        safeShelf.Click += (_, _) =>
+        {
+            if (SafeShelfCopy.TrySet(DataDir, !safeShelf.Checked)) safeShelf.Checked = !safeShelf.Checked;
+            else _store.Upsert(new IslandActivity("shelf:copy-pref", "shelf", "未能保存安全拖出设置", "",
+                ActivityKind.Warning, 20, DurationSeconds: 5, ResetTtl: true, Replace: true));
+        };
+        SkipMirror(safeShelf);
+        menu.Items.Add(safeShelf);
 
         // 状态刷新：开机自启 / 检查更新 / 跳过这个新版本的文字随当前状态变；托盘每次弹出、设置页每次重画时调用
         void Refresh()

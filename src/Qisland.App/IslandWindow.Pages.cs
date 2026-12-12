@@ -36,31 +36,7 @@ public sealed partial class IslandWindow
 
     private void SetupPages()
     {
-        // 启动 3 秒后在后台把每一页各建一次，记下耗时（也顺便把字体、图标缓存预热好，第一次翻页不再卡）
-        var warm = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-        warm.Tick += (_, _) =>
-        {
-            // 正在动画 / 展开 / 鼠标在岛上时不预热（预热会占住 UI 线程半秒，正在跑的动画就会卡一下），一秒后再看
-            if (_mode == Mode.Expanded || _animating || _hoverSince != DateTime.MaxValue) { warm.Interval = TimeSpan.FromSeconds(1); return; }
-            warm.Stop();
-            var keep = _page;
-            foreach (var p in Enum.GetValues<Page>())
-            {
-                SetPage(p);
-                var t = System.Diagnostics.Stopwatch.StartNew();
-                RebuildExpanded(track: false);   // 预热一轮 13 连建：合法批量，不进风暴计数
-                _expanded.UpdateLayout();
-                App.Log($"warm {p}: {t.Elapsed.TotalMilliseconds:0.0} ms");
-            }
-            // 预热完把每页都放进缓存（RebuildExpanded 会清缓存，所以逐页建完再按顺序留存）
-            var built = new Dictionary<Page, (StackPanel, double, Border?, TextBlock?)>();
-            foreach (var p in Enum.GetValues<Page>()) { SetPage(p); RebuildExpanded(track: false); built[p] = (_expStack!, _expandedH, _mediaFill, _mediaTime); }
-            SetPage(keep);
-            RebuildExpanded(track: false);
-            foreach (var kv in built) if (kv.Key != keep) _pageCache[kv.Key] = kv.Value;
-        };
-        warm.Start();
-        Closed += (_, _) => warm.Stop();
+        SetupInitialPageWarmup();
         Deactivated += (_, _) => EndEditing();
         AllowDrop = true;
         PreviewMouseWheel += (_, e) => { OnScroll(-e.Delta); e.Handled = true; };
@@ -500,6 +476,25 @@ public sealed partial class IslandWindow
             var p = e.GetPosition(g);
             if (Math.Abs(p.X - d.X) + Math.Abs(p.Y - d.Y) < 6) return;
             down = null;
+            var shelfRoute = SnapshotMode ? SafeShelfCopy.Route.Blocked : SafeShelfCopy.ModeFor(App.DataDir);
+            if (shelfRoute != SafeShelfCopy.Route.Legacy)
+            {
+                // Opt-in only. Never fall through to legacy path export on failure.
+                if (SnapshotMode) return;
+                var status = shelfRoute == SafeShelfCopy.Route.CopyOnly
+                    ? SafeShelfCopy.Drag(path) : SafeShelfCopy.Result.NotCopied;
+                var reason = status switch
+                {
+                    SafeShelfCopy.Result.Unsupported => "安全拖出仅支持普通本机文件，可手动复制",
+                    SafeShelfCopy.Result.TooLarge => "安全拖出暂限 16 MiB，可手动复制大文件",
+                    SafeShelfCopy.Result.Busy => "文件占用、已移走或暂不可读，未交给目标",
+                    _ => shelfRoute == SafeShelfCopy.Route.Blocked ? "安全拖出设置无法读取，已阻止本次拖出" : null,
+                };
+                if (reason != null)
+                    _store.Upsert(new IslandActivity("shelf:copy-only", "shelf", reason, "",
+                        Qisland.Core.ActivityKind.Warning, 20, DurationSeconds: 5, ResetTtl: true, Replace: true));
+                return;
+            }
             var data = new DataObject(DataFormats.FileDrop, new[] { path });
             var fx = DragDrop.DoDragDrop(g, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
             if (fx.HasFlag(DragDropEffects.Move) && !File.Exists(path) && !Directory.Exists(path)) _shelf.Remove(path);

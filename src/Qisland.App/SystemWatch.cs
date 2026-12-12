@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -131,7 +132,8 @@ public sealed partial class SystemWatch
     // ───────── 浏览器下载 ─────────
     private readonly string _downloads;
     private readonly Func<DateTime> _utcNow;
-    private readonly Dictionary<string, (long size, DateTime t, double speed, bool active, bool wasActive)> _dl = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long size, DateTime t, double speed, bool active, bool wasActive, DownloadIdentity? identity)> _dl =
+        new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan DownloadActivityWindow = TimeSpan.FromSeconds(90);
     private static readonly string[] Partial = [".crdownload", ".part", ".downloading", ".tmp.download", ".xltd", ".bc!"];
 
@@ -156,13 +158,21 @@ public sealed partial class SystemWatch
             catch { continue; }
 
             var known = _dl.TryGetValue(f, out var prev);
+            var identity = size > 0 || prev.wasActive ? ReadDownloadIdentity(f) : null;
+            if (prev.identity is { } oldIdentity && identity is { } currentIdentity && oldIdentity != currentIdentity)
+            {
+                // 同名路径上换成了另一件下载，不继承被取消的下载历史。
+                if (prev.active) _store.Remove("download:" + f);
+                prev = default;
+                known = false;
+            }
             var elapsed = (now - prev.t).TotalSeconds;
             var inst = known && elapsed > 0 ? (size - prev.size) / elapsed : 0;
             var speed = prev.speed <= 0 ? inst : prev.speed * 0.6 + inst * 0.4;
             var grew = known && size > prev.size;
             // Chrome 刚建的空占位文件不显示；有数据的文件按增长或最近写入判断是否还在下载。
             var active = (size > 0 || speed > 0) && (grew || now - written <= DownloadActivityWindow);
-            _dl[f] = (size, now, active ? speed : 0, active, active || prev.wasActive);
+            _dl[f] = (size, now, active ? speed : 0, active, active || prev.wasActive, identity);
             if (active)
             {
                 var name = FinalName(Path.GetFileName(f)[..^ext.Length]);
@@ -170,21 +180,58 @@ public sealed partial class SystemWatch
             }
             else if (prev.active) _store.Remove("download:" + f);
         }
+        HashSet<DownloadIdentity>? renamed = null;
         foreach (var gone in _dl.Keys.Where(k => !live.Contains(k)).ToList())
         {
             _dl.Remove(gone, out var prev);
-            if (!prev.wasActive) continue;  // 旧残片或空占位文件消失，不算一次完成。
+            if (!prev.wasActive) continue; // 未曾活跃的旧残片或占位文件。
             _store.Remove("download:" + gone);
+            if (prev.identity is not { } identity) continue;
+
             var ext = Partial.First(e => gone.EndsWith(e, StringComparison.OrdinalIgnoreCase));
             var final = gone[..^ext.Length];
-            // “未确认 123.crdownload” 改名后可取最近写入的文件；已停滞的残片消失时只认同名成品。
-            if (!File.Exists(final) && prev.active)
-                final = new DirectoryInfo(_downloads).EnumerateFiles().Where(i => !Partial.Any(e => i.Name.EndsWith(e, StringComparison.OrdinalIgnoreCase)))
-                    .OrderByDescending(i => i.LastWriteTimeUtc).FirstOrDefault(i => now - i.LastWriteTimeUtc < TimeSpan.FromSeconds(5))?.FullName ?? "";
-            if (final.Length > 0 && File.Exists(final))
-                _store.Upsert(new IslandActivity("download:done:" + final, "download", "下载完成", Path.GetFileName(final), ActivityKind.Done, 66, DurationSeconds: 8, ResetTtl: true));
+            if (ReadDownloadIdentity(final) == identity)
+                DownloadDone(final);
+            else if (prev.active)
+                (renamed ??= []).Add(identity);
+        }
+
+        if (renamed == null) return;
+        // Chrome 的未确认名称和重名防冲突不保证同名，多件消失时也只做一次兜底枚举。
+        // 不按时间或文件名猜测成功；只报告与消失残片为同一个文件的成品。
+        foreach (var final in Directory.EnumerateFiles(_downloads))
+        {
+            if (Partial.Any(e => final.EndsWith(e, StringComparison.OrdinalIgnoreCase))) continue;
+            if (ReadDownloadIdentity(final) is { } identity && renamed.Remove(identity))
+            {
+                DownloadDone(final);
+                if (renamed.Count == 0) break;
+            }
         }
     }
+
+    private void DownloadDone(string final) =>
+        _store.Upsert(new IslandActivity("download:done:" + final, "download", "下载完成", Path.GetFileName(final), ActivityKind.Done, 66, DurationSeconds: 8, ResetTtl: true));
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct DownloadIdentity(ulong VolumeSerial, ulong FileIdLow, ulong FileIdHigh);
+
+    private static DownloadIdentity? ReadDownloadIdentity(string path)
+    {
+        // 仅查询元数据，不读文件内容、不跟随最终的重解析点，并允许浏览器继续读写/改名。
+        const uint openExisting = 3, openReparsePoint = 0x00200000;
+        const int fileIdInfo = 18;
+        using var handle = OpenDownloadMetadata(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+        return !handle.IsInvalid && GetFileInformationByHandleEx(handle, fileIdInfo, out var id, 24)
+            && (id.FileIdLow != 0 || id.FileIdHigh != 0) ? id : null;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle OpenDownloadMetadata(string name, uint access, FileShare share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass, out DownloadIdentity identity, uint bufferSize);
 
     private static string FinalName(string n) => n.StartsWith("未确认 ") || n.StartsWith("Unconfirmed ") ? "正在下载" : n;
     private static string Mb(long b) => b >= 1L << 30 ? $"{b / (double)(1L << 30):0.0} GB" : b >= 1 << 20 ? $"{b / (double)(1 << 20):0.0} MB" : $"{Math.Max(0, b) / 1024.0:0} KB";
