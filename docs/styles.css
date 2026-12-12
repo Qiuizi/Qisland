@@ -430,6 +430,8 @@ kbd{display:inline-block;border:2px solid currentColor;border-radius:6px;padding
 .steps .lat{flex:none;display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--ink);color:var(--lime);font-size:20px}
 .steps h3{font-size:20px;font-weight:900}
 .steps p{font-size:15px;font-weight:500;overflow-wrap:anywhere}
+.release-summary{margin-top:28px}
+.release-summary p+p{margin-top:8px}
 .inline-link{font-weight:800;color:var(--cobalt);text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:2px}
 @media (hover:hover) and (pointer:fine){.inline-link:hover{color:var(--ink)}}
 .fine{margin-top:22px;font-weight:700;font-size:15px}
