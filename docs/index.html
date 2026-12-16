@@ -1,690 +1,78 @@
 <!doctype html>
-<html lang="zh-CN" class="no-js">
+<html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Qisland · Windows 上的灵动岛 · 该知道的，抬眼就知道。</title>
-<meta name="description" content="Qisland 是面向 Windows 开发者与学生的轻量原生灵动岛：常驻屏幕顶部，平时只显示时间，有事才展开。Codex 命令审批、AI 额度、邮箱验证码、WorkBuddy 静默签到、设备电量、封面取色的歌词卡、作业截止，数据都在本机。开源免费。">
-<meta property="og:title" content="Qisland · 面向开发者与学生的 Windows 灵动岛">
-<meta property="og:description" content="该知道的，抬眼就知道。">
-<meta name="theme-color" content="#C9F23D">
-<meta name="color-scheme" content="light">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-<link rel="preload" href="assets/fonts/ArchivoBlack-subset.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css">
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Qisland",
-  "applicationCategory": "UtilitiesApplication",
-  "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "5.2.3",
-  "license": "https://opensource.org/licenses/MIT",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-  "downloadUrl": "https://github.com/Qiuizi/Qisland/releases/latest",
-  "codeRepository": "https://github.com/Qiuizi/Qisland",
-  "description": "面向 Windows 开发者与学生的轻量原生灵动岛：常驻屏幕顶部，平时只显示时间，有事才展开。开源免费。"
-}
-</script>
-<script>document.documentElement.classList.remove("no-js")</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Qisland 是原生 Windows 灵动岛。抬眼看音乐、日程和提醒，也能随手暂存窗口、提词、调应用音量、生成二维码。">
+  <meta name="theme-color" content="#171a13">
+  <link rel="canonical" href="https://qiuizi.github.io/Qisland/">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css?v=5.3.0">
+  <title>Qisland · Windows 上的灵动岛</title>
 </head>
 <body>
-<a class="skip" href="#main">跳到正文</a>
-
-<!-- 顶栏：左 logo，中间是会随章节变形的岛，右边下载 -->
-<header class="top" id="top">
-  <a class="brand" href="#hero" aria-label="Qisland 首页">
-    <img class="brand-full" src="assets/logo.svg" alt="Qisland" width="135" height="30">
-    <img class="brand-mark" src="assets/logo-mark.svg" alt="Qisland" width="32" height="30">
-  </a>
-
-  <div class="island" id="island" data-state="idle">
-    <div class="isl" data-v="idle">
-      <button type="button" class="isl-main" data-island-jump="features" aria-label="跳到功能概览"><b class="clock" data-clock>14:40</b></button>
+  <header class="top">
+    <div class="wrap nav">
+      <a class="brand" href="#hero"><img src="assets/icon/qisland-256.png" alt="" width="34" height="34">Qisland</a>
+      <nav aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="https://github.com/Qiuizi/Qisland">GitHub</a>
+      </nav>
     </div>
-    <div class="isl" data-v="music">
-      <button type="button" class="isl-main" data-island-jump="music" aria-label="跳到音乐歌词演示"><i class="cov"></i><span class="t">把没写完的作业吹成了诗</span><i class="eq"><s></s><s></s><s></s></i></button>
-    </div>
-    <div class="isl" data-v="agent">
-      <button type="button" class="isl-jump" data-island-jump="approveBox" aria-label="跳到 AI 编程助手审批演示"><i class="ico ico-term">&gt;_</i><span class="t">Codex 请求执行命令</span></button>
-      <span class="yn">
-        <button type="button" class="isl-btn n" data-island-act="deny" aria-label="在岛上拒绝命令">拒</button>
-        <button type="button" class="isl-btn y" data-island-act="allow" aria-label="在岛上允许命令">允</button>
-      </span>
-    </div>
-    <div class="isl" data-v="allowed">
-      <button type="button" class="isl-main" data-island-jump="approveBox" aria-label="跳到审批演示结果"><i class="ico ico-ok">✓</i><span class="t">已允许 · 继续运行</span></button>
-    </div>
-    <div class="isl" data-v="denied">
-      <button type="button" class="isl-main" data-island-jump="approveBox" aria-label="跳到审批演示结果"><i class="ico ico-no">✕</i><span class="t">已拒绝 · 未执行</span></button>
-    </div>
-    <div class="isl" data-v="back">
-      <button type="button" class="isl-main" data-island-jump="approveBox" aria-label="跳到审批演示结果"><i class="ico ico-term">↩</i><span class="t">已交回终端确认</span></button>
-    </div>
-    <div class="isl" data-v="hw">
-      <button type="button" class="isl-main" data-island-jump="homework" aria-label="跳到课业雷达"><i class="ico ico-hw">课</i><span class="t">离散数学 作业 4</span><em class="chip warn">3 小时</em></button>
-    </div>
-    <div class="isl" data-v="meet">
-      <button type="button" class="isl-main" data-island-jump="schedule" aria-label="跳到日程与会议"><i class="dot-mic"></i><span class="t">项目组例会 · 10 分钟后</span><em class="chip go">加入</em></button>
-    </div>
-    <div class="isl" data-v="push">
-      <button type="button" class="isl-main" data-island-jump="codePanel" aria-label="跳到本机推送接口演示"><i class="ico ico-push">⚙</i><span class="t" id="islPushText">构建中 · step 3/5</span><i class="prog"><s id="islPushBar"></s></i></button>
-    </div>
-    <div class="isl" data-v="glass">
-      <button type="button" class="isl-main" data-island-jump="dockBox" aria-label="跳到玻璃与停靠演示"><span class="t">磨砂 · 液态 · 顶部 · 左 · 右</span></button>
-    </div>
-    <div class="isl" data-v="small">
-      <button type="button" class="isl-main" data-island-jump="small" aria-label="跳到更多功能"><span class="t">耳机已连接</span><em class="chip">80%</em></button>
-    </div>
-    <div class="isl" data-v="perf">
-      <button type="button" class="isl-main" data-island-jump="perf" aria-label="跳到性能实测"><span class="t"><b class="lat">0.2–0.3%</b> 闲置 CPU</span></button>
-    </div>
-    <div class="isl" data-v="lock">
-      <button type="button" class="isl-main" data-island-jump="privacy" aria-label="跳到隐私说明"><span class="t">只在本机</span><i class="lockdot"></i></button>
-    </div>
-    <div class="isl" data-v="dl">
-      <button type="button" class="isl-main" data-island-jump="download" aria-label="跳到下载区域"><span class="t">下载最新版本</span><i class="arr">↓</i></button>
-    </div>
-  </div>
-
-  <nav class="nav" aria-label="主导航">
-    <a href="#features" class="hide-sm">功能</a>
-    <a href="#agent" class="hide-md">审批</a>
-    <a href="#api" class="hide-md">接口</a>
-    <a href="#privacy" class="hide-sm">隐私</a>
-    <a href="https://github.com/Qiuizi/Qisland" class="hide-sm">GitHub</a>
-    <a href="https://github.com/Qiuizi/Qisland/releases/latest" class="btn btn-ink btn-sm" aria-label="下载最新版本">下载</a>
-  </nav>
-</header>
-
-<!-- 桌面端右侧章节圆点导航（<=520px 隐藏） -->
-<nav class="rail" id="sectionRail" aria-label="章节导航">
-  <a class="rail-dot" href="#hero" data-sec="hero" aria-label="首屏"><span class="rail-tip">首屏</span></a>
-  <a class="rail-dot" href="#features" data-sec="features" aria-label="功能概览"><span class="rail-tip">功能</span></a>
-  <a class="rail-dot" href="#music" data-sec="music" aria-label="音乐歌词"><span class="rail-tip">音乐</span></a>
-  <a class="rail-dot" href="#agent" data-sec="agent" aria-label="AI 审批"><span class="rail-tip">审批</span></a>
-  <a class="rail-dot" href="#diy" data-sec="diy" aria-label="5.0：DIY 与插件"><span class="rail-tip">DIY</span></a>
-  <a class="rail-dot" href="#workbuddy" data-sec="workbuddy" aria-label="5.1：WorkBuddy 每日签到"><span class="rail-tip">签到</span></a>
-  <a class="rail-dot" href="#homework" data-sec="homework" aria-label="课业雷达"><span class="rail-tip">课业</span></a>
-  <a class="rail-dot" href="#schedule" data-sec="schedule" aria-label="日程与会议"><span class="rail-tip">日程</span></a>
-  <a class="rail-dot" href="#api" data-sec="api" aria-label="本机推送接口"><span class="rail-tip">接口</span></a>
-  <a class="rail-dot" href="#glass" data-sec="glass" aria-label="玻璃与停靠"><span class="rail-tip">手感</span></a>
-  <a class="rail-dot" href="#small" data-sec="small" aria-label="更多功能"><span class="rail-tip">小事</span></a>
-  <a class="rail-dot" href="#perf" data-sec="perf" aria-label="性能实测"><span class="rail-tip">性能</span></a>
-  <a class="rail-dot" href="#privacy" data-sec="privacy" aria-label="隐私"><span class="rail-tip">隐私</span></a>
-  <a class="rail-dot" href="#film" data-sec="film" aria-label="宣传片"><span class="rail-tip">宣传片</span></a>
-  <a class="rail-dot" href="#download" data-sec="download" aria-label="下载"><span class="rail-tip">下载</span></a>
-</nav>
-
-<main id="main">
-
-<!-- 1 首屏：青柠色海报 -->
-<section class="band band-lime hero" id="hero" data-island="idle" aria-labelledby="h-title">
-  <div class="hero-in">
-    <h1 id="h-title" class="mega">
-      <span class="line">该知道的，</span>
-      <span class="line">抬眼<span class="pill-inline" aria-hidden="true"><i></i></span>就知道。</span>
-    </h1>
-    <div class="hero-foot">
-      <div class="lead-col">
-        <p class="lead">面向 Windows 开发者与学生的轻量原生灵动岛。平时只是时钟；AI 命令审批、额度、验证码、歌词、作业截止，抬眼就看到。</p>
-        <p class="kicker"><span class="tag tag-ink">5.2.3</span><span class="tag">Windows 10 / 11</span><span class="tag">原生 .NET 8 · 可选自带运行时</span><span class="tag">开源 · MIT</span></p>
-      </div>
-      <div class="cta">
-        <a class="btn btn-ink btn-lg" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
-        <a class="btn btn-line btn-lg" href="https://github.com/Qiuizi/Qisland">在 GitHub 查看</a>
-      </div>
-    </div>
-  </div>
-
-  <!-- 大号胶囊：滚动时缩小飞进顶栏 -->
-  <div class="hero-island" id="heroIsland" aria-hidden="true">
-    <div class="hi-body">
-      <b class="hi-time" data-clock>14:40</b>
-      <span class="hi-dot"></span>
-    </div>
-  </div>
-
-  <ul class="stickers hero-stickers" id="heroStickers" aria-label="亮点">
-    <li class="stk stk-pink" style="--r:-8deg">审批点一下</li>
-    <li class="stk stk-white" style="--r:6deg">AI 额度一眼看</li>
-    <li class="stk stk-cobalt" style="--r:-4deg">作业不漏交</li>
-    <li class="stk stk-white" style="--r:9deg">数据只在本机</li>
-  </ul>
-</section>
-
-<!-- 跑马灯 -->
-<div class="marquee" aria-hidden="true">
-  <div class="mq-track">
-    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>WorkBuddy 签到</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
-    <span>Codex 审批</span><i></i><span>AI 额度</span><i></i><span>邮箱验证码</span><i></i><span>WorkBuddy 签到</span><i></i><span>歌词</span><i></i><span>作业截止</span><i></i><span>会议提醒</span><i></i><span>设备电量</span><i></i><span>点击穿透</span><i></i><span>麦克风占用</span><i></i>
-  </div>
-</div>
-
-<!-- 2 平时是时钟 -->
-<section class="band band-paper intro" id="features" data-island="idle" aria-labelledby="i-title">
-  <div class="wrap two">
-    <div>
-      <p class="eyebrow">一颗胶囊</p>
-      <h2 id="i-title" class="big">平时，<br>它只是时钟。<br><span class="hl hl-pink">有事，</span><br>它才长大。</h2>
-      <p class="body">常驻但不打扰：胶囊以外的地方照常点击，全屏看视频、打游戏时它自动让开。点岛上任何一条，直接回到来源软件。</p>
-    </div>
-    <div class="shots-stack">
-      <figure class="shot shot-tilt-l rv">
-        <img src="assets/shots/home-idle.png" width="904" height="284" alt="展开的 Qisland：左边是时间和日期，右边是天气" loading="lazy">
-        <figcaption>展开：时间、日期、天气</figcaption>
-      </figure>
-      <figure class="shot shot-tilt-r rv" style="--d:1">
-        <img src="assets/shots/compact-class.png" width="399" height="72" alt="收起的胶囊显示下一节课：离散数学" loading="lazy">
-        <figcaption>收起：下一节课</figcaption>
-      </figure>
-      <figure class="shot rv" style="--d:2">
-        <img src="assets/shots/compact-lyrics.png" width="659" height="72" alt="收起的胶囊显示当前歌词" loading="lazy">
-        <figcaption>收起：当前这句歌词</figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<!-- 3 音乐 -->
-<section class="band band-pink feat" id="music" data-island="music" aria-labelledby="m-title">
-  <div class="wrap">
-    <p class="eyebrow">正在播放</p>
-    <h2 id="m-title" class="mega-2">唱到哪一句，<br>抬眼就看到。</h2>
-    <div class="two two-b">
-      <p class="body">接入系统媒体控制的音乐软件和浏览器视频，网易云等都行。封面、进度、歌词都在岛上，暂停、切歌不用翻出播放器。4.3 起卡片会从封面取一层柔和的主色，进度条跟着变；歌词自带逐字时间时（酷狗本机歌词、增强 LRC）逐字高亮。</p>
-      <ul class="stickers inline">
-        <li class="stk stk-white" style="--r:-5deg">系统媒体</li>
-        <li class="stk stk-lime" style="--r:4deg">网易云</li>
-        <li class="stk stk-ink" style="--r:-3deg">封面取色</li>
-        <li class="stk stk-white" style="--r:7deg">暂停 · 切歌</li>
-      </ul>
-    </div>
-    <figure class="shot shot-wide rv">
-      <img src="assets/shots/4.3.0/14-lyrics-home.png" width="1016" height="614" alt="展开的音乐卡片：封面取色的柔光和进度条，下面是当前歌词和译文（演示数据）" loading="lazy">
-    </figure>
-  </div>
-</section>
-
-<!-- 4 AI 审批 -->
-<section class="band band-cobalt feat" id="agent" data-island="agent" aria-labelledby="a-title">
-  <div class="wrap">
-    <div class="two">
+  </header>
+  <main id="hero">
+    <div class="wrap hero">
       <div>
-        <p class="eyebrow">AI 编程助手</p>
-        <h2 id="a-title" class="big">命令在等你？<br>在岛上<span class="hl hl-lime">点头</span>。</h2>
-        <p class="body">Codex 和 DeepSeek Harness 要执行命令时，岛上展开命令全文，允许或拒绝点一下就行。Claude Code 等你确认时，岛上只弹出等待提示。</p>
-        <div class="hundred">
-          <b class="lat">100</b><span>秒没点就交回终端，<br><strong>从不默认同意。</strong></span>
-        </div>
-        <ul class="stickers inline">
-          <li class="stk stk-lime" style="--r:-4deg">Codex · 可审批</li>
-          <li class="stk stk-lime" style="--r:3deg">DeepSeek Harness · 可审批</li>
-          <li class="stk stk-white" style="--r:-6deg">Claude Code · 只提示</li>
-        </ul>
+        <p class="eyebrow">Windows 原生灵动岛</p>
+        <h1>抬眼，<br>就知道。</h1>
+        <p class="intro">在屏幕上方留一颗小胶囊。看音乐、日程和提醒，不用切走当前窗口。</p>
+        <a class="button" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-Windows-x64.tar.gz">下载 5.3.0</a>
+        <a class="text-link" href="#download">运行要求</a>
       </div>
-      <figure class="shot shot-tilt-r rv">
-        <img src="assets/shots/codex-approval.png" width="838" height="268" alt="岛上的 Codex 审批卡片：显示要执行的命令，以及回终端、拒绝、允许三个按钮" loading="lazy">
-        <figcaption>真机截图 · Codex 审批卡片</figcaption>
-      </figure>
-    </div>
-
-    <!-- 交互演示：Codex / DeepSeek Harness / Claude Code 100 秒审批 -->
-    <div class="approve-box" id="approveBox" aria-label="AI 编程助手审批交互演示">
-      <div class="approve-head">
-        <span class="eyebrow eyebrow-sm">在线试一下</span>
-        <div class="tabs-poster" role="tablist" aria-label="选择 AI 编程助手">
-          <button type="button" role="tab" id="tab-codex" aria-selected="true" aria-controls="approveGrid" data-agent="codex">Codex</button>
-          <button type="button" role="tab" id="tab-dsh" aria-selected="false" aria-controls="approveGrid" data-agent="dsh">DeepSeek Harness</button>
-          <button type="button" role="tab" id="tab-claude" aria-selected="false" aria-controls="approveGrid" data-agent="claude">Claude Code</button>
-        </div>
-      </div>
-
-      <div class="approve-grid" id="approveGrid" role="tabpanel" aria-labelledby="tab-codex">
-        <div class="term-poster" aria-label="终端示意">
-          <div class="term-bar">
-            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="term-title" id="termTitle">PowerShell · codex</span>
-          </div>
-          <pre class="term-body" id="termBody"></pre>
-        </div>
-
-        <div class="ap-card" id="apCard" aria-live="polite">
-          <div class="ap-top">
-            <span class="ap-src" id="apSrc">Codex 请求执行命令</span>
-            <span class="ring" aria-hidden="true">
-              <svg viewBox="0 0 36 36">
-                <circle class="ring-bg" cx="18" cy="18" r="15.5"/>
-                <circle class="ring-arc" id="ringArc" cx="18" cy="18" r="15.5"/>
-              </svg>
-            </span>
-          </div>
-          <code class="ap-cmd" id="apCmd">dotnet test tests/Qisland.Core.Tests</code>
-          <div class="ap-foot">
-            <span class="ap-left" id="apLeft"><b class="lat" id="apSec">100</b> 秒没点就交回终端，从不默认同意</span>
-            <div class="ap-btns" id="apBtns">
-              <button type="button" class="ap-btn b-term" data-act="term">回终端</button>
-              <button type="button" class="ap-btn b-deny" data-act="deny">拒绝</button>
-              <button type="button" class="ap-btn b-allow" data-act="allow">允许</button>
-            </div>
-          </div>
-          <p class="ap-result" id="apResult" hidden></p>
-          <button type="button" class="ap-reset" id="apReset" hidden>再试一次</button>
-        </div>
-      </div>
-      <p class="approve-note">示意演示，不会执行真实命令；超时自动交回终端。</p>
-    </div>
-  </div>
-</section>
-
-<!-- 4.5 额度、验证码、电量（4.3 新增） -->
-<section class="band band-paper feat" id="quota" data-island="agent" aria-labelledby="q-title">
-  <div class="wrap two">
-    <div>
-      <p class="eyebrow">4.3 新增</p>
-      <h2 id="q-title" class="big">额度、验证码、电量，<br><span class="hl hl-pink">不用再去翻。</span></h2>
-      <p class="body">这几项都在设置里单独开关；会读本机令牌或邮箱的默认关，要你自己打开。</p>
-      <div class="pill-slots">
-        <article class="feat-card feat-ink">
-          <span class="feat-mark">AI 额度</span>
-          <h3>本机 AI 工具额度</h3>
-          <p>Codex、豆包之外，可读 Claude Code、Cursor、Gemini CLI、Kimi Code 已登录时存在本机的令牌查用量，过 70% / 90% 各提醒一次。接口没有公开文档，读不到就不显示；这四家还没用真实订阅账号验证过。</p>
-        </article>
-        <article class="feat-card feat-lime">
-          <span class="feat-mark">IMAP</span>
-          <h3>邮箱验证码</h3>
-          <p>只读收件箱，新邮件里的验证码直接上岛、一键复制；不标已读、不删不移，授权码存在 Windows 凭据管理器。目前只用模拟服务器测过。</p>
-        </article>
-        <article class="feat-card feat-cobalt">
-          <span class="feat-mark">电量</span>
-          <h3>外设电量</h3>
-          <p>蓝牙鼠标、键盘、手柄、耳机的电量，掉到 20% 和 10% 提醒；读不到电量的设备不显示。</p>
-        </article>
+      <div class="scene" aria-hidden="true">
+        <div class="desktop"><div class="capsule"><span class="accent"></span><b>09:41</b><span class="bars"><i></i><i></i><i></i><i></i></span></div><div class="working-window"><i></i><i></i><i></i></div></div>
+        <div class="scene-caption">收起时，只占一颗胶囊</div>
       </div>
     </div>
-    <div class="shots-stack">
-      <figure class="shot shot-tilt-l rv">
-        <img src="assets/shots/4.3.0/19-ai-usage.png" width="1016" height="736" alt="AI 页：Codex、Claude、Cursor 的额度环和进度条（演示数据）" loading="lazy">
-        <figcaption>AI 额度 · 演示数据</figcaption>
-      </figure>
-      <figure class="shot shot-tilt-r rv" style="--d:1">
-        <img src="assets/shots/4.3.0/20-devices.png" width="1016" height="1152" alt="组件页最上面的设备电量卡：鼠标 18%、耳机 64%、键盘 76%（演示数据）" loading="lazy">
-        <figcaption>设备电量 · 演示数据</figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<!-- 4.5 5.0：DIY、插件、安装包 -->
-<section class="band band-cobalt feat" id="diy" data-island="small" aria-labelledby="diy-title">
-  <div class="wrap two">
-    <div>
-      <p class="eyebrow">5.0 新增</p>
-      <h2 id="diy-title" class="big">岛，<br>改成<span class="hl hl-lime">你的样子</span>。</h2>
-      <p class="body">不写代码就能编排胶囊、换主题；想要新卡片，从插件市场装一个，或者照着规范自己写一个 <code>plugin.json</code>。</p>
-      <div class="pill-slots">
-        <article class="feat-card feat-lime">
-          <span class="feat-mark">DIY</span>
-          <h3>拖一拖，换一身</h3>
-          <p>收起的胶囊和组件页都能拖动编排、实时预览；<code>theme.json</code> 主题包只写想改的字段，导入时校验颜色和对比度，附带三套官方主题。</p>
-        </article>
-        <article class="feat-card feat-ink">
-          <span class="feat-mark">L2 · L3</span>
-          <h3>两级插件，一眼分清</h3>
-          <p>L2 安全卡片只是一个 JSON，不运行代码，只能访问声明过的至多 3 个 https 域名；L3 高级插件会运行本机程序、没有沙箱，启用前单独确认。</p>
-        </article>
+    <section class="wrap section" id="features" aria-labelledby="feature-title">
+      <div class="section-lead">
+        <p class="eyebrow">5.3.0 新功能</p>
+        <h2 id="feature-title">四个随手动作</h2>
+        <p>在原来的岛上做事，不用再开工具窗口。</p>
       </div>
-    </div>
-    <div class="pill-slots">
-      <article class="feat-card feat-pink">
-        <span class="feat-mark">插件市场</span>
-        <h3>验过签才算官方</h3>
-        <p>6 个官方插件和 3 套主题内置离线可装。在线索引和撤销名单都要过 Ed25519 验签，被撤销的插件自动停用并写明原因；第三方源一直标着「未验签」。</p>
-      </article>
-      <article class="feat-card feat-lime">
-        <span class="feat-mark">Setup.exe</span>
-        <h3>也可以一路下一步</h3>
-        <p>除了两个 zip，还有一个不要管理员权限的安装包：默认装到用户目录，可选桌面快捷方式和开机自启，卸载时默认保留你的设置。</p>
-      </article>
-      <p class="fine">官方插件索引仓库还没上线，市场目前只显示内置目录；Setup.exe 的安装、升级、卸载还没逐项手动点验，遇到问题欢迎提 Issue。</p>
-    </div>
-  </div>
-</section>
-
-<!-- 4.6 5.1：WorkBuddy 每日静默签到 -->
-<section class="band band-paper feat" id="workbuddy" data-island="small" aria-labelledby="wb-title">
-  <div class="wrap two">
-    <div>
-      <p class="eyebrow">5.1 新增</p>
-      <h2 id="wb-title" class="big">WorkBuddy，<br><span class="hl hl-pink">关着也能签</span>。</h2>
-      <p class="body">首次在腾讯页面绑定账号，此后只要 Qisland 运行且电脑联网，就能每天后台签到，<strong>WorkBuddy 可以一直关着</strong>（默认北京时间 09:00）。新安装与旧版升级默认关闭，不会未经同意替你绑定或领取。</p>
-      <div class="pill-slots">
-        <article class="feat-card feat-lime">
-          <span class="feat-mark">静默后台</span>
-          <h3>设置入口与绑定</h3>
-          <p>打开「设置 → 接入其他软件 → WorkBuddy 每日签到 → 静默后台」开启开关并绑定；仅支持国内个人账号，失败不回退桌面弹窗。</p>
-        </article>
+      <dl class="features">
+        <div><dt>暂存窗口</dt><dd>按快捷键让当前窗口先收进岛里，点应用图标恢复。</dd></div>
+        <div><dt>镜头提词</dt><dd>把讲稿拖上岛，只显示两行。不打开摄像头。</dd></div>
+        <div><dt>单独调音量</dt><dd>把音乐调低，老师的声音和系统总音量不变。</dd></div>
+        <div><dt>扫一下，接到手机</dt><dd>拖入链接或短文，本机生成二维码，收起即清。</dd></div>
+      </dl>
+      <p class="fine"><a href="https://github.com/Qiuizi/Qisland/blob/v5.3.0/docs/Classic-5.3.0.md">看操作说明</a> · <a href="https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0">看这次修了什么</a></p>
+    </section>
+    <section class="wrap note" aria-labelledby="note-title">
+      <h2 id="note-title">想说什么，留一句就好。</h2>
+      <p>右键岛或托盘图标，选「反馈建议」。写完可以打开邮件草稿，不自动发送，也不附带日志、设备信息或截图。</p>
+    </section>
+    <section class="wrap section download" id="download" aria-labelledby="download-title">
+      <div class="section-lead">
+        <p class="eyebrow">Windows 10 / 11 · x64</p>
+        <h2 id="download-title">解压就能用</h2>
+        <p>需要 <a href="https://dotnet.microsoft.com/download/dotnet/8.0">.NET 8 桌面运行时（x64）</a>。不用安装 Qisland，不注册自启或自动更新。</p>
       </div>
-    </div>
-    <div class="pill-slots">
-      <article class="feat-card feat-ink">
-        <span class="feat-mark">DPAPI 加密</span>
-        <h3>防重复，不写日志</h3>
-        <p>绑定凭据用 Windows 当前用户 DPAPI 加密存于本机，随时可点「断开」；独占文件锁与待核实记录避免同一天重复提交。</p>
-      </article>
-      <article class="feat-card feat-cobalt">
-        <span class="feat-mark">桌面窗口</span>
-        <h3>也保留桌面模式</h3>
-        <p>同页可切回「桌面窗口」做只读检查或自动点击；随包附带社区脚本与 MIT 许可，仅在明确读到当日标记时确认。</p>
-      </article>
-      <p class="fine">实测边界：已验证真实授权、服务端返回当日已领 100 积分、重复提交 0 次（当日实际领取由桌面模式完成）；首次跨日定时静默领取尚待实测。</p>
-    </div>
-  </div>
-</section>
-
-<!-- 5 作业 -->
-<section class="band band-lime feat" id="homework" data-island="hw" aria-labelledby="hw-title">
-  <div class="wrap">
-    <p class="eyebrow">课业雷达</p>
-    <h2 id="hw-title" class="mega-2">交了的不吵，<br>没交的提前说。</h2>
-    <div class="tiers" aria-label="三档提醒">
-      <span class="tier">24h</span><span class="tier">3h</span><span class="tier tier-hot">1h</span>
-    </div>
-    <div class="two">
-      <div>
-        <p class="body">学习通、雨课堂扫码登录，只读作业截止时间。截止前 24、3、1 小时各提醒一次，交了就不再吵。导入课表后，岛上还会告诉你下一节课在哪。</p>
-        <figure class="shot rv" style="margin-top:28px">
-          <img src="assets/shots/compact-class.png" width="399" height="72" alt="收起的胶囊显示下一节课" loading="lazy">
-          <figcaption>下一节课，收起时也看得到</figcaption>
-        </figure>
+      <div class="instructions">
+        <ol>
+          <li>从托盘退出正在运行的旧版。</li>
+          <li>完整解压下载的压缩包。</li>
+          <li>双击目录里的 <code>Qisland.exe</code>，保留同目录的文件。</li>
+        </ol>
+        <details><summary>文件资源管理器不能解压？</summary><p>在下载目录打开 PowerShell，运行：</p><pre><code>tar -xf .\Qisland-5.3.0-Windows-x64.tar.gz</code></pre></details>
+        <a class="button" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-Windows-x64.tar.gz">下载便携版</a>
+        <a class="text-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt">SHA-256</a>
       </div>
-      <figure class="shot shot-tilt-l rv">
-        <img src="assets/shots/homework-radar.png" width="796" height="500" alt="课业雷达卡片：三项作业的截止时间与状态，下方是下一节课的教室" loading="lazy">
-        <figcaption>演示数据 · 课业雷达</figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<!-- 6 日程 · 会议 · 通话 · 专注 -->
-<section class="band band-paper feat" id="schedule" data-island="meet" aria-labelledby="s-title">
-  <div class="wrap">
-    <p class="eyebrow">日程与会议</p>
-    <h2 id="s-title" class="big">开会前十分钟，<br>它先开口。</h2>
-    <ol class="rows">
-      <li class="row rv">
-        <span class="num lat">01</span>
-        <div><h3>日历订阅</h3><p>订阅 .ics 日历，会议开始前提醒，识别到会议链接就能一键入会。</p></div>
-        <article class="feat-card feat-pink">
-          <span class="feat-mark">一键入会</span>
-          <h3>项目组例会 · 10 分钟后</h3>
-          <p>已识别会议链接</p>
-        </article>
-      </li>
-      <li class="row rv">
-        <span class="num lat">02</span>
-        <div><h3>谁在用麦克风</h3><p>有程序在用麦克风或摄像头时，时间旁会亮一个小圆点。</p></div>
-        <article class="feat-card feat-cobalt">
-          <span class="feat-mark"><i class="feat-dot" aria-hidden="true"></i>麦克风占用</span>
-          <h3>某会议软件正在使用麦克风 · 04:12</h3>
-        </article>
-      </li>
-      <li class="row rv">
-        <span class="num lat">03</span>
-        <div><h3>通话与专注</h3><p>通话中显示时长，点一下回到通话窗口。专注计时期间，其他通知先收着。</p></div>
-        <article class="feat-card feat-lime">
-          <span class="feat-mark">专注中</span>
-          <h3>通话中 12:38 · 专注中，已收起 3 条通知</h3>
-        </article>
-      </li>
-    </ol>
-  </div>
-</section>
-
-<!-- 7 Island API -->
-<section class="band band-ink feat" id="api" data-island="push" aria-labelledby="p-title">
-  <div class="wrap">
-    <div class="two">
-      <div>
-        <p class="eyebrow">本机推送接口</p>
-        <h2 id="p-title" class="big">构建跑到哪，<br><span class="hl hl-lime">推上岛</span>。</h2>
-        <p class="body">本机 <code>http://127.0.0.1:9840</code>，只接受本机连接。脚本、CI、WSL 都能往岛上推卡片，同一个 <code>id</code> 再推就是更新——进度条就这样一格格往前走。</p>
-      </div>
-      <article class="feat-card feat-ink rv">
-        <code class="feat-mark">POST /v1/island/push</code>
-        <h3>构建中 3/5 (60%)</h3>
-        <div class="feat-prog" aria-hidden="true"><span style="transform:scaleX(.6)"></span></div>
-        <p>支持进度条、优先级、点击跳转</p>
-      </article>
-    </div>
-
-    <!-- 交互推送面板：curl / PowerShell / WSL2 -->
-    <div class="code-panel rv" id="codePanel" aria-label="本机推送接口示例">
-      <div class="code-bar">
-        <div class="tabs-poster tabs-dark" role="tablist" aria-label="选择推送示例语言">
-          <button type="button" role="tab" id="tab-curl" aria-selected="true" aria-controls="codeBody" data-lang="curl">curl</button>
-          <button type="button" role="tab" id="tab-ps" aria-selected="false" aria-controls="codeBody" data-lang="ps">PowerShell</button>
-          <button type="button" role="tab" id="tab-wsl" aria-selected="false" aria-controls="codeBody" data-lang="wsl">WSL2</button>
-        </div>
-        <div class="code-actions">
-          <button type="button" class="act-btn act-copy" id="copyBtn">复制</button>
-          <button type="button" class="act-btn act-run" id="runBtn">▶ 在本页模拟</button>
-        </div>
-      </div>
-
-      <div class="sim-bar" aria-live="polite">
-        <span class="sim-label">岛上预览</span>
-        <div class="sim-pill" id="simPill" data-active="false">
-          <span class="sim-idle" data-clock>14:40</span>
-          <span class="sim-live">
-            <i class="sim-ico">⚙</i>
-            <span class="sim-tx"><b id="simT">构建中</b> <small id="simS">step 3/5</small></span>
-            <span class="sim-pct lat" id="simP">60%</span>
-            <i class="sim-prog"><s id="simProg"></s></i>
-          </span>
-        </div>
-      </div>
-
-      <pre class="code-body" id="codeBody" role="tabpanel" aria-labelledby="tab-curl" tabindex="0"></pre>
-
-      <div class="code-foot">
-        <span id="codeNote">来自仓库 README · Island API</span>
-        <span class="run-state" id="runState">就绪</span>
-      </div>
-    </div>
-
-    <div class="endpoints" role="table" aria-label="接口一览">
-      <div class="ep-row" role="row"><span class="ep-m m-post" role="cell">POST</span><code class="ep-p" role="cell">/v1/island/push</code><span class="ep-d" role="cell">推送或更新卡片，必填 title；可选 progress、type、priority、duration_seconds、open_uri</span></div>
-      <div class="ep-row" role="row"><span class="ep-m m-del" role="cell">DELETE</span><code class="ep-p" role="cell">/v1/island/push/{id}</code><span class="ep-d" role="cell">收回卡片</span></div>
-      <div class="ep-row" role="row"><span class="ep-m m-post" role="cell">POST</span><code class="ep-p" role="cell">/v1/agent/{来源}</code><span class="ep-d" role="cell">Agent hook 事件</span></div>
-      <div class="ep-row" role="row"><span class="ep-m m-get" role="cell">GET</span><code class="ep-p" role="cell">/v1/status</code><span class="ep-d" role="cell">健康检查</span></div>
-      <div class="ep-row" role="row"><span class="ep-m m-get" role="cell">GET</span><code class="ep-p" role="cell">/v1/perf</code><span class="ep-d" role="cell">CPU、内存、帧率、各监听器的事件计数</span></div>
-    </div>
-  </div>
-</section>
-
-<!-- 8 手感：玻璃皮肤 + 停靠 -->
-<section class="band band-pink feat" id="glass" data-island="glass" aria-labelledby="g-title">
-  <div class="wrap">
-    <p class="eyebrow">换个手感</p>
-    <h2 id="g-title" class="mega-2">两套玻璃，<br>三个停靠位。</h2>
-    <div class="glass-grid">
-      <figure class="shot shot-desk rv">
-        <div class="shot-frame">
-          <img src="assets/shots/s1-glass-lyrics.webp" width="1920" height="1080" alt="磨砂玻璃皮肤的 Qisland：展开的岛叠在彩色桌面上，正在播放示例歌曲「示例曲目」，显示封面、进度和逐行歌词" loading="lazy">
-          <span class="shot-label">磨砂玻璃</span>
-        </div>
-        <figcaption>磨砂玻璃 · 展开的歌词页</figcaption>
-      </figure>
-      <figure class="shot shot-desk rv" style="--d:1">
-        <div class="shot-frame">
-          <img src="assets/shots/s2-liquid-lyrics.webp" width="1920" height="1080" alt="液态玻璃皮肤的 Qisland：展开的岛叠在同一张彩色桌面上，正在播放示例歌曲「示例曲目」，背景色从半透明的岛面透出来" loading="lazy">
-          <span class="shot-label">液态玻璃</span>
-        </div>
-        <figcaption>液态玻璃 · 展开的歌词页</figcaption>
-      </figure>
-      <article class="feat-card feat-lime rv" style="--d:2">
-        <span class="feat-mark">顶 · 左 · 右</span>
-        <h3>三边停靠</h3>
-        <p>托盘或设置里切换屏幕边缘，带弹簧动效。</p>
-      </article>
-    </div>
-    <div class="two two-b">
-      <p class="body">「磨砂玻璃」用 Windows 系统合成的背景模糊；「液态玻璃」中间几乎透明，左上镜面亮边、边缘一圈淡磨砂，岛里的卡片和按钮也是同一套样式。岛可以停在顶部、左侧或右侧，带弹簧动效。</p>
-      <div class="dock" id="dockBox" data-dock-pos="top" aria-label="停靠位置演示">
-        <div class="screen">
-          <i class="d d-top is-active"></i><i class="d d-left"></i><i class="d d-right"></i>
-        </div>
-        <div class="dock-tabs" role="group" aria-label="切换停靠位置">
-          <button type="button" class="dock-btn" data-dock="top" aria-pressed="true">顶部</button>
-          <button type="button" class="dock-btn" data-dock="left" aria-pressed="false">左侧</button>
-          <button type="button" class="dock-btn" data-dock="right" aria-pressed="false">右侧</button>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- 9 小事贴纸墙 -->
-<section class="band band-paper feat" id="small" data-island="small" aria-labelledby="sm-title">
-  <div class="wrap two">
-    <div>
-      <p class="eyebrow">还有这些</p>
-      <h2 id="sm-title" class="big">小事，<br>也替你看着。</h2>
-      <ul class="wall" aria-label="更多功能">
-        <li class="stk stk-lime" style="--r:-6deg">点击穿透锁定</li>
-        <li class="stk stk-ink" style="--r:4deg">大写锁定提示</li>
-        <li class="stk stk-pink" style="--r:-2deg">验证码一键复制</li>
-        <li class="stk stk-white" style="--r:7deg">天气与预警</li>
-        <li class="stk stk-cobalt" style="--r:-5deg">截图录屏时隐藏</li>
-        <li class="stk stk-white" style="--r:3deg">专注计时</li>
-        <li class="stk stk-lime" style="--r:-8deg">按程序隐藏</li>
-        <li class="stk stk-ink" style="--r:5deg"><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd> 唤出</li>
-        <li class="stk stk-pink" style="--r:-3deg">点一下跳到应用</li>
-        <li class="stk stk-white" style="--r:6deg">离线国内天气城市</li>
-      </ul>
-      <p class="body">全屏时岛自动让开，名单里的程序在前台时也会让开；把鼠标推到岛正上方的屏幕顶边停一下，或按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Q</kbd>，就能把它叫回来。按 <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Q</kbd> 锁定点击穿透，岛照常显示但不再挡鼠标。天气、待办、剪贴板、课程等小组件，开哪些、怎么排自己定。</p>
-      <div class="pill-slots">
-        <figure class="shot shot-desk rv">
-          <div class="shot-frame">
-            <img src="assets/shots/s4-volume.webp" width="1400" height="360" alt="液态玻璃皮肤下的音量胶囊，系统音量显示为 64" loading="lazy">
-          </div>
-          <figcaption>系统音量</figcaption>
-        </figure>
-        <article class="feat-card feat-ink">
-          <span class="feat-mark">Caps</span>
-          <h3>大写锁定</h3>
-          <p>按下 Caps Lock 时，岛上会提示现在是大写。</p>
-        </article>
-      </div>
-    </div>
-    <div class="widgets-col">
-      <figure class="shot shot-tilt-r rv">
-        <img src="assets/shots/widgets.png" width="904" height="1064" alt="小组件页：天气卡片，下面是课程、待办、剪贴板组件" loading="lazy">
-        <figcaption>真机截图 · 小组件页</figcaption>
-      </figure>
-      <figure class="shot shot-desk rv">
-        <div class="shot-frame">
-          <img src="assets/shots/s10-clipboard.webp" width="1920" height="1080" alt="展开的剪贴板组件：五条演示记录，可点一下重新复制，其中一条英文例句带有译文" loading="lazy">
-        </div>
-        <figcaption>剪贴板 · 点一下重新复制</figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<!-- 10 性能 -->
-<section class="band band-ink perf" id="perf" data-island="perf" aria-labelledby="pf-title">
-  <div class="wrap">
-    <p class="eyebrow">常驻，但不打扰</p>
-    <h2 id="pf-title" class="big">原生，不带浏览器内核。</h2>
-    <p class="body">.NET 8 / WPF 原生程序，各类监听靠系统通知驱动，不轮询；胶囊以外的地方照常点击。</p>
-    <dl class="stats">
-      <div class="stat stat-lime"><dt>安装包 · 依赖运行时版</dt><dd><small class="pre">约</small><span class="lat">9</span><small>MB</small></dd></div>
-      <div class="stat stat-pink"><dt>安装包 · 自带运行时版，解压即用</dt><dd><small class="pre">约</small><span class="lat">80</span><small>MB</small></dd></div>
-      <div class="stat stat-cobalt"><dt>性能护栏 · 30 秒平均 CPU 超过就降级</dt><dd><span class="lat">3</span><small>%</small></dd></div>
-    </dl>
-    <p class="note">CPU 持续偏高时自动降到 60 fps、频谱静止、玻璃少截屏，回落后恢复。</p>
-  </div>
-</section>
-
-<!-- 11 隐私 -->
-<section class="band band-cobalt privacy" id="privacy" data-island="lock" aria-labelledby="pr-title">
-  <div class="wrap">
-    <p class="eyebrow">隐私</p>
-    <h2 id="pr-title" class="mega-2">全在本机。</h2>
-    <ul class="pledges">
-      <li><b>没有服务器</b><span>数据都留在你的电脑上，不上传任何东西。</span></li>
-      <li><b>凭据加密</b><span>平台登录凭据用 Windows DPAPI 加密保存。</span></li>
-      <li><b>只读</b><span>课程平台只读截止时间，不签到、不刷课、不答题。</span></li>
-      <li><b>不读聊天内容</b><span>只知道「有新消息」，不看消息正文。</span></li>
-      <li><b>令牌和邮箱只读</b><span>AI 额度只读本机令牌查用量、不改不刷新；邮箱只读、不标已读，两项都默认关。</span></li>
-      <li><b>WorkBuddy 静默凭据</b><span>默认关闭；仅在你绑定后以当前用户 DPAPI 加密存储，不写日志、随时可断开。</span></li>
-    </ul>
-  </div>
-</section>
-
-
-<!-- 12 宣传片 -->
-<section class="band band-ink film" id="film" aria-labelledby="film-title">
-  <div class="wrap">
-    <p class="eyebrow">宣传片</p>
-    <h2 id="film-title" class="big">先看一眼。</h2>
-    <figure class="film-slot rv">
-      <div class="film-stage" id="filmStage">
-        <video id="promoVideo" controls preload="none" playsinline
-               data-poster="media/qisland-v5-poster.jpg"
-               data-src="media/qisland-v5.mp4"
-               width="1920" height="1080"
-               aria-hidden="true">
-        </video>
-        <div class="film-fallback" id="filmFallback">
-          <span class="feat-mark">5.0</span>
-          <strong class="film-wait">Qisland 5.0 宣传片</strong>
-        </div>
-      </div>
-      <figcaption>Qisland 5.0 宣传片 · 52 秒 · 演示数据，不含真实账号</figcaption>
-    </figure>
-  </div>
-</section>
-
-<!-- 13 下载 -->
-<section class="band band-lime download" id="download" data-island="dl" aria-labelledby="d-title">
-  <div class="wrap">
-    <div class="dl-grid">
-      <h2 id="d-title" class="mega">抬眼，<br>就知道。</h2>
-      <ol class="steps">
-        <li><span class="lat">1</span><div><h3>下载</h3><p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-full-x64.zip">便携完整版</a>自带 .NET 8 桌面运行时；已安装运行时的用户可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-win-x64.zip">便携小包</a>。喜欢安装向导，可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-Setup.exe">安装程序</a>。</p></div></li>
-        <li><span class="lat">2</span><div><h3>解压或安装</h3><p>便携版解压到有写权限的目录；安装程序默认安装到当前用户目录，无需管理员权限。</p></div></li>
-        <li><span class="lat">3</span><div><h3>运行</h3><p>启动 <code>Qisland.exe</code>。若便携小包提示缺少 <a class="inline-link" href="https://dotnet.microsoft.com/download/dotnet/8.0" target="_blank" rel="noopener noreferrer">.NET 8 桌面运行时</a>，安装运行时，或换便携完整版。</p></div></li>
-      </ol>
-    </div>
-    <ul class="steps release-summary" aria-label="当前版本">
-      <li><div>
-        <h3>5.2.3 · 稳定性更新</h3>
-        <p>沿用原版 WPF 灵动岛、布局与动效。分批准备后台页面，减少启动时的一次性卡顿；取消下载不再被误报成完成，待办保存失败会保留输入。</p>
-        <p>作者邮箱与 QQ 在「设置 → 通用 → 关于与联系」。文件架的「仅复制」模式可在托盘开启，默认关闭。</p>
-        <p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/tag/v5.2.3">完整更新说明</a> · <a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/SHA256SUMS-5.2.3.txt">SHA-256 校验值</a></p>
-      </div></li>
-    </ul>
-    <div class="cta">
-      <a class="btn btn-ink btn-xl" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
-      <a class="btn btn-line btn-lg" href="https://github.com/Qiuizi/Qisland/releases">全部版本</a>
-    </div>
-    <p class="fine">5.2.3 · Windows 10 / 11（x64） · MIT 许可，开源免费</p>
-  </div>
-</section>
-</main>
-
-<footer class="foot">
-  <img src="assets/logo-light.svg" alt="Qisland" width="135" height="30">
-  <p>该知道的，抬眼就知道。</p>
-  <p class="credit">基于 <a href="https://github.com/JudeKwong/WinIslands">WinIslands</a> 起步 · 动效与组件思路致谢 <a href="https://github.com/Renly1994/xiaotang-daozai">岛仔</a></p>
-  <p class="credit">5.2.3 · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="https://github.com/Qiuizi/Qisland/blob/main/README_EN.md">English</a></p>
-</footer>
-
-<script src="app.js" defer></script>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span>Qisland · C# / WPF</span>
+    <a href="https://github.com/Qiuizi/Qisland/blob/v5.3.0/LICENSE">许可证</a>
+  </footer>
 </body>
 </html>

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
@@ -39,8 +39,16 @@ public sealed partial class IslandWindow
         SetupInitialPageWarmup();
         Deactivated += (_, _) => EndEditing();
         AllowDrop = true;
-        PreviewMouseWheel += (_, e) => { OnScroll(-e.Delta); e.Handled = true; };
-        _root.PreviewMouseLeftButtonDown += (_, e) => { _swipeStart = e.GetPosition(this); _swipeDx = 0; };
+        // Existing card right-click actions mark the event handled and win.
+        MouseRightButtonUp += (_, e) =>
+        {
+            if (SnapshotMode || ClickLocked || _editing || _toolsClosed || Application.Current is not App app) return;
+            e.Handled = true;
+            var anchor = System.Windows.Forms.Cursor.Position;
+            Dispatcher.BeginInvoke(() => { if (!_toolsClosed) app.ShowTrayControls(anchor); });
+        };
+        PreviewMouseWheel += (_, e) => { if (_toolSheet != null) return; OnScroll(-e.Delta); e.Handled = true; };
+        _root.PreviewMouseLeftButtonDown += (_, e) => { _swipeStart = _toolSheet == null ? e.GetPosition(this) : null; _swipeDx = 0; };
         _root.PreviewMouseMove += OnSwipeMove;
         _root.PreviewMouseLeftButtonUp += OnSwipeUp;
         _root.LostMouseCapture += (_, _) => { if (_swiping) EndSwipe(); };
@@ -166,14 +174,20 @@ public sealed partial class IslandWindow
         if (msg == 0x020E) // WM_MOUSEHWHEEL
         {
             var delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
-            OnScroll(delta, horizontal: true);
+            if (_toolSheet == null) OnScroll(delta, horizontal: true);
             handled = true;
             return new IntPtr(1);
         }
         // WM_MOUSEACTIVATE：点岛（呼出、展开、点按钮）都不激活窗口，不抢前台程序（全屏游戏、视频）的焦点；
-        // 只有在待办输入框里打字时才允许激活（BeginEditing 自己会 Activate）
+        // 只在待办或右键便签里明确开始编辑时允许激活。
         if (msg == 0x0021 && !_editing) { handled = true; return new IntPtr(3); }   // MA_NOACTIVATE
         if (msg == 0x031D) { OnClipboardUpdate(); return IntPtr.Zero; }   // WM_CLIPBOARDUPDATE
+        if (msg == 0x0312 && wParam.ToInt32() == ParkId)
+        {
+            if (ParkShortcut.Matches(lParam)) ParkForeground();
+            handled = true;
+            return IntPtr.Zero;
+        }
         if (msg == 0x0312 && wParam.ToInt32() == HotkeyId) { OnHotkey(); handled = true; return IntPtr.Zero; }
         if (msg == 0x0312 && wParam.ToInt32() == ClickLockHotkeyId) { ToggleClickLock("快捷键"); handled = true; return IntPtr.Zero; }
         if (msg == 0x0312 && wParam.ToInt32() is TranslateHotkeyId or AskHotkeyId) { OnAiHotkey(wParam.ToInt32() == AskHotkeyId); handled = true; return IntPtr.Zero; }
@@ -193,6 +207,7 @@ public sealed partial class IslandWindow
     {
         // 直接跳页优先于上一轮动画里排队的翻页。
         _pendingPageFlip = null;
+        DiscardSheet();
         _page = page;
     }
 
@@ -297,7 +312,9 @@ public sealed partial class IslandWindow
         if (_expStack == null) return;
         _pageX.Snap(0);
         ApplyPageOffset();
-        PopChildren();
+        // The note is a single editor, not a list of cards. Keep the native
+        // shell reveal without moving its input and footer out of alignment.
+        if (_toolKind != ToolKind.Feedback) PopChildren();
     }
 
     /// <summary>当前页的每一块依次「蹦」出来（带一点过冲），组件页里的卡片另外按行弹。</summary>
@@ -346,25 +363,31 @@ public sealed partial class IslandWindow
             dots[i] = dot;
         }
         row.Tag = dots;
-        return row;
+        return WithParkedWindow(row);
     }
 
     private void OnPageSecond()
     {
-        if (_mode != Mode.Expanded) return;
+        if (_toolSheet != null || _mode != Mode.Expanded) return;
         if (_page == Page.Home) RefreshNoticeTimes();
         if (_page == Page.Widgets) { RefreshWidgets(); if (!_animating) RefitExpanded(); }
     }
 
     private void OnCollapsed()
     {
+        DiscardSheet();
+        CancelRelay();
         // 收起后回到主页，下次悬停先看到消息
         EndEditing();
         _pendingPageFlip = null;
         if (_showAllNotices) { ResetNoticeList(); _expDirty = true; }
         if (_page != Page.Home && !_dragging) { SetPage(Page.Home); _expDirty = true; }
         // 收起后别的页的预建缓存用不到了：丢掉，下次展开空闲时再建（省几 MB 到几十 MB 的可视树）
-        foreach (var p in _pageCache.Keys.Where(p => p != Page.Home).ToList()) _pageCache.Remove(p);
+        foreach (var p in _pageCache.Keys.Where(p => p != Page.Home).ToList())
+        {
+            _pageCache.Remove(p);
+            _pageHosts.Remove(p);
+        }
     }
 
     /// <summary>性能护栏发现内存超目标：收起状态下把能重建的都丢掉。</summary>
@@ -372,6 +395,7 @@ public sealed partial class IslandWindow
     {
         if (_mode == Mode.Expanded) return;
         _pageCache.Clear();
+        _pageHosts.Clear();
         _expDirty = true;
         _translated.Clear();
     }
@@ -446,7 +470,9 @@ public sealed partial class IslandWindow
     {
         var name = System.IO.Path.GetFileName(path.TrimEnd('\\'));
         if (name.Length == 0) name = path;
-        var g = new Grid { Height = 96, Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = path };
+        var kind = HandOff.DocumentKind(path);
+        var tip = kind == null ? path : $"{kind} · 已暂存，拖入选中的文字可扫码或提词\n{path}";
+        var g = new Grid { Height = 96, Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = tip };
         var bg = new Border { CornerRadius = new CornerRadius(14), Margin = new Thickness(3), Background = Brushes.Transparent };
         g.Children.Add(bg);
         var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -519,12 +545,20 @@ public sealed partial class IslandWindow
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effects = DragDropEffects.None; e.Handled = true; return; }
-        e.Effects = DragDropEffects.Copy | DragDropEffects.Link;
+        // Passing a dragged file over the note must not open the file shelf
+        // and erase what the user is in the middle of writing.
+        if (_toolKind == ToolKind.Feedback) { e.Effects = DragDropEffects.None; e.Handled = true; return; }
+        if (!HasFileDrop(e.Data))
+        {
+            e.Effects = CanDropWebLink ? LinkDropEffect(e.Data, e.AllowedEffects) : DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+        e.Effects = e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link);
         e.Handled = true;
         if (_dragging) return;
         _dragging = true;
-        if (_page != Page.Shelf || _mode != Mode.Expanded)
+        if (_toolSheet != null || _page != Page.Shelf || _mode != Mode.Expanded)
         {
             var wasOpen = _mode == Mode.Expanded;
             SetPage(Page.Shelf);
@@ -543,10 +577,32 @@ public sealed partial class IslandWindow
 
     private void OnDrop(object sender, DragEventArgs e)
     {
+        if (_toolKind == ToolKind.Feedback)
+        {
+            _dragging = false;
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
         _dragging = false;
         e.Handled = true;
+        if (!HasFileDrop(e.Data))
+        {
+            HighlightDrop(false);
+            var effect = CanDropWebLink ? LinkDropEffect(e.Data, e.AllowedEffects) : DragDropEffects.None;
+            e.Effects = DragDropEffects.None;
+            if (effect != DragDropEffects.None && ReadHandOff(e.Data) is { Kind: not HandOffKind.None } item)
+            {
+                e.Effects = effect;
+                AcceptHandOff(item);
+            }
+            return;
+        }
+        if ((e.AllowedEffects & (DragDropEffects.Copy | DragDropEffects.Link)) == 0)
+        { e.Effects = DragDropEffects.None; HighlightDrop(false); return; }
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
+            e.Effects = (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.Link;
             SetPage(Page.Shelf);
             _shelf.Add(files);
             App.Log($"文件架 +{files.Length}");

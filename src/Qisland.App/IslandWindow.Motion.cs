@@ -65,15 +65,17 @@ public sealed partial class IslandWindow
         RecomputeReduced();
         App.Log(MotionStatus());
         // WPF 收到 WM_SETTINGCHANGE 会刷新 SystemParameters 并发这个事件，不用自己挂 WndProc
-        SystemParameters.StaticPropertyChanged += (_, e) =>
+        void MotionChanged(object? _, System.ComponentModel.PropertyChangedEventArgs e)
         {
             if (e.PropertyName != nameof(SystemParameters.ClientAreaAnimation) || MotionMode != MotionPref.System) return;
             var was = _reducedMotion;
             RecomputeReduced();
             if (was == _reducedMotion) return;
             App.Log(MotionStatus());
-            Dispatcher.BeginInvoke(() => SetMode(_mode));
-        };
+            WhenOpen(() => SetMode(_mode));
+        }
+        SystemParameters.StaticPropertyChanged += MotionChanged;
+        Closed += (_, _) => SystemParameters.StaticPropertyChanged -= MotionChanged;
     }
 
     private static void TuneP(Spring s, (double response, double zeta) p)

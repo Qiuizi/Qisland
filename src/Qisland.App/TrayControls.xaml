@@ -214,6 +214,26 @@
                         </DockPanel>
                     </Button>
 
+                    <!-- Only this right-click surface exposes feedback. -->
+                    <Button x:Name="FeedbackLink" Style="{StaticResource TextButton}" Height="38" Click="OfferFeedback"
+                            HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="Qisland.Feedback"
+                            AutomationProperties.Name="反馈建议" ToolTip="在岛里写一句">
+                        <DockPanel Margin="12,0">
+                            <Viewbox Width="16" Height="16" Margin="0,0,8,0" IsHitTestVisible="False">
+                                <Canvas Width="16" Height="16">
+                                    <Path Data="M5,2.5 H11 A3,3 0 0 1 14,5.5 V8.5 A3,3 0 0 1 11,11.5 H7.5 L4,14 V11.33 Q2,10.7 2,8.5 V5.5 A3,3 0 0 1 5,2.5 Z M5,6 H11 M5,8.5 H8.5"
+                                          Stroke="{DynamicResource Hint}" StrokeThickness="1"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                            <ContentControl x:Name="FeedbackChevron" DockPanel.Dock="Right" Width="14" Height="14"/>
+                            <TextBlock Text="反馈建议" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Button>
+
+                    <TextBlock x:Name="FeedbackAvailability" Visibility="Collapsed"
+                               Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="8,0,8,2"
+                               AutomationProperties.LiveSetting="Polite"/>
                     <!-- 1px 分隔线，上下各留 8。 -->
                     <design:Hairline Divider="True" Margin="0,8,0,0" Background="{DynamicResource Divider}"/>
                     <!-- 有新版本时先多出一枚「跳过 vX」 -->

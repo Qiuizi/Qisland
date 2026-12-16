@@ -67,6 +67,14 @@ public static class AppIcons
         finally { CloseHandle(h); }
     }
 
+    internal static BitmapSource? ForAudioSession(uint pid, string name)
+    {
+        if (pid == 0 || pid > int.MaxValue || ProcessPath((int)pid) is not { } path ||
+            path.StartsWith(@"\\", StringComparison.Ordinal) ||
+            !string.Equals(Path.GetFileNameWithoutExtension(path), name, StringComparison.OrdinalIgnoreCase)) return null;
+        return Extract(path);
+    }
+
     private static BitmapSource? Extract(string exe)
     {
         // 96px 够 300% 缩放下的 24px 小方块用；exe 里有 256px 的会按需缩下来

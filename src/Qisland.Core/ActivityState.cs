@@ -37,12 +37,19 @@ public static class ActivityMerge
     public const int RunningFloorSeconds = 600;
 
     /// <summary>把 a 合进 live，返回显示内容是否变了。</summary>
-    public static bool Apply(LiveActivity live, IslandActivity a, bool isNew, bool sticky, double? progress, bool quiet, DateTime now)
+    public static bool Apply(LiveActivity live, IslandActivity a, bool isNew, bool sticky, double? progress, bool quiet, DateTime now) =>
+        Apply(live, a, isNew, sticky, progress, quiet, now, replace: false);
+
+    // A provider snapshot is a complete replacement, without cloning a record per entry.
+    public static bool Apply(LiveActivity live, IslandActivity a, bool isNew, bool sticky, double? progress, bool quiet, DateTime now, bool replace)
     {
         var body = a.Body.Length > 0 ? a.Body : a.Subtitle;
-        var changed = isNew || live.Title != a.Title || live.Body != body || live.Kind != a.Kind || live.Progress != progress;
-        live.Source = string.IsNullOrEmpty(a.Source) ? "push" : a.Source;
-        live.Dispatch = a.Dispatch ?? live.Source;
+        var source = string.IsNullOrEmpty(a.Source) ? "push" : a.Source;
+        var dispatch = a.Dispatch ?? source;
+        var changed = isNew || live.Title != a.Title || live.Body != body || live.Kind != a.Kind || live.Progress != progress
+            || live.Priority != a.Priority || live.Source != source || live.Dispatch != dispatch;
+        live.Source = source;
+        live.Dispatch = dispatch;
         live.Title = a.Title;
         live.Body = body;
         live.Kind = a.Kind;
@@ -50,8 +57,12 @@ public static class ActivityMerge
         live.Progress = progress;
         if (live.Quiet != quiet) { live.Quiet = quiet; changed = true; }
         // 显示的内容和点击目标一起更新：Replace 时链接按这次给的来（null 即清掉）
-        if (a.Replace || a.OpenUri != null || isNew) { if (live.OpenUri != a.OpenUri) changed = true; live.OpenUri = a.OpenUri; }
-        if (a.Replace || a.AppId != null || isNew) live.AppId = a.AppId;
+        if (replace || a.Replace || a.OpenUri != null || isNew) { if (live.OpenUri != a.OpenUri) changed = true; live.OpenUri = a.OpenUri; }
+        if (replace || a.Replace || a.AppId != null || isNew)
+        {
+            if (live.AppId != a.AppId) changed = true;
+            live.AppId = a.AppId;
+        }
         if (changed) live.Updated = now;
         var wasSticky = live.Sticky;
         live.Sticky = sticky;

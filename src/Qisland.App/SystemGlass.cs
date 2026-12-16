@@ -251,10 +251,12 @@ internal sealed class SystemGlass : IDisposable
     /// 只管点击落在哪：系统模糊本身不吃区域裁剪（见 IslandWindow.SetGlass 上面的说明），模糊形状仍由合成视觉的裁剪决定。
     /// 区域句柄交给系统，调用方不再释放；底板不可用时这里负责删掉。
     /// </summary>
-    public void SetRegion(IntPtr rgn)
+    public bool SetRegion(IntPtr rgn)
     {
-        if (!Ok || _hwnd == IntPtr.Zero) { DeleteObject(rgn); return; }
-        if (SetWindowRgn(_hwnd, rgn, false) == 0) DeleteObject(rgn);
+        if (rgn == IntPtr.Zero) return false;
+        if (Ok && _hwnd != IntPtr.Zero && SetWindowRgn(_hwnd, rgn, false) != 0) return true;
+        DeleteObject(rgn);
+        return false;
     }
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
 

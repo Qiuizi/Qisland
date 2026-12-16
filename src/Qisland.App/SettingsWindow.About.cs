@@ -12,12 +12,8 @@ public sealed partial class SettingsWindow
 
     private void About(StackPanel p)
     {
-        var emailActions = new StackPanel { Orientation = Orientation.Horizontal };
-        emailActions.Children.Add(DialogKit.TextButton("发邮件", () => Launcher.OpenUri($"mailto:{ContactEmail}")));
-        emailActions.Children.Add(ContactCopyButton(ContactEmail));
-
         var rows = new StackPanel();
-        rows.Children.Add(DialogKit.Row("邮箱", ContactEmail, emailActions));
+        rows.Children.Add(DialogKit.Row("邮箱", ContactEmail, ContactCopyButton(ContactEmail)));
         rows.Children.Add(DialogKit.Row("QQ", ContactQq, ContactCopyButton(ContactQq)));
         p.Children.Add(Card(rows));
     }

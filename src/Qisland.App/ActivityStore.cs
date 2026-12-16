@@ -105,14 +105,15 @@ public sealed class ActivityStore
     public void Upsert(IslandActivity a, bool sticky = false, double? progress = null, bool quiet = false) =>
         UpsertCore(a, sticky, progress, quiet, isExternal: false);
 
-    private void UpsertCore(IslandActivity a, bool sticky, double? progress, bool quiet, bool isExternal)
+    private bool UpsertCore(IslandActivity a, bool sticky, double? progress, bool quiet, bool isExternal, bool snapshot = false)
     {
-        if (!InfoStationSeen.Allows(_infoStationSeen, a.Dispatch ?? a.Source, a.Id)) return;
+        if (!snapshot && !InfoStationSeen.Allows(_infoStationSeen, a.Dispatch ?? a.Source, a.Id)) return false;
         var isNew = !_items.TryGetValue(a.Id, out var live);
         live ??= new LiveActivity { Id = a.Id };
-        var changed = ActivityMerge.Apply(live, a, isNew, sticky, progress, quiet, DateTime.Now);
+        var changed = ActivityMerge.Apply(live, a, isNew, sticky, progress, quiet, DateTime.Now, replace: snapshot);
+        changed |= live.External != isExternal;
         live.External = isExternal;
-        _items[a.Id] = live;
+        if (isNew) _items.Add(a.Id, live);
         if (isExternal && !a.Id.StartsWith("agent:", StringComparison.Ordinal) &&
             (_tasks.ContainsKey(a.Id)
              || progress != null
@@ -124,7 +125,8 @@ public sealed class ActivityStore
         }
         if (a.Id.StartsWith("agent:", StringComparison.Ordinal) && !a.Id.StartsWith("agent:quota:", StringComparison.Ordinal))
             AgentActivity?.Invoke(a);
-        if (changed) Changed?.Invoke();
+        if (changed && !snapshot) Changed?.Invoke();
+        return changed;
     }
 
     private void TrackTask(IslandActivity a, double? rawProgress, double? mergedProgress)
@@ -166,32 +168,23 @@ public sealed class ActivityStore
     public void ReplaceSource(string source, IEnumerable<IslandActivity> snapshot, bool sticky = true, bool quiet = false)
     {
         var keep = new HashSet<string>(StringComparer.Ordinal);
-        var before = _items.Count;
         var dirty = false;
         foreach (var a in snapshot)
         {
             if (!InfoStationSeen.Allows(_infoStationSeen, a.Dispatch ?? a.Source, a.Id)) continue;
             keep.Add(a.Id);
-            var had = _items.TryGetValue(a.Id, out var old);
-            var sig = had ? old!.Title + "\u0001" + old.Body + "\u0001" + old.Kind : null;
-            UpsertQuiet(a with { Replace = true }, sticky, quiet);   // 快照就是完整状态：没给链接就是没有链接
-            var now = _items[a.Id];
-            if (!had || sig != now.Title + "\u0001" + now.Body + "\u0001" + now.Kind) dirty = true;
+            // Compare the merged state (including priority, quiet and click target),
+            // not a lossy string signature. Never detach subscribers to batch events.
+            dirty |= UpsertCore(a, sticky, null, quiet, isExternal: false, snapshot: true);
         }
-        // 只收回自己（内部）写的条目：外部卡片打着同样的来源标签也不会被快照替换掉
-        foreach (var id in _items.Values.Where(x => !x.External && x.Source == source && !keep.Contains(x.Id)).Select(x => x.Id).ToList())
-        {
-            _items.Remove(id);
-            dirty = true;
-        }
-        if (dirty || before != _items.Count) Changed?.Invoke();
-    }
-
-    private void UpsertQuiet(IslandActivity a, bool sticky, bool quiet)
-    {
-        var h = Changed;
-        Changed = null;
-        try { Upsert(a, sticky, quiet: quiet); } finally { Changed = h; }
+        // Do not evict an external card just because it uses our display source.
+        List<string>? stale = null;
+        foreach (var item in _items.Values)
+            if (!item.External && item.Source == source && !keep.Contains(item.Id))
+                (stale ??= []).Add(item.Id);
+        if (stale != null)
+            foreach (var id in stale) dirty |= _items.Remove(id);
+        if (dirty) Changed?.Invoke();
     }
 
     public void Consume(LiveActivity activity)
@@ -228,21 +221,38 @@ public sealed class ActivityStore
     public void Expire()
     {
         var now = DateTime.Now;
-        var dead = _items.Values.Where(x => x.Expires is { } e && e <= now).Select(x => x.Id).ToList();
-        if (dead.Count == 0) return;
+        List<string>? dead = null;
+        foreach (var item in _items.Values)
+            if (item.Expires is { } end && end <= now) (dead ??= []).Add(item.Id);
+        if (dead == null) return;
         foreach (var id in dead) _items.Remove(id);
         Changed?.Invoke();
     }
 
     /// <summary>排序：等待确认 &gt; 出错 &gt; 优先级 &gt; 最近更新。环境信息（天气数据）不进主队列，天气提醒（weather-alert）照常进。</summary>
-    public IReadOnlyList<LiveActivity> Ranked() => ActivityRanking.Rank(_items.Values);
+    public IReadOnlyList<LiveActivity> Ranked() =>
+        _items.Count == 0 ? Array.Empty<LiveActivity>() : ActivityRanking.Rank(_items.Values);
+
+    // Rest mode and bubble visibility only need a threshold, not a sorted list.
+    // Avoid holding a second stale cache: focus changes independently of the store.
+    public bool HasPill(int minimum = 1)
+    {
+        if (minimum <= 0) return true;
+        if (_items.Count < minimum) return false;
+        var focus = FocusMode.Active;
+        foreach (var item in _items.Values)
+            if (!item.Quiet && ActivityRanking.InMainQueue(item) && (!focus || FocusMode.Passes(item)) && --minimum == 0)
+                return true;
+        return false;
+    }
 
     /// <summary>能上收起胶囊的活动（去掉安静的）：没有它们时，收起的岛显示时间。</summary>
     /// <summary>专注中（见 <see cref="FocusMode"/>）只放行关键的几类，其余也只进列表。</summary>
     public IReadOnlyList<LiveActivity> Pill()
     {
+        if (_items.Count == 0) return Array.Empty<LiveActivity>();
         var focus = FocusMode.Active;
-        return Ranked().Where(x => !x.Quiet && (!focus || FocusMode.Passes(x))).ToList();
+        return ActivityRanking.Rank(_items.Values.Where(x => !x.Quiet && (!focus || FocusMode.Passes(x))));
     }
 
     public LiveActivity? Get(string id) => _items.TryGetValue(id, out var x) ? x : null;

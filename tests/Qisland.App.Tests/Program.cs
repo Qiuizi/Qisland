@@ -57,6 +57,10 @@ internal static class Program
 
     private static int RunTests(string[] args)
     {
+        if (args is ["--split-530"]) return SplitTests.Run();
+        if (args is ["--edge-530"]) return IslandEdges.Run();
+        if (args is ["--feedback-530"]) return IslandFeedback.Run();
+        if (args is ["--classic-530"]) return IslandTools.Run();
         if (args is ["--island-weather"])
         {
             Run(nameof(VerifyIslandWeather), VerifyIslandWeather);

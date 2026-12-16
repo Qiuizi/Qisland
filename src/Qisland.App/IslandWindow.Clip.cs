@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -57,22 +57,43 @@ public sealed partial class IslandWindow
         if (!AddClipboardFormatListener(_hwnd)) App.Log("剪贴板监听失败");
     }
 
-    private void OnClipboardUpdate() =>
-        Dispatcher.BeginInvoke(async () => { await Task.Delay(80); ReadClipboard(); });
+    private int _clipUpdate;
 
-    private void ReadClipboard()
+    private void OnClipboardUpdate()
+    {
+        int generation = ++_clipUpdate;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            if (_toolsClosed || generation != _clipUpdate) return;
+            CancelRelay();
+            int relayGeneration = _relayGeneration;
+            await Task.Delay(80);
+            if (!_toolsClosed && generation == _clipUpdate) ReadClipboard(relayGeneration);
+        });
+    }
+
+    internal static bool CanRecordClipboard(IDataObject data)
+    {
+        const string key = "CanIncludeInClipboardHistory";
+        if (data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing")) return false;
+        if (!data.GetDataPresent(key)) return true;
+        return data.GetData(key) switch
+        {
+            MemoryStream ms when ms.Length == 4 => BitConverter.ToInt32(ms.ToArray(), 0) == 1,
+            byte[] b when b.Length == 4 => BitConverter.ToInt32(b, 0) == 1,
+            int i => i == 1,
+            bool allow => allow,
+            _ => false
+        };
+    }
+
+    private void ReadClipboard(int relayGeneration)
     {
         if (DateTime.Now < SelectionGrabber.SuppressClipUntil) return;   // 划词时的临时复制 / 还原，不进历史
         try
         {
             var data = Clipboard.GetDataObject();
-            if (data == null) return;
-            if (data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing")) return;
-            if (data.GetDataPresent("CanIncludeInClipboardHistory") && data.GetData("CanIncludeInClipboardHistory") is MemoryStream ms && ms.Length >= 4)
-            {
-                var b = new byte[4]; ms.Read(b, 0, 4);
-                if (BitConverter.ToInt32(b) == 0) return;
-            }
+            if (data == null || !CanRecordClipboard(data)) return;
             ClipItem? item = null;
             if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 item = new ClipItem(string.Join("  ", files.Select(Path.GetFileName)), files, DateTime.Now);
@@ -90,6 +111,8 @@ public sealed partial class IslandWindow
             }
             if (item == null) return;
             if (item.Files == null && item.Text == _selfCopy) { _selfCopy = null; return; }
+            if (relayGeneration == _relayGeneration && Features.On(Features.CopyRelay) && item.Image == null && item.Files == null &&
+                !data.GetDataPresent("CanUploadToCloudClipboard")) PrepareRelay(item.Text);
             if (item.Image == null) _clips.RemoveAll(c => c.Image == null && c.Text == item.Text);
             _clips.Insert(0, item);
             foreach (var old in _clips.Where(c => c.Image != null).Skip(MaxClipImages).ToList()) _clips.Remove(old);
@@ -250,6 +273,20 @@ public sealed partial class IslandWindow
         Align.Numeric(ago);
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         right.Children.Add(ago);
+        if (c.Image == null && c.Files == null && c.Text.Length <= CueTrack.Limit)
+        {
+            // Don't classify clipboard history during page prebuild.
+            var slot = new Border { Width = 26 };
+            g.MouseEnter += (_, _) =>
+            {
+                if (slot.Child == null && HandOff.FromText(c.Text) is { Kind: not HandOffKind.None } item)
+                    slot.Child = RoundIcon(item.IsCode ? "\uED14" : "\uE8A5", 22, () => AcceptHandOff(item), Theme.Primary,
+                        item.IsCode ? "本机生成二维码" : "两行提词");
+                slot.Opacity = 1;
+            };
+            g.MouseLeave += (_, _) => slot.Opacity = 0;
+            right.Children.Add(slot);
+        }
         if (c.Image == null && c.Files == null && ClipPins.CanPin(c.Text))
         {
             var pb = RoundIcon(c.Pinned ? "\uE77A" : "\uE718", 22, () => TogglePin(c), c.Pinned ? Theme.Orange : Theme.Secondary, c.Pinned ? "取消置顶" : "置顶（加密保存在本机）");

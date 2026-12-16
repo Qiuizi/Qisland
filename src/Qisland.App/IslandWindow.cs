@@ -57,6 +57,8 @@ public sealed partial class IslandWindow : Window
     private readonly TranslateTransform _bubbleShift = new();
     private bool _expDirty = true;
     private DispatcherOperation? _storeRefresh;
+    private int _iconRefreshPending;
+    private volatile bool _windowClosed;
     private int _frames, _slowFrames;
     private double _maxDt;
     /// <summary>逐帧统计（帧间隔、UI 线程每帧耗时、改区域 / 改高度 / 布局 / 玻璃贴图 / GC 次数），停稳时写一行日志。</summary>
@@ -175,12 +177,21 @@ public sealed partial class IslandWindow : Window
 
         _store.Changed += QueueStoreRefresh;
         // 真实软件图标在后台读好后，重建一次用到图标的地方
-        AppIcons.Loaded += () => Dispatcher.BeginInvoke(() =>
+        // Startup loads icons concurrently. Coalesce ready notifications instead of
+        // rebuilding the visible tree once per icon at normal dispatcher priority.
+        void IconsLoaded()
         {
-            RebuildCompact();
-            RebuildBubble(_store.Pill());
-            if (_mode == Mode.Expanded && !_animating) RebuildExpanded(); else _expDirty = true;
-        });
+            if (_windowClosed || Interlocked.Exchange(ref _iconRefreshPending, 1) != 0) return;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                Interlocked.Exchange(ref _iconRefreshPending, 0);
+                if (_windowClosed) return;
+                RebuildCompact();
+                RebuildBubble(_store.Pill());
+                if (_mode == Mode.Expanded && !_animating) RebuildExpanded(); else _expDirty = true;
+            }));
+        }
+        AppIcons.Loaded += IconsLoaded;
         if (warmIcons)
             foreach (var src in new[] { "wechat", "qq", "music", "qqmusic", "codex", "deepseek-harness", "doubao", "trae", "workbuddy", "info-station", "spotify", "kugou", "kuwo", "potplayer", "applemusic", "foobar" })
                 AppIcons.Warm(src);
@@ -190,19 +201,44 @@ public sealed partial class IslandWindow : Window
         SetupPages();
         SetupMotion();
         Loaded += (_, _) => { App.Log($"render tier {RenderCapability.Tier >> 16}, layered={_layered}"); PlaceOnScreen(); OnSecond(); RebuildIdle(); ApplyFrame(); _poll.Start(); _tick.Start(); };
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(PlaceOnScreen);
-        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) => { if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.VisualStyle) Dispatcher.BeginInvoke(OnSystemLookChanged); };
+        void OnDisplaysChanged(object? _, EventArgs args) => WhenOpen(PlaceOnScreen);
+        void OnPreferencesChanged(object? _, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color or Microsoft.Win32.UserPreferenceCategory.VisualStyle)
+                WhenOpen(OnSystemLookChanged);
+        }
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreferencesChanged;
         LocationChanged += (_, _) => { _sys?.Follow(); FollowShadow(); };
         SizeChanged += (_, _) => _sys?.Follow();
         Closed += (_, _) =>
         {
+            _windowClosed = true;
+            AppIcons.Loaded -= IconsLoaded;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnPreferencesChanged;
             _store.Changed -= QueueStoreRefresh;
             _storeRefresh?.Abort();
+            _poll.Stop();
+            _tick.Stop();
+            _dpiTimer.Stop();
+            _gestureEnd?.Stop();
+            _osdTimer?.Stop();
+            CompositionTarget.Rendering -= OnRendering;
+            StopPacer();
+            CloseTools();
+            _glass.Dispose();
             _sys?.Dispose();
         };
     }
 
     // ───────────────────────────── 外壳 ─────────────────────────────
+
+    private void WhenOpen(Action callback)
+    {
+        if (_windowClosed) return;
+        Dispatcher.BeginInvoke(() => { if (!_windowClosed) callback(); });
+    }
 
     private void BuildVisuals()
     {
@@ -267,8 +303,15 @@ public sealed partial class IslandWindow : Window
         _idleWx.Children.Add(_idleTemp);
         SetupIdleExtras();
 
-        _pill.MouseLeftButtonUp += (_, e) => { if (PillJump()) { e.Handled = true; return; } _pinned = !_pinned; SetMode(_pinned ? Mode.Expanded : DesiredRestMode()); e.Handled = true; };
-        _bubble.MouseLeftButtonUp += (_, e) => { _pinned = true; SetMode(Mode.Expanded); e.Handled = true; };
+        _pill.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_osd == OsdKind.Volume && _mode == Mode.Compact) { ShowMixer(); return; }
+            if (PillJump()) return;
+            _pinned = !_pinned;
+            SetMode(_pinned ? Mode.Expanded : DesiredRestMode());
+        };
+        _bubble.MouseLeftButtonUp += (_, e) => { e.Handled = true; ActivateBubble(); };
         _content.IsHitTestVisible = false;
     }
 
@@ -283,6 +326,7 @@ public sealed partial class IslandWindow : Window
         SetupScreen();
         SetupClipboard();
         SetupClickLock();
+        if (!SnapshotMode) RegisterParking();
         if (_layered) return;
 
         var src = HwndSource.FromHwnd(_hwnd);
@@ -301,7 +345,7 @@ public sealed partial class IslandWindow : Window
 
     // ───────────────────────────── 状态 ─────────────────────────────
 
-    private Mode DesiredRestMode() => OsdActive ? Mode.Compact : _store.Pill().Count > 0 || MusicPlaying ? Mode.Compact : Mode.Idle;
+    private Mode DesiredRestMode() => OsdActive ? Mode.Compact : _store.HasPill() || MusicPlaying ? Mode.Compact : Mode.Idle;
 
     public void OnMediaChanged()
     {
@@ -315,14 +359,22 @@ public sealed partial class IslandWindow : Window
         var modeChanged = m != _mode;
         var wasExpanded = _mode == Mode.Expanded;
         var opening = m == Mode.Expanded && !wasExpanded;
+        if (opening && _toolSheet == null && _parking is { Entries.Count: > 0 })
+        {
+            var before = _parking.Entries.Count;
+            _parking.Prune();
+            if (_parking.Entries.Count != before) _expDirty = true;
+        }
         if (m != Mode.Expanded && _mode == Mode.Expanded) OnCollapsed();
-        if (m == Mode.Expanded && _expDirty && !_animating) RebuildExpanded();
+        // Private sheets are erased immediately on collapse. Reverse into a real
+        // page even if the previous height animation has not settled yet.
+        if (opening && _expDirty && _expStack == null && _animating && !_rebuildingExpanded) BuildExpandedTree();
+        else if (m == Mode.Expanded && _expDirty && !_animating) RebuildExpanded();
         _mode = m;
         if (opening) { StaggerIn(); RaiseTop(); }
-        var top = _store.Pill();
         (_w.Target, _h.Target, _r.Target) = m switch
         {
-            Mode.Expanded => (ExpandedW, wasExpanded && _animating ? _h.Target : _expandedH, ExpandedShellRadius),
+            Mode.Expanded => (_toolWidth, wasExpanded && _animating ? _h.Target : _expandedH, ExpandedShellRadius),
             Mode.Compact => SideCompact ? (IslandLayout.SideW, IslandLayout.SideH, IslandLayout.SideW / 2) : (_compactW, CompactH, CompactH / 2),
             _ => RestSize(),
         };
@@ -331,7 +383,9 @@ public sealed partial class IslandWindow : Window
         _idleOp.Target = m == Mode.Idle && !Minimal ? 1 : 0;
         _compactOp.Target = m == Mode.Compact ? 1 : 0;
         _expOp.Target = m == Mode.Expanded ? 1 : 0;
-        _bubbleOp.Target = m == Mode.Compact && top.Count > 1 && !Side ? 1 : 0;
+        if (ReferenceEquals(_bubble.Tag, this) != AccessoryActive) RebuildBubble(_store.Pill());
+        _bubbleOp.Target = BubbleVisible(m) ? 1 : 0;
+        _bubble.IsHitTestVisible = m != Mode.Expanded;
         _idle.IsHitTestVisible = false;
         _compact.IsHitTestVisible = false;
         _expanded.IsHitTestVisible = m == Mode.Expanded;
@@ -401,12 +455,13 @@ public sealed partial class IslandWindow : Window
         TickCapsuleStats();
         CheckFocusDigest();
         if (now.Second % 5 == 0) _store.Expire();
-        if (_peekUntil != DateTime.MinValue && now > _peekUntil && !_pinned && _hoverSince == DateTime.MaxValue)
+        if (_peekUntil != DateTime.MinValue && now > _peekUntil && !_pinned && !ToolHeld && _hoverSince == DateTime.MaxValue)
         {
             _peekUntil = DateTime.MinValue;
             SetMode(DesiredRestMode());
         }
         UpdateVisibility();
+        ContextTick();
         if (now.Second % 2 == 0) GuardTopmost();
         OledTick(now);
     }
@@ -451,7 +506,8 @@ public sealed partial class IslandWindow : Window
         var (pillLeft, pillTop) = Origin(_w.Value, _h.Value);
         // 极简小条很细：判定范围放宽一点，好够着
         var slop = Minimal && _mode == Mode.Idle ? 10 : 6;
-        var inPill = Side
+        var side = ActiveDock != DockSide.Top;
+        var inPill = side
             ? x >= (Dock == DockSide.Left ? 0 : pillLeft - slop) && x <= (Dock == DockSide.Right ? WinW : pillLeft + _w.Value + slop) && y >= pillTop - slop && y <= pillTop + _h.Value + slop
             : x >= pillLeft - slop && x <= pillLeft + _w.Value + slop && y >= 0 && y <= TopGap + _h.Value + slop;
         var bx = pillLeft + _w.Value + 8;
@@ -474,9 +530,9 @@ public sealed partial class IslandWindow : Window
         var spanL = (int)Math.Round((Left + pillLeft) * dpi.DpiScaleX);
         var spanR = (int)Math.Round((Left + pillLeft + _w.Value) * dpi.DpiScaleX);
         var onEdge = !(_hidden && _manualHide) && !buttons && !ClickLocked
-                     && (Side ? OnSideEdge(p, pillTop, _h.Value, dpi)
+                     && (side ? OnSideEdge(p, pillTop, _h.Value, dpi)
                               : _winAtTop && EdgeZone.Contains(p.X, p.Y, new Box(m.Left, m.Top, m.Right, m.Bottom), spanL, spanR, (int)Math.Round(EdgeMarginDip * dpi.DpiScaleX)));
-        if (!onEdge && (Side ? (Dock == DockSide.Left ? p.X > m.Left + 8 : p.X < m.Right - 8) : p.Y > m.Top + 8)) _edgeArmed = true;
+        if (!onEdge && (side ? (Dock == DockSide.Left ? p.X > m.Left + 8 : p.X < m.Right - 8) : p.Y > m.Top + 8)) _edgeArmed = true;
         var dipX = (int)Math.Round(p.X / dpi.DpiScaleX); var dipY = (int)Math.Round(p.Y / dpi.DpiScaleY);
         if (_edgeGate.Update(onEdge && _edgeArmed && _mode != Mode.Expanded, dipX, dipY, now))
         {
@@ -485,9 +541,16 @@ public sealed partial class IslandWindow : Window
             SetMode(Mode.Expanded);
         }
         // 从顶边呼出后，鼠标还贴在顶部那一条里就别收回去，给它时间挪进岛
-        var keep = _edgeSummoned && (Side ? (Dock == DockSide.Left ? p.X <= m.Left + 6 : p.X >= m.Right - 6) : p.Y <= m.Top + 6);
+        var keep = _edgeSummoned && (side ? (Dock == DockSide.Left ? p.X <= m.Left + 6 : p.X >= m.Right - 6) : p.Y <= m.Top + 6);
         if (_mode != Mode.Expanded) _edgeSummoned = false;
 
+        if (inside && _mode != Mode.Expanded && (inBubble && AccessoryActive || inPill && _osd == OsdKind.Volume))
+        {
+            // A nearby click target must not morph out from under the pointer.
+            _hoverGate.Reset();
+            SetSwell(false);
+            return;
+        }
         if (inside)
         {
             if (_hoverSince == DateTime.MaxValue) _hoverSince = now;
@@ -503,7 +566,7 @@ public sealed partial class IslandWindow : Window
             SetSwell(false);
             if (keep) _outsideSince = now;
             else if (_outsideSince == DateTime.MinValue) _outsideSince = now;
-            if (_mode == Mode.Expanded && !_pinned && !_swiping && !_editing && now > _peekUntil && (now - _outsideSince).TotalMilliseconds > 300)
+            if (_mode == Mode.Expanded && !_pinned && !ToolHeld && !_swiping && !_editing && now > _peekUntil && (now - _outsideSince).TotalMilliseconds > 300)
                 SetMode(DesiredRestMode());
         }
 
@@ -532,6 +595,7 @@ public sealed partial class IslandWindow : Window
 
     private void Kick()
     {
+        if (_windowClosed) return;
         if (ReducedMotion)
         {
             _w.Snap(_w.Target);
@@ -647,7 +711,7 @@ public sealed partial class IslandWindow : Window
         var show = Math.Clamp(_show.Value, 0, 1);
         var opacity = show * Theme.IslandOpacity;
         if (_root.Opacity != opacity) _root.Opacity = opacity;
-        var (shiftX, shiftY) = IslandLayout.HideShift(Dock, show, w, h, TopGap);
+        var (shiftX, shiftY) = IslandLayout.HideShift(ActiveDock, show, w, h, TopGap);
         if (_rootShift.X != shiftX) _rootShift.X = shiftX;
         if (_rootShift.Y != shiftY) _rootShift.Y = shiftY;
         UpdateIslandShadow(shell, r, shapeP, SnapshotMode ? 1 : opacity);
@@ -686,6 +750,7 @@ public sealed partial class IslandWindow : Window
         if (Side) RebuildSideCompact();
         RebuildBubble(_store.Pill());
         RebuildExpanded();
+        _refreshFeedbackPalette?.Invoke();
         ApplyFrame();
         Theme.NotifyThemeChanged();
     }
@@ -753,50 +818,42 @@ public sealed partial class IslandWindow : Window
         return new Rect(gx - 8, gy - 4, w, h);
     }
 
-    private readonly record struct HitShape(int Left, int Top, int Right, int Bottom, int DiameterX, int DiameterY)
-    {
-        public IntPtr CreateRegion() => Native.CreateRoundRectRgn(Left, Top, Right, Bottom, DiameterX, DiameterY);
-    }
+    private (IslandRegion Body, IslandRegion? Bubble)? _lastRgn;
 
-    private (HitShape Body, HitShape? Bubble)? _lastRgn;
-
-    // 非分层岛靠窗口区域让点击落到桌面。沿用该机制，区域只包含实际画出的壳体和气泡。
+    // 非分层岛靠窗口区域把点击还给桌面。这个区域还会硬裁画面，必须保留圆弧边缘的部分覆盖像素。
     private void UpdateHitRegion(Rect shell, double radius, double bubbleOp, double show)
     {
         if (_hwnd == IntPtr.Zero || SnapshotMode) return;
         var dpi = VisualTreeHelper.GetDpi(this);
-        HitShape Shape(Rect bounds, double r) => new(
-            (int)Math.Floor((bounds.Left + _rootShift.X) * dpi.DpiScaleX),
-            (int)Math.Floor((bounds.Top + _rootShift.Y) * dpi.DpiScaleY),
-            (int)Math.Ceiling((bounds.Right + _rootShift.X) * dpi.DpiScaleX),
-            (int)Math.Ceiling((bounds.Bottom + _rootShift.Y) * dpi.DpiScaleY),
-            (int)Math.Round(2 * r * dpi.DpiScaleX), (int)Math.Round(2 * r * dpi.DpiScaleY));
+        IslandRegion Shape(Rect bounds, double r) => IslandRegion.Enclose(
+            (bounds.Left + _rootShift.X) * dpi.DpiScaleX,
+            (bounds.Top + _rootShift.Y) * dpi.DpiScaleY,
+            (bounds.Right + _rootShift.X) * dpi.DpiScaleX,
+            (bounds.Bottom + _rootShift.Y) * dpi.DpiScaleY,
+            r * dpi.DpiScaleX, r * dpi.DpiScaleY);
         var visible = show >= 0.02 || _show.Target > 0.5;
         var diameter = CompactH * _bubbleScale.ScaleX;
         var key = (Body: visible ? Shape(shell, radius) : default,
             Bubble: visible && bubbleOp > 0.01
-                ? (HitShape?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
+                ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
         if (visible && !Side) FitHeight(Math.Max(key.Body.Bottom, key.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
         if (key == _lastRgn) return;
-        _lastRgn = key;
         Stats.Count("rgn");
-        IntPtr Make()
+
+        // 传空句柄会移除整个裁剪；创建失败时保留旧区域，设置成功后句柄才归系统。
+        var region = key.Body.CreateRegion(key.Bubble);
+        if (region == IntPtr.Zero) return;
+        if (Native.SetWindowRgn(_hwnd, region, false) == 0)
         {
-            var rgn = key.Body.CreateRegion();
-            if (key.Bubble is { } bubble)
-            {
-                var b = bubble.CreateRegion();
-                Native.CombineRgn(rgn, rgn, b, 2); // RGN_OR
-                Native.DeleteObject(b);
-            }
-            return rgn;
+            Native.DeleteObject(region);
+            return;
         }
-        var region = Make();
-        if (Native.SetWindowRgn(_hwnd, region, false) == 0) Native.DeleteObject(region);
-        // 系统模糊底板窗口和岛一样大、压在岛正下方：它回 HTTRANSPARENT 只对同一线程的窗口有效，
-        // 别的程序的窗口照样点不到。给它套同一个区域，岛外的点击才真正落到下面的软件上。
-        if (_sysOn) _sys?.SetRegion(Make());
+        // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；两个窗口各要一份相同区域。
+        // 若其中一个失败，不能命中旧缓存；下一次绘制再试，不启动轮询。
+        _lastRgn = null;
+        if (_sysOn && (_sys == null || !_sys.SetRegion(key.Body.CreateRegion(key.Bubble)))) return;
+        _lastRgn = key;
     }
 
     // 截图工具（PixPin、Snow Shot…）的「窗口识别」按窗口矩形框选，不看窗口区域：
@@ -923,6 +980,7 @@ public sealed partial class IslandWindow : Window
 
     private void RebuildBubble(IReadOnlyList<LiveActivity> ranked)
     {
+        if (BuildAccessory()) return;
         if (ranked.Count < 2) { _bubble.Child = null; return; }
         if (ranked.Count == 2)
         {
@@ -960,6 +1018,7 @@ public sealed partial class IslandWindow : Window
     private void RebuildExpanded(bool waitForSettle = false, string? source = null, bool track = true,
         [CallerMemberName] string caller = "", [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
+        if (_toolSheet != null) { _expDirty = false; return; }
         var now = Environment.TickCount64;
         if (!CanRebuildExpanded(now) || waitForSettle && _animating
             || source is { } && now - _lastExternalRebuild < ExternalRebuildInterval)
@@ -1040,7 +1099,7 @@ public sealed partial class IslandWindow : Window
     /// <summary>一次只建一页（不让空闲时的一次预建拖太久），建完如果还有没建的再排下一次。</summary>
     private void PrebuildNeighbor()
     {
-        if (_mode != Mode.Expanded || _animating || _swiping || _editing || _widgetEdit || _expDirty || _dragging) return;
+        if (_windowClosed || _toolSheet != null || _pendingPageFlip != null || _mode != Mode.Expanded || _animating || _swiping || _editing || _widgetEdit || _expDirty || _dragging) return;
         foreach (var d in new[] { 1, -1 })
         {
             var p = (Page)((int)_page + d);
@@ -1050,7 +1109,7 @@ public sealed partial class IslandWindow : Window
             var keep = (_expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone);
             try
             {
-                SetPage(p); _mediaFill = null; _mediaTime = null;
+                _page = p; _mediaFill = null; _mediaTime = null; // a detached prebuild is not navigation
                 var stack = NewExpandedStack();
                 BuildPage(stack);
                 _pageCache[p] = (stack, MeasureExpanded(stack), _mediaFill, _mediaTime);
@@ -1058,7 +1117,7 @@ public sealed partial class IslandWindow : Window
             }
             finally
             {
-                SetPage(keepPage);
+                _page = keepPage;
                 (_expStack, _mediaFill, _mediaTime, _gaugeHost, _timerHost, _dropZone) = keep;
             }
             if (sw.Elapsed.TotalMilliseconds > 6) App.Log($"prebuild {p}: {sw.Elapsed.TotalMilliseconds:0.0} ms");
@@ -1101,7 +1160,7 @@ public sealed partial class IslandWindow : Window
     /// </summary>
     private void RefitExpanded()
     {
-        if (_expStack == null || _widgetEdit && _page != Page.Widgets) return;
+        if (_toolSheet != null || _expStack == null || _widgetEdit && _page != Page.Widgets) return;
         if (_page == Page.Widgets) ResizeWidgetViewport();
         var want = MeasureExpanded(_expStack);
         if (Math.Abs(want - _expandedH) < 1) return;
@@ -1568,7 +1627,7 @@ public sealed partial class IslandWindow : Window
 
         var art = ArtTile(m, 48, 11);
         art.VerticalAlignment = VerticalAlignment.Center;
-        g.Children.Add(art);
+        g.Children.Add(MediaSoundTarget(art));
 
         var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 10, 0) };
         var t = Txt(14, FontWeights.SemiBold, Theme.Primary);

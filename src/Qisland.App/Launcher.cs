@@ -183,6 +183,13 @@ public static class Launcher
         catch (Exception ex) { App.Log($"打开 {source} 链接失败: {ex.Message}"); return false; }
     }
 
+    // Feedback drafts are private: do not pass them through OpenUri's logging.
+    internal static bool OpenFeedbackDraft(FeedbackDraft draft)
+    {
+        // ShellOpen uses SEE_MASK_FLAG_NO_UI. The client, not Qisland, owns Send.
+        return !DryRun && ShellOpen(draft.UriText);
+    }
+
     // 链接里可能带 token：日志里只留协议、主机和路径
     private static string Redact(string uri) => Uri.TryCreate(uri, UriKind.Absolute, out var u) ? $"{u.Scheme}://{u.Host}{u.AbsolutePath}" : uri.Split('?')[0];
 

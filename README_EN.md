@@ -1,157 +1,37 @@
 <div align="center">
-
-<img src="docs/assets/icon/qisland-256.png" width="96" alt="Qisland icon">
-
-# Qisland
-
-**A lightweight, native Dynamic Island for Windows, built for developers and students.**
-
-![version](https://img.shields.io/badge/version-5.2.3-ff9f0a?style=flat-square)
-![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
-![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
-![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
-
-[Download latest](https://github.com/Qiuizi/Qisland/releases/latest) · [5.0 trailer](https://qiuizi.github.io/Qisland/#film) · [Website](https://qiuizi.github.io/Qisland/) · [Changelog (Chinese)](CHANGELOG.md) · [中文](README.md)
-
-<img src="docs/media/qisland-4.3-hero.png" width="860" alt="Qisland 4.3: collapsed lyrics capsule, album-tinted music card, Codex approval card, AI usage page (demo data)">
-
+  <img src="docs/assets/icon/qisland-256.png" width="80" alt="Qisland icon">
+  <h1>Qisland</h1>
+  <p>Music, schedules, and reminders in a small Windows desktop island.</p>
+  <p><a href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-Windows-x64.tar.gz"><strong>Download 5.3.0 (Windows x64)</strong></a> · <a href="https://qiuizi.github.io/Qisland/">Website</a> · <a href="https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0">Release notes</a> · <a href="README.md">简体中文</a></p>
 </div>
 
----
+## Get started
 
-Qisland turns a small capsule at the top of your screen into a status bar for the things you would otherwise switch windows to check: an agent waiting for approval, an AI quota running low, a verification code that just arrived, a mouse about to die, a deadline coming up. It shows the time when idle, expands when something happens, and folds back when it's done. Native .NET 8 / WPF with no browser engine; the framework-dependent package is about 9 MB, and everything runs locally.
+Use Windows 10 or 11 (x64) with the [.NET 8 **Desktop** Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0). Quit any running copy from the tray, extract the entire archive, and double-click `Qisland.exe` inside the extracted folder. Keep the DLLs beside it.
 
-> The UI is in Chinese for now. Most labels are short and the screenshots below show what each card looks like.
+If File Explorer cannot extract the archive, run `tar -xf .\Qisland-5.3.0-Windows-x64.tar.gz` in PowerShell from the download folder. Updates are manual.
 
-## 5.2.3 maintenance update
+The portable package requires no installation or elevation. It does not register startup or perform automatic updates. It keeps separate settings in its own `PortableData` folder.
 
-- Keeps the native WPF island, layout and motion. The author's email and QQ are listed under Settings → General (`通用`) → About & Contact (`关于与联系`).
-- Spreads background page setup across idle time to reduce stalls shortly after startup.
-- No completion alert when a canceled download leaves behind an unrelated or older file. If the app cannot confirm that the tracked file was renamed into place, it stays quiet.
-- Pressing Enter in the todo input now keeps the draft if saving fails.
-- Optional copy-only file shelf drag-out is **off by default**. Enable `文件架安全拖出（仅复制）` in the tray menu. It supports regular local files up to 16 MiB each and never falls back to an operation that may move the original.
+## What's new
 
-[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.2.3) · [SHA256SUMS-5.2.3.txt](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/SHA256SUMS-5.2.3.txt)
+- Smoother edges on scaled displays without changing the classic palette or animation. The island hides when tiled windows fully cover its monitor's work area. A gap or a single maximized window does not trigger this new rule.
+- **Window parking:** enable it in settings, then press `Ctrl+Alt+Shift+P` to minimize the active window into the island. Click its icon to restore it.
+- **Teleprompter:** drag in a longer passage and choose the teleprompter. It shows two lines and never turns on your camera.
+- **Per-app volume:** open it from the media cover's speaker icon or the island's volume indicator. The system volume is unchanged by per-app adjustments.
+- **QR handoff:** drag in an HTTP(S) link or short text to produce a local QR code. Closing it clears the code. Files still go to the file shelf and are not uploaded.
 
-## Highlights
+## Leave a note
 
-- **Approve Codex / DeepSeek Harness commands on the island.** Click Allow or Deny right on the island; if you don't click within 100 seconds, the request goes back to the terminal. Nothing is ever approved by default. Claude Code only shows a "waiting for you" notice — it cannot be approved from the island.
-- **AI coding-tool usage rings** (new in 4.3, off by default). Besides Codex and Doubao, Qisland can read usage percentages for Claude Code, Cursor, Gemini CLI and Kimi Code from the tokens those tools already store locally, alert at 70% / 90%, and optionally show the tightest quota as a ring on the collapsed capsule. These usage endpoints are undocumented; if nothing can be read, nothing is shown. The four tools above are parsed and self-tested against their response formats but have **not yet been verified with real subscription accounts**.
-- **Email verification codes** (new in 4.3, off by default). Read-only IMAP (QQ, 163, 126, Gmail, iCloud or a custom server): codes in new mail pop up on the island for one-click copy. Nothing is marked as read, moved or deleted; the app password lives in Windows Credential Manager. So far only tested against a mock IMAP server.
-- **Peripheral battery** (new in 4.3). Bluetooth mice, keyboards, controllers and headphones, with alerts at 20% / 10%. Devices whose battery can't be read are hidden.
-- **Album-tinted music card** (new in 4.3). A soft glow in the cover's main color behind the card and a matching progress bar, clamped so it never gets garish or hurts text contrast; directional transitions when you skip; word-by-word lyric highlighting when the lyrics carry per-word timing (KuGou local cache, enhanced LRC).
-- **Offline city search for weather in China.** Chinese cities are matched from a built-in offline table; overseas cities and forecasts use Open-Meteo, no API key required.
-- **Click-through lock.** `Ctrl+Alt+Shift+Q` makes the whole island ignore the mouse, so clicks and scrolling reach the window below; notifications still show.
-- **Hide per app.** The island steps aside while listed apps are in the foreground, optionally only when they actually cover it. Fullscreen games and videos already hide it automatically.
-- **Hide from screenshots and recordings** (off by default). The island stays visible to you but doesn't appear in screenshots, recordings or screen sharing.
-- **Local push API.** One `curl` to `http://127.0.0.1:9840` puts build progress or script results on the island. Listens on localhost only.
+Right-click the island or its tray icon and choose Feedback. The note lives inside the island. Only **Open mail draft** hands your text to the default mail app. Nothing is sent automatically; no logs, screenshots, or device details are attached.
 
-## New in 5.1: WorkBuddy silent daily check-in
+## From source
 
-- **Works with WorkBuddy closed**: bind your Tencent account once on the login page; afterward, whenever Qisland is running and online, it checks in daily in the background with **WorkBuddy completely closed** (no daily reopen or re-login needed; on expiry it prompts you to reconnect instead of falling back to desktop OCR).
-- **Settings path & default-off**: open **Settings → Integrations (`接入其他软件`) → WorkBuddy 每日签到 → 静默后台**, enable the toggles as needed, and bind your account; default schedule is **09:00 Beijing Time** (configurable). Off by default on both fresh installs and upgrades from 5.0 — Qisland never binds or claims on your behalf without opt-in.
-- **Encryption & desktop fallback**: supports China personal accounts (`codebuddy.cn`, blocks global `workbuddy.ai`), encrypts tokens locally with current-user Windows DPAPI (`%APPDATA%\Qisland\workbuddy-auth.bin`, never logged, disconnect anytime), and prevents duplicate claims via an exclusive file lock and pending-verification state. The "Desktop window" mode remains on the same page with bundled MIT scripts in `integrations/workbuddy-checkin/`; see [docs/workbuddy-daily-checkin.md](docs/workbuddy-daily-checkin.md) (Chinese).
-- **Verified boundary**: live OAuth binding and remote status check returning 100 points already claimed today with 0 duplicate submissions are verified on a real account (today's actual claim was done via desktop mode); first cross-day scheduled silent claim is still pending live verification.
-
-## New in 5.0: DIY, plugins and an installer
-
-See the [changelog](CHANGELOG.md) (Chinese) for details.
-
-<p align="center">
-  <a href="https://qiuizi.github.io/Qisland/#film"><img src="docs/media/qisland-v5-poster.jpg" width="860" alt="Qisland 5.0 trailer (52 seconds, demo data)"></a>
-</p>
-
-[Watch the 5.0 trailer on the website](https://qiuizi.github.io/Qisland/#film).
-
-- **No-code DIY**: open Settings → Hints & Display (`提示与显示`) → Layout & DIY (`布局与 DIY`) to drag-arrange the collapsed capsule (idle and music layouts) and the widget page, with a live preview. `theme.json` theme packs only need the fields you want to change and are validated on import (colors, contrast, ranges); three official themes are included. Up to 12 quick-action buttons on the widget page.
-- **Two plugin tiers**: L2 safe cards are a single `plugin.json` and run no code — Qisland makes the requests itself, only to at most 3 declared public https domains. L3 advanced plugins keep the old process-plugin format: they run a local program with no sandbox and need a separate confirmation. If an update asks for more permissions the plugin is paused until you confirm again. Spec: [plugins/README.md](plugins/README.md).
-- **Plugin market**: an offline snapshot catalog of the 6 official plugins, 4 starter cards, and 3 themes (see [plugins/snapshot](plugins/snapshot/README.md)) with one-click install / apply / uninstall. Online indices and the revocation list must pass an Ed25519 signature check against the public key built into the app; revoked plugins are disabled with the reason shown. You can add third-party sources, always labelled "third-party · unverified". The standalone plugin registry, templates, submission forms, and review workflows live in `Qiuizi/qisland-plugins`.
-- **Installer**: alongside the two zips, a `Qisland-<version>-Setup.exe` (Inno Setup, English and Chinese UI) that needs no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default, offers a desktop shortcut and start-on-login, and keeps your settings on uninstall unless you choose otherwise.
-
-Known limitations: until `Qiuizi/qisland-plugins` is published online, the market shows the built-in offline snapshot catalog by default; the 6 official plugins have only been tested with offline sample data, not run against the real APIs for long; installing / upgrading / uninstalling with Setup.exe, drag-and-drop arranging and the import dialogs have not all been clicked through by hand yet. Please open an issue if something breaks.
-
-## Screenshots
-
-All screenshots are rendered by the app's own `--snapshot` mode with demo data — no real accounts or messages.
-
-| Collapsed | Expanded |
-|---|---|
-| <img src="docs/assets/shots/4.3.0/13-lyrics-compact.png" width="380" alt="Lyrics capsule"><br><br><img src="docs/assets/shots/4.3.0/02-compact.png" width="380" alt="Agent request waiting"><br><br><img src="docs/assets/shots/4.3.0/10-class-compact.png" width="300" alt="Class in progress"> | <img src="docs/assets/shots/4.3.0/14-lyrics-home.png" width="420" alt="Album-tinted music card with lyrics"> |
-| **Codex approval and quota** | **AI usage page** |
-| <img src="docs/assets/shots/4.3.0/17-codex-approval.png" width="420" alt="Codex approval card"> | <img src="docs/assets/shots/4.3.0/19-ai-usage.png" width="420" alt="AI usage (demo data)"> |
-
-## More
-
-**For students** — class schedule (`.ics`) with reminders and progress; read-only homework deadlines from Yuketang / Chaoxing after QR login (24 / 3 / 1 h reminders); calendar subscriptions (Outlook, Google, Feishu, DingTalk) with one-click meeting links.
-
-**For developers** — an "AI" page that tracks Claude Code, Codex, DeepSeek Harness, Gemini CLI, Cursor, Qwen Code, OpenCode sessions; opt-in integrations that explain exactly which file they change, back it up first and can be undone from the change ledger; selection translation (`Ctrl+Alt+T`) and ask-AI (`Ctrl+Alt+K`) with no key by default or your own key / local Ollama.
-
-**Everyday** — mic / camera in-use dots; call duration for WeChat, QQ, Tencent Meeting, DingTalk, Feishu, Teams, Zoom; music via the system media controls (cover, progress, lyrics, skip); weather, hydration / sitting reminders, to-dos, clipboard, countdowns, file shelf; optional CPU / memory / network on the collapsed capsule. Choose from dark, white, frosted glass and liquid glass themes. Liquid glass has a Glass Background (`玻璃背景`) option for system blur, screenshot blur or no blur. Dock to the top, left or right, or turn on minimal mode to leave a short line when idle.
-
-## Privacy
-
-- Everything stays on your machine. No server, no uploads, no telemetry.
-- WeChat message contents are never read — only the fact that a message arrived.
-- No passwords are stored. Yuketang / Chaoxing use QR login only, credentials are DPAPI-encrypted, homework is read-only (no auto sign-in, no auto-watching, no auto-answering).
-- Verification codes and clipboard history live in memory only and are never logged.
-- AI usage (off by default) only reads tokens the tools already saved locally; it never modifies or refreshes them, and never logs tokens or raw responses.
-- Email codes (off by default) open the inbox read-only and never write mail content to disk.
-- The local API listens on `127.0.0.1` only.
-- Qisland never touches Claude Code's `~/.claude/settings.json`; you run the Claude hook script yourself.
-- WorkBuddy check-in (off by default): only saves China personal account tokens (encrypted with current-user Windows DPAPI) after you manually click Bind; never logs tokens, never falls back to desktop popups, and can be disconnected anytime.
-
-## Install
-
-Windows 10 or 11 (x64). Pick one of three assets from the [latest release](https://github.com/Qiuizi/Qisland/releases/latest):
-
-| File | For | Notes |
-|---|---|---|
-| `Qisland-<version>-full-x64.zip` | Most people | Bundles the .NET 8 runtime. Unzip and run `Qisland.exe`. About 87 MB |
-| `Qisland-<version>-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 10 MB |
-| `Qisland-<version>-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
-
-Extract a ZIP to a writable folder and run `Qisland.exe`. The island notifies you when an update is available. Portable editions use an update package of the same type and attempt recovery if the update fails. An installed edition can hand off to Setup, which reports the recovery outcome on failure.
-
-- Codex approval: open Settings → Integrations (`接入其他软件`) → Codex and turn on "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
-- DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).
-- Claude Code: run `scripts\install-claude-hooks.ps1` yourself (`scripts/qisland-push` inside WSL2). You'll get a "waiting for you" notice on the island, but approvals stay in the terminal.
-- Doubao, Trae and WorkBuddy notifications work out of the box; for WorkBuddy silent daily check-in, opt in under Settings → Integrations (`接入其他软件`) → WorkBuddy 每日签到 → 静默后台.
-- Uninstall: turn off start-on-login under Settings → General (`通用`) → Common (`常用`) (a scheduled task named Qisland), then delete the app folder and `%APPDATA%\Qisland\`. From 5.0, if you installed with Setup.exe, uninstall it from Windows Settings → Apps; it asks whether to remove your settings and data too.
-
-## Tray controls
-
-- Right-click the tray icon to open Quick Controls (`随手控制`). Use the quick switches for click-through, minimal mode and hiding from screen capture. The panel also has buttons for Appearance, Settings, Check for Updates and Quit. Double-click the tray icon with the left button to open Settings directly.
-- In Quick Controls → Appearance (`外观`), preview the four themes, choose a dock position (top / left / right), and adjust minimal mode, the 12-hour clock, OLED burn-in protection and motion (Full / Follow system / Reduced). Layout & Widgets (`排布与组件…`) opens Layout & DIY in Settings.
-
-## Island API
-
-```bash
-curl -X POST http://127.0.0.1:9840/v1/island/push \
-  -d '{"id":"build","title":"Building","body":"step 3/5","progress":0.6,"type":"info","duration_seconds":30}'
-curl -X DELETE http://127.0.0.1:9840/v1/island/push/build
-```
-
-See [docs/push-api.md](docs/push-api.md) for all fields and endpoints.
-
-## Known limitations
-
-- Resident memory is dominated by WPF rendering itself and is still being worked on; it varies a lot between machines.
-- AI usage for Claude Code / Cursor / Gemini CLI / Kimi Code and email codes have not been verified with real accounts yet — feedback welcome.
-- WorkBuddy silent check-in has been live-tested for OAuth binding and remote status verification (100 points already claimed today, 0 duplicate claims); first cross-day scheduled silent claim with no client process still awaits live verification.
-- Battery levels depend on what Windows exposes over Bluetooth; some devices report nothing.
-- Only tested on a handful of machines. Please open an [issue](https://github.com/Qiuizi/Qisland/issues) if something breaks.
-
-## Build
+C# / .NET 8 / WPF. Build on Windows with .NET SDK 8.0.424 or a later 8.0 patch:
 
 ```powershell
-git clone https://github.com/Qiuizi/Qisland.git
-cd Qisland
-dotnet publish src\Qisland.App\Qisland.App.csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o app
-dotnet run --project tests\Qisland.SelfTest
+dotnet build src/Qisland.App/Qisland.App.csproj -c Release
+.\scripts\Build-Portable.ps1
 ```
 
-Run `scripts\release.ps1` to build both ZIPs, the SHA-256 list, and the installer with [Inno Setup 6](https://jrsoftware.org/isinfo.php). Each build goes into its own `releases/<version>/<build>/` directory. Use `-SkipInstaller` to omit Setup.exe or `-DryRun` to build locally.
-
-## Credits
-
-Started from [JudeKwong/WinIslands](https://github.com/JudeKwong/WinIslands) (MIT). Many v4 ideas (motion, weather, health, docking, system-composited glass) come from [Daozai](https://github.com/Renly1994/xiaotang-daozai) (MIT), reimplemented in C# / WPF. Interaction ideas also from [dynamic-island-4win](https://github.com/souverth/dynamic-island-4win) and [DynamicWin](https://github.com/FlorianButz/DynamicWin). MIT licensed — see [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
+[Detailed guide and test scope](docs/Classic-5.3.0.md) · [Changelog](CHANGELOG.md) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt) · [License](LICENSE)

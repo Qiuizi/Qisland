@@ -101,7 +101,8 @@ public sealed partial class IslandWindow
         g.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            var live = _store.Ranked().FirstOrDefault(x => x.Id == s.Key);
+            var live = _store.Get(s.Key);
+            if (live != null && !ActivityRanking.InMainQueue(live)) live = null;
             if (live != null) Launcher.Open(live); else if (!Launcher.Open(s.Source) && Qisland.Core.JumpPlan.IsCli(s.Source)) AppJump.Terminal(null, s.Source);
         };
         return g;

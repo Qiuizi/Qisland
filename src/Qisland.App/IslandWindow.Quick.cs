@@ -28,11 +28,13 @@ public sealed partial class IslandWindow
         if (!_quickHooked)
         {
             _quickHooked = true;
-            QuickStore.Changed += () => Dispatcher.BeginInvoke(() =>
+            void QuickChanged() => WhenOpen(() =>
             {
                 _pageCache.Remove(Page.Widgets);
                 if (_mode == Mode.Expanded && _page == Page.Widgets && !_animating && !_widgetEdit) RebuildExpanded(); else _expDirty = true;
             });
+            QuickStore.Changed += QuickChanged;
+            Closed += (_, _) => QuickStore.Changed -= QuickChanged;
         }
         var list = QuickStore.Current;
         var sp = new StackPanel();

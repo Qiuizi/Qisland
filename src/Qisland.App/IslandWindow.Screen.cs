@@ -24,7 +24,7 @@ public sealed partial class IslandWindow
     private bool _manualHide;
     private IntPtr _override;           // 用热键叫回来的那个全屏窗口
     private IntPtr _lastFg;
-    private readonly Dictionary<uint, string> _procNames = new();
+    private readonly Dictionary<(uint pid, IntPtr window), string> _procNames = new();
     private HashSet<string> _showList = new(StringComparer.OrdinalIgnoreCase), _hideList = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _listsStamp = DateTime.MinValue;
     private const int HotkeyId = 0x5149;
@@ -166,6 +166,7 @@ public sealed partial class IslandWindow
         else if (fg == _override && fg != IntPtr.Zero) hide = false;
         else if (proc.Length > 0 && _showList.Contains(proc)) hide = false;
         else hide = FullscreenOnMyScreen(fg);
+        if (_toolKind == ToolKind.Cue && !listed && !_manualHide) hide = false;
         if (OsdActive) hide = false;   // 按音量键时总要看到反馈
 #if DEBUG
         if (Perf.ForceShow && !_manualHide) hide = false;   // 调试版量内存：前台全屏也不藏，量的是岛露出来时的真实占用
@@ -181,7 +182,7 @@ public sealed partial class IslandWindow
             App.Log((hide ? $"岛隐藏：前台 {(proc.Length > 0 ? proc : "?")}{(_manualHide ? "（手动）" : listed ? "（hide 名单）" : "（全屏）")}" : $"岛显示：前台 {(proc.Length > 0 ? proc : "?")}")
                 + $" · {Native.Describe(fg)}");
             _show.Target = hide ? 0 : 1;
-            if (hide && _mode == Mode.Expanded && !_pinned) SetMode(DesiredRestMode());
+            if (hide && _mode == Mode.Expanded && (!_pinned || _toolSheet != null)) SetMode(DesiredRestMode());
             Kick();
         }
     }
@@ -203,12 +204,16 @@ public sealed partial class IslandWindow
         return r.Left < rr && r.Right > l && r.Top < b && r.Bottom > t;
     }
 
+    private readonly WorkAreaSplit _split = new();
+
     private bool FullscreenOnMyScreen(IntPtr fg)
     {
         if (SHQueryUserNotificationState(out var st) == 0 && st is 3 or 4) return true;   // D3D 独占全屏 / 演示模式
-        if (fg == IntPtr.Zero || fg == _hwnd || !Native.IsFullscreen(fg)) return false;
-        // 用岛窗口此刻所在的屏比较，不用缓存的 _monitor：插拔显示器 / 改分辨率后旧句柄会失效，导致全屏永远判不出来
-        return MonitorFromWindow(fg, 2) == MonitorFromWindow(_hwnd, 2);
+        if (fg == IntPtr.Zero || fg == _hwnd) return false;
+        // 插拔或更换分辨率后，旧显示器句柄可能失效。单窗按原全屏规则，分屏则只看同一块屏的工作区。
+        var monitor = MonitorFromWindow(_hwnd, 2);
+        if (monitor != MonitorFromWindow(fg, 2)) return false;
+        return Native.IsFullscreen(fg) || _split.Covers(fg, monitor);
     }
 
     private void Follow(IntPtr fg)
@@ -293,7 +298,7 @@ public sealed partial class IslandWindow
         var m = info.rcMonitor; var w = info.rcWork;
         var shift = (int)Math.Round(_oledOffset * dx / 96.0);
         int x, y;
-        if (Dock == DockSide.Top)
+        if (ActiveDock == DockSide.Top)
         {
             x = m.Left + (m.Right - m.Left - widthPx) / 2 + shift;
             y = w.Top > m.Top + 1 ? w.Top : m.Top;   // 任务栏在顶部时让开它
@@ -302,14 +307,14 @@ public sealed partial class IslandWindow
         {
             // 侧边：窗口贴住屏幕左 / 右边（任务栏在那一侧时贴工作区），竖直居中在工作区里；OLED 位移改成上下挪
             var heightPx = (int)Math.Round(WinH * dx / 96.0);
-            x = Dock == DockSide.Left ? w.Left : w.Right - widthPx;
+            x = ActiveDock == DockSide.Left ? w.Left : w.Right - widthPx;
             y = w.Top + (w.Bottom - w.Top - heightPx) / 2 + shift;
         }
         // 目标屏没变、算出的落点就是当前位置：跳过 SetWindowPos，避免无谓的位置写入把窗口推过 DPI 边界又拉回来。
         if (mon == _monitor && Native.GetWindowRect(_hwnd, out var cur) && cur.Left == x && cur.Top == y) return;
         if (mon != _monitor) _dpiReanchored = false;
         _monitor = mon;
-        _monRect = Dock == DockSide.Top ? m : w; _winAtTop = Dock == DockSide.Top && y == m.Top;
+        _monRect = ActiveDock == DockSide.Top ? m : w; _winAtTop = ActiveDock == DockSide.Top && y == m.Top;
         _movingTo = true;
         try { SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
         finally { _movingTo = false; }
@@ -320,10 +325,17 @@ public sealed partial class IslandWindow
     {
         if (h == IntPtr.Zero) return "";
         GetWindowThreadProcessId(h, out var pid);
-        if (_procNames.TryGetValue(pid, out var n)) return n;
-        try { n = Process.GetProcessById((int)pid).ProcessName; } catch { n = ""; }
-        if (_procNames.Count > 200) _procNames.Clear();
-        return _procNames[pid] = n;
+        if (pid == 0) return "";
+        if (_procNames.TryGetValue((pid, h), out var n)) return n;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            n = process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        { return ""; } // Never cache a transient lookup failure.
+        if (_procNames.Count >= 200) _procNames.Clear();
+        return _procNames[(pid, h)] = n;
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }

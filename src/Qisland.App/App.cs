@@ -1231,7 +1231,7 @@ public sealed partial class App : Application
         ledger.DropDownItems.Add(openLedger);
     }
 
-    private void ShowTrayControls(System.Drawing.Point anchor)
+    internal void ShowTrayControls(System.Drawing.Point anchor)
     {
         if (_quitting != 0) return;
         _trayControls?.Close();

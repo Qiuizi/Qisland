@@ -15,7 +15,7 @@ namespace Qisland.App;
 /// 再由 GPU 双线性放大回去——放大本身又是一层柔化，所以看起来像大半径高斯模糊。
 /// 形状由外层 Canvas 的 Clip（就是胶囊的几何）决定，弹簧每帧都跟着走，不需要每帧改窗口区域。
 /// </summary>
-public sealed class GlassBackdrop
+public sealed class GlassBackdrop : IDisposable
 {
     private const int Down = 4;
     private readonly Window _win;
@@ -49,12 +49,38 @@ public sealed class GlassBackdrop
 
     public void Enable(IntPtr hwnd, bool on)
     {
-        if (on == _on) return;
+        if (_closed || on == _on) return;
         _on = on;
+        Interlocked.Increment(ref _generation);
         // 把自己排除在截屏之外，否则会截到自己、越叠越糊。副作用：录屏/截图里看不到岛（只在玻璃主题下）。
         SetWindowDisplayAffinity(hwnd, on || KeepExcluded ? 0x11u : 0u);
         Host.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        if (on) { Capture(); _timer.Start(); } else { _timer.Stop(); lock (_gate) _req = null; _img.Source = null; _wb = null; }
+        if (on) { Capture(); _timer.Start(); }
+        else StopCapture(closing: false);
+    }
+
+    public void Dispose()
+    {
+        if (_closed) return;
+        _on = false;
+        Interlocked.Increment(ref _generation);
+        StopCapture(closing: true);
+    }
+
+    private void StopCapture(bool closing)
+    {
+        _timer.Stop();
+        _img.Source = null;
+        _wb = null;
+        lock (_gate)
+        {
+            _closed = closing;
+            _req = _readyReq = null;
+            _ready = _spare = null;
+            // Never join a capture waiting on DWM from the UI thread.
+            if (_worker != null) _kick.Set();
+            else if (closing) _kick.Dispose();
+        }
     }
 
     private void Capture()
@@ -80,12 +106,12 @@ public sealed class GlassBackdrop
         _lastArea = a; _lastCap = Environment.TickCount64;
         IslandWindow.Stats.Count("cap");
         // 截屏 + 模糊放到后台线程：GDI 读屏要等 DWM，在 UI 线程上做会直接吃掉动画帧。
-        lock (_gate) _req = new Req(sx, sy, sw, sh, a, s);
+        lock (_gate) _req = new Req(sx, sy, sw, sh, a, s, _generation, Theme.BlurStrength);
         EnsureWorker();
         _kick.Set();
     }
 
-    private sealed record Req(int Sx, int Sy, int Sw, int Sh, Rect A, double S);
+    private sealed record Req(int Sx, int Sy, int Sw, int Sh, Rect A, double S, int Generation, float Blur);
     private readonly object _gate = new();
     private readonly AutoResetEvent _kick = new(false);
     private Req? _req;
@@ -95,13 +121,18 @@ public sealed class GlassBackdrop
     private Req? _readyReq;
     private byte[]? _prev;
     private Req? _prevReq;
-    private volatile bool _same;
+    private int _generation;
+    private volatile bool _closed;
     private int _applyQueued;
 
     private void EnsureWorker()
     {
         if (_worker != null) return;
-        _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "Qisland glass", Priority = ThreadPriority.BelowNormal };
+        _worker = new Thread(() =>
+        {
+            try { WorkerLoop(); }
+            finally { ReleaseCaptureBuffers(); _kick.Dispose(); }
+        }) { IsBackground = true, Name = "Qisland glass", Priority = ThreadPriority.BelowNormal };
         _worker.Start();
     }
 
@@ -111,8 +142,13 @@ public sealed class GlassBackdrop
         {
             _kick.WaitOne();
             Req? r;
-            lock (_gate) { r = _req; _req = null; }
-            if (r == null) continue;
+            lock (_gate)
+            {
+                if (_closed) return;
+                r = _req;
+                _req = null;
+            }
+            if (r == null) { ReleaseCaptureBuffers(); continue; }
             var sw0 = System.Diagnostics.Stopwatch.StartNew();
             try { CaptureCore(r); }
             catch (Exception ex) { App.Log("glass: " + ex.Message); }
@@ -132,7 +168,7 @@ public sealed class GlassBackdrop
     /// <summary>用户打开了「截图录屏时隐藏」：关掉截屏模糊时也别把排除撤掉。</summary>
     public static bool KeepExcluded { get; set; }
 
-    public void Refresh() { _lastCap = 0; _same = false; Capture(); }
+    public void Refresh() { _lastCap = 0; Capture(); }
 
     /// <summary>岛收起且没在动时返回 true，截屏降频。</summary>
     public Func<bool> Slow { get; set; } = () => false;
@@ -141,30 +177,34 @@ public sealed class GlassBackdrop
     private void CaptureCore(Req r)
     {
         int bw = Math.Max(4, r.Sw / Down), bh = Math.Max(4, r.Sh / Down);
-        if (bw != _bw || bh != _bh) Alloc(bw, bh);
+        if ((bw != _bw || bh != _bh) && !Alloc(bw, bh)) return;
         var screen = GetDC(IntPtr.Zero);
+        if (screen == IntPtr.Zero) return;
         try
         {
             SetStretchBltMode(_memDc, 4); // HALFTONE：缩小时取平均，不会闪烁
             SetBrushOrgEx(_memDc, 0, 0, IntPtr.Zero);
-            StretchBlt(_memDc, 0, 0, bw, bh, screen, r.Sx, r.Sy, r.Sw, r.Sh, 0x00CC0020);
+            if (!StretchBlt(_memDc, 0, 0, bw, bh, screen, r.Sx, r.Sy, r.Sw, r.Sh, 0x00CC0020)) return;
         }
         finally { ReleaseDC(IntPtr.Zero, screen); }
-        GdiFlush();
+        if (!GdiFlush() || r.Generation != Volatile.Read(ref _generation)) return;
         var n = bw * bh * 4;
         Marshal.Copy(_bits, _buf, 0, n);
         // 背后没变（桌面静止是常态）就什么都不做：不模糊、不 WritePixels，WPF 也就不用重画整个窗口
-        if (_prev is { } pv && pv.Length == n && r.Sx == _prevReq?.Sx && r.Sy == _prevReq?.Sy && r.Sw == _prevReq?.Sw && r.Sh == _prevReq?.Sh
-            && _buf.AsSpan(0, n).SequenceEqual(pv)) { _same = true; return; }
+        // An identical background after switching back to glass still needs
+        // a fresh bitmap. DPI, blur and capture generation belong to the key.
+        if (_prev is { } pv && pv.Length == n && r == _prevReq && _buf.AsSpan(0, n).SequenceEqual(pv)) return;
         if (_prev == null || _prev.Length != n) _prev = new byte[n];
         Buffer.BlockCopy(_buf, 0, _prev, 0, n);
-        _prevReq = r; _same = false;
+        _prevReq = r;
         // 主题包的 blur（0–1）按比例放大 / 缩小三遍盒式模糊的半径；默认 0.6 就是原来的 2、2、1
-        var k = Theme.BlurStrength / 0.6f;
-        foreach (var r0 in new[] { 2, 2, 1 }) { var rr = (int)Math.Round(r0 * k); if (rr > 0) Blur(_buf, _tmp, bw, bh, Math.Min(rr, 6)); }
+        var k = r.Blur / 0.6f;
+        ReadOnlySpan<int> radii = [2, 2, 1];
+        foreach (var r0 in radii) { var rr = (int)Math.Round(r0 * k); if (rr > 0) Blur(_buf, _tmp, bw, bh, Math.Min(rr, 6)); }
         Saturate(_buf, n, 1.35);
         lock (_gate)
         {
+            if (_closed || r.Generation != _generation) return;
             var dst = _spare is { } sp && sp.Length == n ? sp : new byte[n];
             _spare = null;
             Buffer.BlockCopy(_buf, 0, dst, 0, n);
@@ -180,7 +220,7 @@ public sealed class GlassBackdrop
         Interlocked.Exchange(ref _applyQueued, 0);
         byte[]? px; int bw, bh; Req? r;
         lock (_gate) { px = _ready; bw = _readyW; bh = _readyH; r = _readyReq; _ready = null; }
-        if (px == null || r == null || !_on) return;
+        if (px == null || r == null || !_on || r.Generation != _generation) return;
         if (_wb == null || _wb.PixelWidth != bw || _wb.PixelHeight != bh)
         {
             _wb = new WriteableBitmap(bw, bh, 96, 96, PixelFormats.Bgr32, null);
@@ -237,22 +277,41 @@ public sealed class GlassBackdrop
         }
     }
 
-    private void Alloc(int w, int h)
+    // Native objects are created, used and freed only on the capture thread.
+    private void ReleaseCaptureBuffers()
     {
         Free();
-        _bw = w; _bh = h;
+        _prev = null;
+        _prevReq = null;
+        _buf = _tmp = [];
+    }
+
+    private bool Alloc(int w, int h)
+    {
+        Free();
         var screen = GetDC(IntPtr.Zero);
-        _memDc = CreateCompatibleDC(screen);
-        ReleaseDC(IntPtr.Zero, screen);
+        if (screen == IntPtr.Zero) return false;
+        try { _memDc = CreateCompatibleDC(screen); }
+        finally { ReleaseDC(IntPtr.Zero, screen); }
+        if (_memDc == IntPtr.Zero) return false;
         var bi = new BITMAPINFOHEADER { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
         _dib = CreateDIBSection(_memDc, ref bi, 0, out _bits, IntPtr.Zero, 0);
+        if (_dib == IntPtr.Zero || _bits == IntPtr.Zero) { Free(); return false; }
         _old = SelectObject(_memDc, _dib);
+        if (_old == IntPtr.Zero || _old == -1) { Free(); return false; }
+        _bw = w; _bh = h;
         _buf = new byte[w * h * 4]; _tmp = new byte[w * h * 4];
+        return true;
     }
 
     private void Free()
     {
-        if (_memDc != IntPtr.Zero) { SelectObject(_memDc, _old); DeleteDC(_memDc); _memDc = IntPtr.Zero; }
+        if (_memDc != IntPtr.Zero)
+        {
+            if (_old != IntPtr.Zero && _old != -1) SelectObject(_memDc, _old);
+            DeleteDC(_memDc);
+            _memDc = _bits = _old = IntPtr.Zero;
+        }
         if (_dib != IntPtr.Zero) { Native.DeleteObject(_dib); _dib = IntPtr.Zero; }
         _bw = _bh = 0;
     }

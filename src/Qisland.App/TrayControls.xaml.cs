@@ -135,6 +135,7 @@ internal partial class TrayControls : Window
         CaptureIcon.Content = FluentIcons.Create(FluentIcon.EyeOff, size, DialogKit.Sub);
         AppearanceIcon.Content = FluentIcons.Create(FluentIcon.PaintBrush, size, DialogKit.Sub);
         AppearanceChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
+        FeedbackChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
         BackIcon.Content = FluentIcons.Create(FluentIcon.ChevronRight, size, DialogKit.Sub);
         BackIcon.FlowDirection = FlowDirection.RightToLeft;
         LayoutIcon.Content = FluentIcons.Create(FluentIcon.PuzzlePiece, size, DialogKit.Sub);
@@ -311,6 +312,23 @@ internal partial class TrayControls : Window
         Features.Set((string)toggle.Tag, toggle.IsChecked == true);
         RefreshSwitches();
     }
+
+    // No clipboard, system details, attachments, automatic submission or telemetry.
+    // Opening a mail draft still takes a separate action; the mail client owns Send.
+    private void OfferFeedback(object sender, RoutedEventArgs e)
+    {
+        var island = _app.Island;
+        if (island == null) return;
+        if (island.OpenFeedbackFromTray() is { } warning)
+        {
+            FeedbackAvailability.Text = warning;
+            FeedbackAvailability.Visibility = Visibility.Visible;
+            FitHeight();
+            return;
+        }
+        Close();
+    }
+
 
     private void OpenSettings(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(); }
     private void OpenLayout(object sender, RoutedEventArgs e) { Close(); _app.OpenSettings(SettingsWindow.LayoutCategoryIndex); }

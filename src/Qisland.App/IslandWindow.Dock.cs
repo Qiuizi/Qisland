@@ -26,7 +26,9 @@ public sealed partial class IslandWindow
 
     internal static void LoadLayout((DockSide Dock, bool Minimal) pref) { Dock = pref.Dock; Minimal = pref.Minimal; }
 
-    private (double X, double Y) Origin(double w, double h) => IslandLayout.Origin(Dock, WinW, WinH, TopGap, w, h);
+    private DockSide ActiveDock => _toolKind == ToolKind.Cue ? DockSide.Top : Dock;
+
+    private (double X, double Y) Origin(double w, double h) => IslandLayout.Origin(ActiveDock, WinW, WinH, TopGap, w, h);
 
     private (double W, double H, double R) RestSize() => IslandLayout.Rest(Dock, Minimal, IdleW, IdleH);
 

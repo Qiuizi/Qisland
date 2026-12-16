@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SourceRootPath Condition="'$(BaselineRoot)' == ''">$(MSBuildProjectDirectory)/../..</SourceRootPath>
+    <SourceRootPath Condition="'$(BaselineRoot)' != ''">$(BaselineRoot)</SourceRootPath>
+    <DefineConstants Condition="'$(BaselineRoot)' != ''">$(DefineConstants);CLASSIC_BASELINE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(SourceRootPath)/src/Qisland.Core/Qisland.Core.csproj"/>
+    <Compile Include="$(SourceRootPath)/src/Qisland.App/ActivityStore.cs" Link="ActivityStore.cs"/>
+    <Compile Include="$(SourceRootPath)/src/Qisland.App/FocusMode.cs" Link="FocusMode.cs"/>
+    <Compile Include="$(SourceRootPath)/src/Qisland.App/Features.cs" Link="Features.cs"/>
+  </ItemGroup>
+</Project>

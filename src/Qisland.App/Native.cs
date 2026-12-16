@@ -101,20 +101,22 @@ internal static class Native
     public static (double ws, double privateWs, double commit) MemoryMb()
     {
         var c = new PROCESS_MEMORY_COUNTERS_EX2 { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>() };
-        var me = System.Diagnostics.Process.GetCurrentProcess().Handle;
+        // The current-process pseudo-handle needs no allocation or CloseHandle.
+        var me = GetCurrentProcess();
         if (GetProcessMemoryInfo(me, out c, c.cb))
         {
             var pws = c.PrivateWorkingSetSize.ToUInt64();   // 老系统不认识这个字段时会留 0
             return (c.WorkingSetSize.ToUInt64() / 1048576.0, pws == 0 ? -1 : pws / 1048576.0, c.PrivateUsage.ToUInt64() / 1048576.0);
         }
-        var p = System.Diagnostics.Process.GetCurrentProcess();
+        using var p = System.Diagnostics.Process.GetCurrentProcess();
         return (p.WorkingSet64 / 1048576.0, -1, p.PrivateMemorySize64 / 1048576.0);
     }
 
     public static void SetExStyle(IntPtr hwnd, int flag, bool on)
     {
         var cur = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-        var next = on ? cur | flag : cur & ~flag;
+        var mask = (long)unchecked((uint)flag);
+        var next = on ? cur | mask : cur & ~mask;
         if (next != cur) SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(next));
     }
 

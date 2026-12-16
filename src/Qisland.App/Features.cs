@@ -9,6 +9,8 @@ namespace Qisland.App;
 /// </summary>
 public static class Features
 {
+    public const string CopyRelay = "copy-link-relay";
+    public const string WindowPark = "window-park-hotkey";
     public const string Privacy = "privacy", Calendar = "calendar", Calls = "calls", Focus = "focus",
         Bluetooth = "bluetooth", Network = "network", LockKeys = "lockkeys",
         WeatherAlerts = "weather-alerts", Water = "water", Sit = "sit", OledShift = "oled-shift", Clock12 = "clock-12h",
@@ -25,7 +27,7 @@ public static class Features
     /// 「只在挡住岛时才藏」会改变隐藏名单原来的行为；截图录屏时隐藏会让自己截图、录教程时岛也拍不到。
     /// </summary>
     // 4.3 里会读本机令牌或常驻采样的几项默认关，要你自己打开。
-    private static readonly HashSet<string> OptIn = [Water, Sit, OledShift, Clock12, HideOnlyCovering, HideFromCapture, AiUsage, QuotaCapsule, CapsuleStats, WorkBuddyCheckin, WorkBuddyAutoClaim, WorkBuddySilent];
+    private static readonly HashSet<string> OptIn = [WindowPark, CopyRelay, Water, Sit, OledShift, Clock12, HideOnlyCovering, HideFromCapture, AiUsage, QuotaCapsule, CapsuleStats, WorkBuddyCheckin, WorkBuddyAutoClaim, WorkBuddySilent];
 
     private static readonly ConcurrentDictionary<string, bool> Cache = new();
     private static string Dir => Path.Combine(App.DataDir, "features");

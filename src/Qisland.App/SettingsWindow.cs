@@ -569,6 +569,20 @@ public sealed partial class SettingsWindow : Window
             DialogKit.Switch(hk, v => { Features.Set(Features.ClickLockHotkey, v); RenderSoon(); })));
         p.Children.Add(Card(mouse));
 
+        p.Children.Add(Section("接力与快捷键"));
+        var handoff = new StackPanel();
+        bool park = Features.On(Features.WindowPark);
+        handoff.Children.Add(DialogKit.Row("窗口泊位 · Ctrl+Alt+Shift+P",
+            park && w?.ParkingReady != true ? "快捷键被占用，解除冲突后关闭再开启" : "暂存前台窗口，点岛边的应用图标恢复原位",
+            DialogKit.Switch(park, on => { Features.Set(Features.WindowPark, on); w?.RegisterParking(); RenderSoon(); })));
+        handoff.Children.Add(DialogKit.Row("复制链接接力", "仅在本机为普通网页准备二维码，点小图标才显示。拖入文字或链接不需要开启。",
+            DialogKit.Switch(Features.On(Features.CopyRelay), on =>
+            {
+                Features.Set(Features.CopyRelay, on);
+                if (!on) w?.CancelRelay();
+            })));
+        p.Children.Add(Card(handoff));
+
         p.Children.Add(Section("截图与录屏"));
         var cap = new StackPanel();
         cap.Children.Add(DialogKit.Row("截图录屏时隐藏", "截图、录屏、共享屏幕里看不到岛，自己屏幕上照常显示",
@@ -578,7 +592,7 @@ public sealed partial class SettingsWindow : Window
         p.Children.Add(Section("自动隐藏"));
         var (show, hide) = HideRules.Read();
         var rules = new StackPanel();
-        rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示时岛自动藏起来；Ctrl+Alt+Q 可以临时叫回",
+        rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示或分屏铺满工作区时自动隐藏；Ctrl+Alt+Q 临时叫回",
             DialogKit.Text("始终", 12.5, FontWeights.Normal, DialogKit.Sub)));
         rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "名单里的程序在前台时岛藏起来，哪怕没全屏"));
         rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "程序窗口盖到岛的位置才藏，挪开后岛回来"));

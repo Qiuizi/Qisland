@@ -52,7 +52,9 @@ public sealed partial class IslandWindow
         _idleQuota.Visibility = Visibility.Collapsed;
         _idleStats.Visibility = Visibility.Collapsed;
         _idleCountdown.Visibility = Visibility.Collapsed;
-        CapsuleStore.Changed += () => Dispatcher.BeginInvoke(OnCapsuleLayoutChanged);
+        void LayoutChanged() => WhenOpen(OnCapsuleLayoutChanged);
+        CapsuleStore.Changed += LayoutChanged;
+        Closed += (_, _) => CapsuleStore.Changed -= LayoutChanged;
         ArrangeIdle();
     }
 

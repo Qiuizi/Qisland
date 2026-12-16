@@ -26,11 +26,13 @@ public sealed partial class IslandWindow
         if (SnapshotMode) return;
         ApplyClickLockHotkey();
         ApplyCaptureHide();
-        Features.Changed += k =>
+        void LockOptionsChanged(string k)
         {
-            if (k == Features.ClickLockHotkey) Dispatcher.BeginInvoke(ApplyClickLockHotkey);
-            else if (k == Features.HideFromCapture) Dispatcher.BeginInvoke(ApplyCaptureHide);
-        };
+            if (k == Features.ClickLockHotkey) WhenOpen(ApplyClickLockHotkey);
+            else if (k == Features.HideFromCapture) WhenOpen(ApplyCaptureHide);
+        }
+        Features.Changed += LockOptionsChanged;
+        Closed += (_, _) => Features.Changed -= LockOptionsChanged;
     }
 
     private void ApplyClickLockHotkey()
@@ -52,6 +54,7 @@ public sealed partial class IslandWindow
     {
         if (on == ClickLocked || _hwnd == IntPtr.Zero || SnapshotMode) return;
         ClickLocked = on;
+        if (on) CancelRelay();
         if (on && _mode == Mode.Expanded) { _pinned = false; SetMode(DesiredRestMode()); }
         if (on) { _hoverGate.Reset(); _edgeGate.Reset(); SetSwell(false); }
         ApplyClickLockStyle();
