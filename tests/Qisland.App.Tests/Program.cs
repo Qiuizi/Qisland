@@ -57,6 +57,24 @@ internal static class Program
 
     private static int RunTests(string[] args)
     {
+        if (args is ["--offline-update"])
+        {
+            Run("Autostart ownership (simulated Windows)", VerifyAutostartTwoInstallIsolation);
+            Run("Update lifecycle (mock API and installer)", VerifyUpdaterSecurityAndNotifications);
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args is ["--patch-531"])
+        {
+            Run("Bounded shelf and icon ownership", PatchTests.ShelfLifecycle);
+            Run("Unavailable shelf items during rendering", PatchTests.PruneWithoutReentry);
+            Run("Updater input validation", PatchTests.MissingApplication);
+            Run("Release selection", PatchTests.RightPackage);
+            Run("Updater command size", PatchTests.CommandSize);
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args is ["--workbuddy-safety"]) return WorkBuddyBindingTests.Safety();
+        if (args is ["--workbuddy-bind-ui"]) return WorkBuddyBindingTests.Run(full: false);
+        if (args is ["--workbuddy-bind-lifecycle"]) return WorkBuddyBindingTests.Run(full: true);
         if (args is ["--split-530"]) return SplitTests.Run();
         if (args is ["--edge-530"]) return IslandEdges.Run();
         if (args is ["--feedback-530"]) return IslandFeedback.Run();
@@ -2507,6 +2525,7 @@ internal static class Program
             // 从仓库编译的测试产物或 App 复制一份带目标 ProductVersion？无法直接改 PE 资源，所以把真实编译产物放进 zip（版本用 Current），测试时 currentVersion 设成更小版本如 "5.0.0"！
             var realExe = Path.Combine(AppContext.BaseDirectory, "Qisland.exe");
             File.Copy(realExe, exePath);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Qisland.dll"), Path.Combine(tmp, "Qisland.dll"));
             File.WriteAllText(Path.Combine(tmp, "Qisland.Core.dll"), "core");
             File.WriteAllText(Path.Combine(tmp, "Qisland.runtimeconfig.json"), "{}");
             File.WriteAllText(Path.Combine(tmp, "Qisland.deps.json"), "{}");

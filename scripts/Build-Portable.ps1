@@ -24,7 +24,7 @@ foreach ($name in $expected.Keys) {
     if ($hex -ne $expected[$name]) { throw "Portable overlay must be reconciled with changed $name." }
 }
 $copy = Join-Path $out 'Source'
-$target = Join-Path $out 'Qisland-5.3.0'
+$target = Join-Path $out 'Qisland-5.3.1'
 [IO.Directory]::CreateDirectory($copy) | Out-Null
 foreach ($name in @('src', 'integrations', 'plugins', 'themes')) {
     robocopy (Join-Path $root $name) (Join-Path $copy $name) /E /XJ /R:0 /W:0 /XD 'bin' 'obj' '.git' /NFL /NDL /NJH /NJS /NP | Out-Null

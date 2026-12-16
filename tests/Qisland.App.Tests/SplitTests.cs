@@ -18,7 +18,24 @@ internal static class SplitTests
         var right = work with { Left = 1920 };
         Check(!FullscreenRule.IsFullscreen(left, mon, false, true, "App", visible: left), "legacy half is not fullscreen");
         Check(!FullscreenRule.IsFullscreen(work, mon, true, true, "App", visible: work), "legacy visible taskbar");
-        Check(FullscreenRule.IsFullscreen(mon, mon, true, true, "App", visible: mon), "true fullscreen");
+        Check(FullscreenRule.IsFullscreen(mon, mon, true, true, "App", visible: mon), "conservative busy check without work area");
+        // The authorization browser was a normal maximized window on a
+        // 3120x2080 monitor whose auto-hidden taskbar left rcWork == rcMonitor.
+        var panel = new Box(0, 0, 3120, 2080);
+        var frame = new Box(-11, -11, 3131, 2091);
+        Check(!FullscreenRule.IsFullscreen(frame, panel, true, true, "Browser", 5, panel, panel), "maximized browser hid the island");
+        Check(!FullscreenRule.IsFullscreen(frame, panel, true, true, "Browser", 5, null, panel), "no DWM fallback");
+        Check(!FullscreenRule.IsFullscreen(panel, panel, true, true, "App", 5, panel, panel with { Bottom = 2078 }), "taskbar reveal strip");
+        Check(FullscreenRule.IsFullscreen(panel, panel, true, false, "App", 5, panel, panel), "borderless zoomed fullscreen");
+        Check(FullscreenRule.IsFullscreen(panel, panel, false, false, "App", 5, panel, panel), "borderless F11");
+        Check(FullscreenRule.IsFullscreen(panel, panel, false, true, "App", 5, panel, panel), "non-maximized fullscreen");
+        Check(FullscreenRule.IsFullscreen(mon, mon, true, true, "App", 5, mon, work), "window covers even the visible taskbar");
+        foreach (var state in new[] { 3, 4 })
+            Check(FullscreenRule.IsFullscreen(frame, panel, true, true, "App", state, panel, panel), "exclusive or presentation");
+        Check(!FullscreenRule.IsFullscreen(panel, panel, false, false, "WorkerW", 5, panel, panel), "desktop");
+        var secondary = new Box(-3120, -300, 0, 1780);
+        Check(!FullscreenRule.IsFullscreen(secondary, secondary, true, true, "App", 5, secondary, secondary), "secondary screen maximized");
+        Check(FullscreenRule.IsFullscreen(secondary, secondary, false, false, "App", 5, secondary, secondary), "secondary screen fullscreen");
         Check(TileCoverage.Candidate(work, left, false, out _), "manual left");
         Check(!TileCoverage.Candidate(work, work, true, out _), "single maximized background");
         Check(!TileCoverage.Candidate(work, new(20, 20, 1600, 1700), false, out _), "floating window");

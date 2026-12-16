@@ -673,7 +673,8 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
 
         var c = load.Credential;
         var exp = c.EffectiveExpiresAtUnix();
-        DateTime? expUtc = exp > 0 ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime : null;
+        DateTime? expUtc = exp > 0 && exp <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime : null;
         return new(
             IsBound: true,
             IsExpired: c.SessionExpired,
@@ -754,6 +755,7 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
         await _credGate.WaitAsync(ct);
         try
         {
+            ct.ThrowIfCancellationRequested();
             if (!_store.TrySave(cred, out var saveErr))
                 return (false, "加密保存凭据失败：" + (saveErr ?? "未知错误"), null);
         }
@@ -762,7 +764,7 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
             _credGate.Release();
         }
 
-        _log?.Invoke($"WorkBuddy 静默授权: 绑定成功（账号 {cred.DisplayLabel}，domain={cred.Domain}）");
+        _log?.Invoke("WorkBuddy 静默授权: 绑定成功");
         return (true, $"已绑定国内账号 {cred.DisplayLabel}", cred);
     }
 
@@ -783,7 +785,8 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
         }
     }
 
-    private async Task<WorkBuddyObservation> ReadTodayAsync(CancellationToken ct)
+    /// <summary>Read check-in status without blocking the calling thread or submitting a claim.</summary>
+    public async Task<WorkBuddyObservation> ReadTodayAsync(CancellationToken ct)
     {
         var today = WorkBuddyCheckinEngine.ActivityDay(_utcNow());
         _lastReadDay = null;
@@ -852,6 +855,10 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
             var obs = res.Observation;
             if (obs.Status == WorkBuddyProbeStatus.Claimable)
             {
+                if ((!string.IsNullOrWhiteSpace(obs.ActivityDate) && obs.ActivityDate != today) ||
+                    WorkBuddyCheckinEngine.ActivityDay(_utcNow()) != today)
+                    return new(WorkBuddyProbeStatus.TransientError, today, AccountTag: cred.AccountTag,
+                        Detail: "活动日期不一致，请重新查询", IsRemote: true, RemoteStatusCode: "stale_eligibility");
                 _lastReadDay = today;
                 _lastReadAccountTag = cred.AccountTag;
                 if (!_isAutoClaimEnabled())
@@ -985,6 +992,12 @@ public sealed class WorkBuddySilentClient : IWorkBuddyClient, IDisposable
         if (ct.IsCancellationRequested)
             return new(new(WorkBuddyClaimOutcome.AbortedBeforeInvoke, Invoked: false, "提交前已取消，未发送请求"), false, false);
 
+        // Also checked immediately before a retry after a 401. A refresh
+        // can outlive the user's opt-in or the current activity day.
+        if (!_isEnabled() || !_isAutoClaimEnabled())
+            return new(new(WorkBuddyClaimOutcome.UserDisabledBeforeInvoke, false, "开关已关闭，未发送请求"), false, false);
+        if (_lastReadDay != WorkBuddyCheckinEngine.ActivityDay(_utcNow()))
+            return new(new(WorkBuddyClaimOutcome.AbortedBeforeInvoke, false, "活动日已变化，请重新查询"), false, false);
         Interlocked.Increment(ref _claimRequests);
         var headers = BuildBillingHeaders(cred);
         var (status, body, err) = await SendJsonAsync(

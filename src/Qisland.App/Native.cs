@@ -123,7 +123,7 @@ internal static class Native
     /// <summary>前台窗口是否全屏（全屏视频、游戏、演示、F11）。规则见 Qisland.Core.FullscreenRule。</summary>
     public static bool ForegroundIsFullscreen(int notifyState = 0) => IsFullscreen(GetForegroundWindow(), notifyState);
 
-    public static bool IsFullscreen(IntPtr fg, int notifyState = 0)
+    public static bool IsFullscreen(IntPtr fg, int notifyState = 0, bool forIsland = false)
     {
         if (fg == IntPtr.Zero || fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
         var sb = new System.Text.StringBuilder(64);
@@ -132,11 +132,13 @@ internal static class Native
         var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
         if (!GetMonitorInfo(MonitorFromWindow(fg, 2), ref info)) return false;
         var m = info.rcMonitor;
+        var work = info.rcWork;
         var captioned = ((long)GetWindowLongPtr(fg, -16 /*GWL_STYLE*/) & 0x00C00000 /*WS_CAPTION*/) == 0x00C00000;
         Qisland.Core.Box? vis = DwmGetWindowAttribute(fg, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, out var d, Marshal.SizeOf<RECT>()) == 0
             ? new(d.Left, d.Top, d.Right, d.Bottom) : null;
         return Qisland.Core.FullscreenRule.IsFullscreen(new(r.Left, r.Top, r.Right, r.Bottom), new(m.Left, m.Top, m.Right, m.Bottom),
-            IsZoomed(fg), captioned, sb.ToString(), notifyState, vis);
+            IsZoomed(fg), captioned, sb.ToString(), notifyState, vis,
+            forIsland ? new Qisland.Core.Box(work.Left, work.Top, work.Right, work.Bottom) : null);
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);

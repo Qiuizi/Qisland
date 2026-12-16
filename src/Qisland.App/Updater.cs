@@ -554,11 +554,16 @@ public sealed class Updater
             var pre = r.GetProperty("prerelease").GetBoolean();
             if (pre && !includePre) continue;
             var tag = r.GetProperty("tag_name").GetString() ?? "";
+            if (!SemVer.IsValid(tag)) continue;
             var cmp = SemVer.Compare(tag, current);
             if (cmp < 0) continue;
             if (cmp == 0 && !needsSetupRepair) continue;
 
-            string? zip = null, zipSha = null; long zipSize = 0; var rank = -1;
+            // Never substitute a source archive, another version/architecture,
+            // or an unrelated installer if a release lacks the expected file.
+            var setupName = SetupInfo.SetupFileName(tag);
+            var zipName = $"Qisland-{UpdateScript.NormalizeVersion(tag)}-{(selfContained ? "full" : "win")}-x64.zip";
+            string? zip = null, zipSha = null; long zipSize = 0;
             string? setupUrl = null, setupSha = null; long setupSize = 0;
             foreach (var a in r.GetProperty("assets").EnumerateArray())
             {
@@ -566,16 +571,14 @@ public sealed class Updater
                 var shaVal = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String
                     ? ParseSha256Digest(d.GetString())
                     : null;
-                if (SetupInfo.IsSetupAsset(n))
+                if (string.Equals(n, setupName, StringComparison.OrdinalIgnoreCase))
                 {
                     setupUrl = a.GetProperty("browser_download_url").GetString();
                     setupSize = a.GetProperty("size").GetInt64();
                     setupSha = shaVal;
                 }
-                var k = ReleaseAsset.Rank(n, selfContained);
-                if (k >= 0 && k >= rank)
+                else if (string.Equals(n, zipName, StringComparison.OrdinalIgnoreCase))
                 {
-                    rank = k;
                     zip = a.GetProperty("browser_download_url").GetString();
                     zipSize = a.GetProperty("size").GetInt64();
                     zipSha = shaVal;
@@ -1385,6 +1388,8 @@ public sealed class Updater
             var from = Path.GetDirectoryName(exe)!;
             var targetVersion = UpdateScript.NormalizeVersion(r.Tag);
             UpdateScript.ValidateCandidate(from, targetVersion);
+            if (_selfContained != File.Exists(Path.Combine(from, "hostfxr.dll")))
+                throw new InvalidDataException("更新包的运行时类型与当前版本不一致，未覆盖应用");
 
             phase = "handoff";
             var pid = Environment.ProcessId;

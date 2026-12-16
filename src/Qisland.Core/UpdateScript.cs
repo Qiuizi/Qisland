@@ -252,6 +252,7 @@ function Read-InstallManifest([string]$path) {
 
     private static string[] RequiredFiles() =>
     [
+        "Qisland.dll",
         "Qisland.Core.dll",
         "Qisland.runtimeconfig.json",
         "Qisland.deps.json",
@@ -285,20 +286,29 @@ function Read-InstallManifest([string]$path) {
         targetVersion = NormalizeVersion(targetVersion);
         if (readyTimeoutSeconds < 1) readyTimeoutSeconds = 1;
 
+        // The updater has six absolute path arguments. Reuse the staging
+        // prefix before UTF-16/base64 expansion so deep profiles don't exceed
+        // CreateProcess's command line limit. Keep path suffixes literal.
+        var stage = Path.GetDirectoryName(manifestFile)!;
+        string PathExpr(string path) => path.StartsWith(stage + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            ? "$stage+" + Ps(path[stage.Length..])
+            : Ps(path);
+
         return Compact($$"""
 $ErrorActionPreference = 'Stop'
 $pidToWait = {{pid}}
-$from = {{Ps(from)}}
-$appDir = {{Ps(appDir)}}
-$backupDir = {{Ps(backupDir)}}
-$resultFile = {{Ps(resultFile)}}
-$manifestFile = {{Ps(manifestFile)}}
-$readyFile = {{Ps(readyFile)}}
+$stage = {{Ps(stage)}}
+$from = {{PathExpr(from)}}
+$appDir = {{PathExpr(appDir)}}
+$backupDir = {{PathExpr(backupDir)}}
+$resultFile = {{PathExpr(resultFile)}}
+$manifestFile = {{PathExpr(manifestFile)}}
+$readyFile = {{PathExpr(readyFile)}}
 $updateId = {{Ps(updateId)}}
 $expectedVersion = {{Ps(targetVersion)}}
 $exeName = {{Ps(exe)}}
 $entryExe = 'Qisland.exe'
-$requiredFiles = @('Qisland.exe', 'Qisland.Core.dll', 'Qisland.runtimeconfig.json', 'Qisland.deps.json')
+$requiredFiles = @('Qisland.exe', 'Qisland.dll', 'Qisland.Core.dll', 'Qisland.runtimeconfig.json', 'Qisland.deps.json')
 $readyTimeoutSeconds = {{readyTimeoutSeconds}}
 $installManifestName = {{Ps(InstallManifestName)}}
 $handoffAckFile = Join-Path ([IO.Path]::GetDirectoryName($manifestFile)) ("handoff-$updateId.ack")

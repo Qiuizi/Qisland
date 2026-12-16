@@ -450,6 +450,15 @@ public static class WorkBuddyCheckinEngine
             if (!client.IsEnabled())
                 return new(true, false, WorkBuddyCheckinPhase.PausedDisabled, "提交前开关已关闭，已停止", reads, claims, reverifies);
 
+            // Only explicit current-day eligibility can trigger a submission.
+            // Unknown future statuses and stale replies are not consent to act.
+            if (obs.Status != WorkBuddyProbeStatus.Claimable || !MatchesActivityDay(obs.ActivityDate, today))
+            {
+                SchedulePreSubmitRetry(state, env.UtcNow, "invalid_eligibility", "无法确认当天可领取，未提交");
+                saveState(state);
+                return new(true, false, state.Phase, state.Detail, reads, claims, reverifies);
+            }
+
             // 先写盘“本日待核实”，写失败绝不触发提交动作
             var pending = state.Clone();
             pending.Phase = WorkBuddyCheckinPhase.PendingVerify;

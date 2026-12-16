@@ -9,8 +9,9 @@ public readonly record struct Box(int Left, int Top, int Right, int Bottom);
 ///   普通带框窗口的 GetWindowRect 含四周看不见的缩放边框（200% 时 11 像素），资源管理器「还原」状态下
 ///   窗口矩形正好等于屏幕、可见部分却缩进 11 像素——它没盖满，不算。可见边框每边允许 VisibleTolerance 误差
 ///   （Electron / ChatGPT 全屏会缩进 1–2 像素）。
-/// · 最大化窗口也一样：任务栏自动隐藏时它盖满整块屏，就算全屏，岛让开（顶边仍可呼出）；
-///   任务栏常显时最大化只占工作区，没盖满，岛照常显示。
+/// · 岛的可见性会提供同屏工作区。任务栏自动隐藏时，工作区可能等于整屏；普通带标题栏的最大化
+///   窗口此时也铺满屏幕，不能仅凭几何判成全屏。无边框、独占和演示模式仍照常让开。
+///   不提供工作区的后台检查保留原来的保守判断，避免改变自动任务的运行时机。
 /// · 拿不到可见边框（DWM 关闭等）才退回窗口矩形；这时带标题栏、四边都伸出屏幕的「拖大的普通窗口」不算。
 /// · Shell 报告 D3D 独占全屏 / 演示模式（3 / 4）时直接算全屏；桌面 / 任务栏永远不算。
 /// </summary>
@@ -20,6 +21,9 @@ public static class FullscreenRule
     public const int FrameOverhang = 3;
 
     public static bool IsFullscreen(Box win, Box mon, bool zoomed, bool captioned, string cls, int notifyState = 0, Box? visible = null)
+        => IsFullscreen(win, mon, zoomed, captioned, cls, notifyState, visible, null);
+
+    public static bool IsFullscreen(Box win, Box mon, bool zoomed, bool captioned, string cls, int notifyState, Box? visible, Box? workArea)
     {
         if (notifyState is 3 or 4) return true;
         if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
@@ -28,6 +32,15 @@ public static class FullscreenRule
         const int t = VisibleTolerance;
         var covers = v.Left <= mon.Left + t && v.Top <= mon.Top + t && v.Right >= mon.Right - t && v.Bottom >= mon.Bottom - t;
         if (!covers) return false;
+        // A maximized window can have an invisible resize border beyond the
+        // screen, even when its DWM bounds exactly equal rcMonitor. Compare
+        // rcWork, not that oversized raw window, with the monitor.
+        if (zoomed && captioned && workArea is { } work &&
+            work.Left >= mon.Left && work.Left <= mon.Left + t &&
+            work.Top >= mon.Top && work.Top <= mon.Top + t &&
+            work.Right <= mon.Right && work.Right >= mon.Right - t &&
+            work.Bottom <= mon.Bottom && work.Bottom >= mon.Bottom - t)
+            return false;
         if (hasVisible || zoomed) return true;
         var frame = mon.Left - win.Left >= FrameOverhang && win.Right - mon.Right >= FrameOverhang && win.Bottom - mon.Bottom >= FrameOverhang;
         return !(captioned && frame);

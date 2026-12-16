@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.3.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.3.1-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -22,17 +22,18 @@
 Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的便携小包约 10 MB，全部在本机运行。
 
 
-## 5.3.0 更新
+## 5.3.1 更新
 
-- **岛边缘与分屏**：保留原布局、玻璃配色和动效，修复边缘锯齿；同屏多个窗口铺满工作区时，岛自动让开。
-- **四个随手工具**：快捷键暂存当前窗口，点岛上图标取回；拖文字到岛上可开两行提词；从媒体/音量提示单独调应用声音；拖链接或短文本，本地转成二维码。
-- **岛内便签**：右键「反馈建议」就能写一句；只在主动点击后打开邮件草稿，不自动发送，不附日志、截图或设备信息。
-- **后台开销**：减少活动列表更新与可见性判断里的重复工作。
+- **WorkBuddy 授权**：修复登录成功后岛可能卡住的问题。绑定只核对状态，不代为签到；取消或切换模式时及时停止核对。
+- **窗口最大化**：自动隐藏任务栏时，普通带标题栏的最大化窗口不再让岛消失。无边框全屏和同屏分窗铺满时仍自动让开。
+- **文件架与更新**：限制缩略图缓存，减少重复刷新。更新前核对版本、运行时类型和主程序文件，避免选错包。
 
-[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0) · [SHA-256 校验值](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt)
+[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1) · [SHA-256 校验值](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt)
 
 ## 亮点
 
+- **四个随手工具**：快捷键暂存当前窗口，点岛上图标取回；拖文字到岛上可开两行提词；从媒体/音量提示单独调应用声音；拖链接或短文本，本地转成二维码。
+- **岛内便签**：右键「反馈建议」就能写一句；只在主动点击后打开邮件草稿，不自动发送，不附日志、截图或设备信息。
 - **Codex / DeepSeek Harness 岛上审批**：它们要执行命令时，岛上直接点「允许」或「拒绝」；100 秒没点就照常回终端问你，从不默认同意。Claude Code 只在岛上显示「等你确认」的提示，不能在岛上审批。
 - **多家 AI 编程工具额度**（4.3 新增，默认关）：Codex、豆包之外，可读取本机已登录的 Claude Code、Cursor、Gemini CLI、Kimi Code 的用量百分比，过 70% / 90% 各提醒一次，收起的胶囊上可选一圈小额度环。这几个用量接口没有公开文档，读不到就不显示；Claude Code / Cursor / Gemini CLI / Kimi Code 四家目前只按接口格式做了解析和自检，还没有用真实订阅账号验证。
 - **邮箱验证码**（4.3 新增，默认关）：只读 IMAP 收件箱（QQ、163、126、Gmail、iCloud 或自定义服务器），新邮件里的验证码直接上岛、一键复制；不标已读、不删不移，授权码存在 Windows 凭据管理器。目前只用模拟 IMAP 服务器测过。
@@ -120,11 +121,11 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| [Qisland-5.3.0-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
-| [Qisland-5.3.0-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小 |
-| [Qisland-5.3.0-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
+| [Qisland-5.3.1-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
+| [Qisland-5.3.1-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小 |
+| [Qisland-5.3.1-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
 
-ZIP 解压到有写权限的文件夹，运行 `Qisland.exe`。从 5.2.3 升级，建议先退出旧版，解压到新目录并保留旧目录。官方 ZIP 沿用常规数据目录，不是配置隔离包。两个 ZIP 已通过 Windows 11 x64 回归；Setup 未签名、未实装，岛内升级未完成端到端验收。详见[发布说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0)。
+ZIP 解压到有写权限的文件夹，运行 `Qisland.exe`。从 5.2.3 或 5.3.0 手动升级，建议先退出旧版，解压到新目录并保留旧目录。官方 ZIP 沿用常规数据目录，不是配置隔离包。两个 ZIP 已通过 Windows 11 x64 回归；Setup 未签名、未实装，岛内升级未完成端到端验收。详见[发布说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1)。
 
 - Codex 审批：在「设置 → 接入其他软件 → Codex」开启「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。

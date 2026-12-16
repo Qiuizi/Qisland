@@ -44,7 +44,9 @@ public sealed class WorkBuddyCheckinService : IDisposable
     private readonly string _timePath;
     private readonly string _lockPath;
 
+    private readonly object _operationGate = new();
     private CancellationTokenSource _runCts = new();
+    private int _ownedSilentClientDisposed;
     private CancellationTokenSource? _bindingCts;
     private int _running;
     private int _disposed;
@@ -144,12 +146,14 @@ public sealed class WorkBuddyCheckinService : IDisposable
         Func<bool>? isAutoClaimEnabled = null,
         Func<bool>? isSilentMode = null,
         Action<bool>? setSilentMode = null,
-        Action<bool>? setCheckinEnabled = null)
+        Action<bool>? setCheckinEnabled = null,
+        bool ownsSilentClient = false)
     {
         _store = store;
         _post = post;
         _client = client;
         _silentClient = silentClient;
+        _ownsSilentClient = ownsSilentClient;
         _credStore = credStore;
         _isDemoOrSnapshot = isDemoOrSnapshot;
         _utcNow = utcNow;
@@ -286,26 +290,35 @@ public sealed class WorkBuddyCheckinService : IDisposable
     public void SetSilentMode(bool silent)
     {
         if (Volatile.Read(ref _disposed) == 1) return;
+        if (!silent) CancelBind();
         CancelCurrentRun();
         _lastRunHitRemote = false;
         _setSilentMode?.Invoke(silent);
         _post(() => Changed?.Invoke());
     }
 
-    public async Task<(bool Ok, string Message)> StartBindAsync(Action<string>? onProgress = null)
-    {
-        if (Volatile.Read(ref _disposed) == 1 || _silentClient == null)
-            return (false, "静默签到客户端未初始化");
+    public Task<(bool Ok, string Message)> StartBindAsync(Action<string>? onProgress = null) =>
+        StartBindAsync(onProgress, url => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose());
 
-        var cts = new CancellationTokenSource();
-        if (Interlocked.CompareExchange(ref _bindingCts, cts, null) != null)
+    // Supplies the shell hand-off independently so the real binding flow can
+    // also be verified offline, without opening a browser.
+    internal async Task<(bool Ok, string Message)> StartBindAsync(Action<string>? onProgress, Action<string> openAuthorizationPage)
+    {
+        CancellationTokenSource cts;
+        lock (_operationGate)
         {
-            cts.Dispose();
-            return (false, "已有授权流程正在进行");
+            if (Volatile.Read(ref _disposed) == 1 || _silentClient == null)
+                return (false, "静默签到客户端未初始化");
+            if (BindingInProgress) return (false, "已有授权流程正在进行");
+            if (Running) return (false, "正在检查签到状态，请稍后再连接账号");
+            cts = new CancellationTokenSource();
+            Volatile.Write(ref _bindingCts, cts);
         }
 
+        var bindingSaved = false;
         void Report(string text)
         {
+            if (Volatile.Read(ref _disposed) == 1) return;
             _bindStatus = text;
             onProgress?.Invoke(text);
             _post(() => Changed?.Invoke());
@@ -313,8 +326,11 @@ public sealed class WorkBuddyCheckinService : IDisposable
 
         try
         {
+            cts.Token.ThrowIfCancellationRequested();
             Report("正在向腾讯授权端点申请登录链接…");
+            cts.Token.ThrowIfCancellationRequested();
             var start = await _silentClient.StartAuthAsync(cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
             if (!start.Success || string.IsNullOrWhiteSpace(start.State) || string.IsNullOrWhiteSpace(start.AuthUrl))
             {
                 Report(start.Error ?? "无法发起腾讯登录授权");
@@ -323,12 +339,14 @@ public sealed class WorkBuddyCheckinService : IDisposable
 
             try
             {
-                Process.Start(new ProcessStartInfo(start.AuthUrl) { UseShellExecute = true });
+                openAuthorizationPage(start.AuthUrl);
                 App.Log("WorkBuddy 静默授权: 已打开腾讯登录页，等待用户完成授权");
             }
             catch (Exception ex)
             {
-                Report("无法打开默认浏览器：" + ex.Message);
+                // Shell errors can include the entire short-lived authorization URL.
+                App.Log("WorkBuddy 静默授权: 打开浏览器失败 " + ex.GetType().Name);
+                Report("无法打开登录页，请检查默认浏览器后重试");
                 return (false, _bindStatus);
             }
 
@@ -339,6 +357,7 @@ public sealed class WorkBuddyCheckinService : IDisposable
             {
                 await Task.Delay(WorkBuddySilentConstants.AuthPollInterval, cts.Token);
                 var poll = await _silentClient.PollAuthOnceAsync(start.State, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
                 if (poll.Expired)
                 {
                     Report(poll.Error ?? "授权会话已过期，请重新点击绑定");
@@ -347,6 +366,7 @@ public sealed class WorkBuddyCheckinService : IDisposable
                 if (poll.Success)
                 {
                     Report("已收到授权回执，正在验证账号并加密保存…");
+                    cts.Token.ThrowIfCancellationRequested();
                     var (ok, msg, _) = await _silentClient.CompleteAuthAndSaveAsync(start.State, poll, cts.Token);
                     if (!ok)
                     {
@@ -354,31 +374,35 @@ public sealed class WorkBuddyCheckinService : IDisposable
                         return (false, msg);
                     }
 
-                    var finalMsg = ApplyBindAndVerifyReadOnly(cts.Token, msg);
+                    bindingSaved = true;
+                    var finalMsg = await ApplyBindAndVerifyReadOnlyAsync(cts.Token, msg);
                     Report(finalMsg);
                     return (true, finalMsg);
                 }
             }
 
+            cts.Token.ThrowIfCancellationRequested();
             Report("等待登录超时（10 分钟），请重新点击绑定");
             return (false, _bindStatus);
         }
         catch (OperationCanceledException)
         {
-            Report("已取消腾讯账号授权");
-            return (false, _bindStatus);
+            var msg = bindingSaved ? "腾讯账号已绑定；签到状态核对已取消。" : "已取消腾讯账号授权";
+            Report(msg);
+            return (bindingSaved, msg);
         }
         catch (Exception ex)
         {
             App.Log("WorkBuddy 静默授权异常: " + ex.GetType().Name);
-            Report("授权过程出现异常：" + ex.Message);
-            return (false, _bindStatus);
+            var msg = bindingSaved ? "腾讯账号已绑定；暂时无法核对签到状态，请稍后检查。" : "授权暂时未完成，请稍后重试。";
+            Report(msg);
+            return (bindingSaved, msg);
         }
         finally
         {
-            var old = Interlocked.Exchange(ref _bindingCts, null);
-            old?.Dispose();
-            _post(() => Changed?.Invoke());
+            Interlocked.Exchange(ref _bindingCts, null)?.Dispose();
+            DisposeOwnedSilentClientIfIdle();
+            if (Volatile.Read(ref _disposed) == 0) _post(() => Changed?.Invoke());
         }
     }
 
@@ -439,15 +463,37 @@ public sealed class WorkBuddyCheckinService : IDisposable
         return false;
     }
 
-    private string ApplyBindAndVerifyReadOnly(CancellationToken ct, string bindMsg)
+    private async Task<string> ApplyBindAndVerifyReadOnlyAsync(CancellationToken ct, string bindMsg)
     {
+        ct.ThrowIfCancellationRequested();
         CancelCurrentRun();
-        _setSilentMode?.Invoke(true);
-        if (!Enabled)
-            _setCheckinEnabled?.Invoke(true);
+        if (!SilentMode) _setSilentMode?.Invoke(true);
+        if (!Enabled) _setCheckinEnabled?.Invoke(true);
+        // Features.Changed uses Dispatcher.BeginInvoke. Let those callbacks
+        // observe the binding guard even when the lock is busy or the status
+        // completes synchronously. It must not enqueue a regular claim.
+        await Task.Yield();
+        ct.ThrowIfCancellationRequested();
 
-        var ok = WithExclusiveLock(() =>
+        // Preference callbacks above stay on the caller's UI thread. The file
+        // lock, ledger operations and async status query belong to a worker.
+        var outcome = await Task.Run(() => VerifyBoundStatusAsync(ct, bindMsg), ct);
+        ct.ThrowIfCancellationRequested();
+        _lastNotifiedSig = "";
+        _post(() =>
         {
+            _store.Remove(ActivityId);
+            Changed?.Invoke();
+        });
+        return outcome?.Summary ?? $"{bindMsg}（等待后台锁释放后核对状态）";
+    }
+
+    private async Task<WorkBuddyRunOutcome?> VerifyBoundStatusAsync(CancellationToken ct, string bindMsg)
+    {
+        try
+        {
+            using var checkinLock = OpenCheckinLock();
+            ct.ThrowIfCancellationRequested();
             var state = LoadState();
             var today = WorkBuddyCheckinEngine.ActivityDay(_utcNow());
             WorkBuddyCheckinEngine.RollDay(state, today, _config.Serialize(), preservePausedLogin: true);
@@ -462,31 +508,26 @@ public sealed class WorkBuddyCheckinService : IDisposable
                 state.NextRetryAtUtc = null;
             }
 
-            if (state.Phase != WorkBuddyCheckinPhase.CorruptReadOnly && _silentClient != null)
-            {
-                // 绑定后只做零提交的只读状态查询，保留已有桌面端领取/待核实记录
-                var obs = _silentClient.ReadToday(ct);
-                WorkBuddyCheckinEngine.ApplyRemoteBindProbe(state, obs, today, _utcNow());
-                SaveState(state);
-                _lastRunHitRemote = obs.IsRemote && obs.Status != WorkBuddyProbeStatus.TransientError;
-                _state = LoadState();
-                App.Log($"WorkBuddy 静默绑定核对: source={_state.LastSource} claim=0 -> {_state.Phase} · {_state.Detail}");
-                return new(true, false, _state.Phase, $"{bindMsg} · {_state.Detail}", 1, 0, 0);
-            }
-
-            SaveState(state);
+            if (state.Phase == WorkBuddyCheckinPhase.CorruptReadOnly)
+                return new(false, false, state.Phase, $"{bindMsg}；本地签到状态异常，保持只读，未改写记录。", 0, 0, 0);
+            if (_silentClient == null) return null;
+            // The same exclusive lock spans the entire read and ledger
+            // update. Binding never enters the claim path.
+            var obs = await _silentClient.ReadTodayAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var now = _utcNow();
+            if (WorkBuddyCheckinEngine.ActivityDay(now) != today)
+                return new(false, false, state.Phase, $"{bindMsg}；签到日期已变化，请重新检查。", 1, 0, 0);
+            WorkBuddyCheckinEngine.ApplyRemoteBindProbe(state, obs, today, now);
+            if (!SaveState(state))
+                return new(false, false, state.Phase, $"{bindMsg}；核对结果未保存，请稍后重新检查。", 1, 0, 0);
+            _lastRunHitRemote = obs.IsRemote && obs.Status != WorkBuddyProbeStatus.TransientError;
             _state = LoadState();
-            return new(true, false, _state.Phase, bindMsg, 0, 0, 0);
-        }, out var outcome);
-
-        _lastNotifiedSig = "";
-        _post(() =>
-        {
-            _store.Remove(ActivityId);
-            Changed?.Invoke();
-        });
-
-        return ok ? outcome.Summary : $"{bindMsg}（等待后台锁释放后核对状态）";
+            App.Log($"WorkBuddy 静默绑定核对: source={_state.LastSource} claim=0 -> {_state.Phase}");
+            return new(true, false, _state.Phase, $"{bindMsg} · {_state.Detail}", 1, 0, 0);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     public bool SetTime(string raw, out string message)
@@ -513,6 +554,7 @@ public sealed class WorkBuddyCheckinService : IDisposable
     {
         if (!Enabled)
         {
+            CancelBind();
             CancelCurrentRun();
             _post(() =>
             {
@@ -546,31 +588,46 @@ public sealed class WorkBuddyCheckinService : IDisposable
 
     private void Trigger(bool manual)
     {
-        if (Volatile.Read(ref _disposed) == 1 || _isDemoOrSnapshot())
+        CancellationTokenSource previous;
+        CancellationToken token;
+        lock (_operationGate)
         {
-            if (manual) App.Log("WorkBuddy 检查跳过(手动): 服务已停止或处于演示/截图模式");
-            return;
-        }
-        if (!Enabled && !manual) return;
-        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
-        {
-            if (manual)
+            if (Volatile.Read(ref _disposed) == 1 || _isDemoOrSnapshot())
             {
-                App.Log("WorkBuddy 检查跳过(手动): 上一次检查仍在进行");
-                _post(() => Changed?.Invoke());
+                if (manual) App.Log("WorkBuddy 检查跳过(手动): 服务已停止或处于演示/截图模式");
+                return;
             }
-            return;
+            if (!Enabled && !manual) return;
+            // Binding may turn on the feature, which synchronously calls
+            // OnToggle; it must not launch a normal check or claim.
+            if (BindingInProgress)
+            {
+                if (manual) App.Log("WorkBuddy 检查跳过(手动): 账号授权或绑定核对正在进行");
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+            {
+                if (manual)
+                {
+                    App.Log("WorkBuddy 检查跳过(手动): 上一次检查仍在进行");
+                    _post(() => Changed?.Invoke());
+                }
+                return;
+            }
+            var cts = new CancellationTokenSource();
+            token = cts.Token;
+            previous = Interlocked.Exchange(ref _runCts, cts);
         }
-
-        var cts = new CancellationTokenSource();
-        var prev = Interlocked.Exchange(ref _runCts, cts);
-        try { prev.Cancel(); prev.Dispose(); } catch { }
-
+        try { previous.Cancel(); previous.Dispose(); } catch { }
         if (manual) App.Log("WorkBuddy 检查触发(手动): 开始读取状态");
 
         _ = Task.Run(() =>
         {
-            try { RunCore(manual, cts.Token); }
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                RunCore(manual, token);
+            }
             catch (OperationCanceledException)
             {
                 if (manual) App.Log("WorkBuddy 检查跳过(手动): 检查已取消");
@@ -579,7 +636,8 @@ public sealed class WorkBuddyCheckinService : IDisposable
             finally
             {
                 Interlocked.Exchange(ref _running, 0);
-                _post(() => Changed?.Invoke());
+                DisposeOwnedSilentClientIfIdle();
+                if (Volatile.Read(ref _disposed) == 0) _post(() => Changed?.Invoke());
             }
         });
     }
@@ -757,8 +815,7 @@ public sealed class WorkBuddyCheckinService : IDisposable
         outcome = default!;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-            using var fs = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var fs = OpenCheckinLock();
             outcome = body();
             return true;
         }
@@ -772,6 +829,12 @@ public sealed class WorkBuddyCheckinService : IDisposable
         }
     }
 
+    private FileStream OpenCheckinLock()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
+        return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
     private void CancelCurrentRun()
     {
         try { _runCts.Cancel(); } catch { }
@@ -779,11 +842,23 @@ public sealed class WorkBuddyCheckinService : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        lock (_operationGate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        }
         CancelBind();
         CancelCurrentRun();
         try { _runCts.Dispose(); } catch { }
-        if (_ownsSilentClient) _silentClient?.Dispose();
+        DisposeOwnedSilentClientIfIdle();
+    }
+
+    private void DisposeOwnedSilentClientIfIdle()
+    {
+        // A canceled client still releases its semaphore in an async finally.
+        // Dispose it only once both callers have unwound, without blocking WPF.
+        if (_ownsSilentClient && Volatile.Read(ref _disposed) == 1 && !BindingInProgress && !Running &&
+            Interlocked.Exchange(ref _ownedSilentClientDisposed, 1) == 0)
+            _silentClient?.Dispose();
     }
 
     private static bool IsDesktopUnlocked()

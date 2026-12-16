@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.3.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.3.1-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -24,17 +24,18 @@ Qisland turns a small capsule at the top of your screen into a status bar for th
 > The UI is in Chinese for now. Most labels are short and the screenshots below show what each card looks like.
 
 
-## What's new in 5.3.0
+## What's new in 5.3.1
 
-- **Edges and split screens:** Keeps the original layout, glass colors and motion. Smooths clipped edges and steps aside when tiled windows fill the island's screen work area.
-- **Four tools in place:** Park a window with a shortcut and click its icon to bring it back; drop text into a two-line teleprompter; adjust one app's volume; or turn a dropped link or short text into a locally generated QR code.
-- **Feedback note:** Right-click to write a short note in the island. Nothing is sent automatically; opening the email draft adds no logs, screenshots or device details.
-- **Less background work:** Removes redundant work when updating and checking the activity list.
+- **WorkBuddy:** Fixes a freeze after sign-in. Linking an account only checks its status; it does not submit a check-in. Cancelling or switching modes stops the pending check.
+- **Maximized windows:** A maximized window with a title bar no longer hides the island when the taskbar auto-hides. Borderless full-screen apps and tiled windows that fill the work area still take priority.
+- **File shelf and updates:** Limits cached thumbnails and avoids redundant redraws. The updater checks package names, runtime type and required application files before replacing anything.
 
-[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt)
+[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt)
 
 ## Highlights
 
+- **Four tools in place:** Park a window with a shortcut and click its icon to bring it back; drop text into a two-line teleprompter; adjust one app's volume; or turn a dropped link or short text into a locally generated QR code.
+- **Feedback note:** Right-click to write a short note in the island. Nothing is sent automatically; opening the email draft adds no logs, screenshots or device details.
 - **Approve Codex / DeepSeek Harness commands on the island.** Click Allow or Deny right on the island; if you don't click within 100 seconds, the request goes back to the terminal. Nothing is ever approved by default. Claude Code only shows a "waiting for you" notice — it cannot be approved from the island.
 - **AI coding-tool usage rings** (new in 4.3, off by default). Besides Codex and Doubao, Qisland can read usage percentages for Claude Code, Cursor, Gemini CLI and Kimi Code from the tokens those tools already store locally, alert at 70% / 90%, and optionally show the tightest quota as a ring on the collapsed capsule. These usage endpoints are undocumented; if nothing can be read, nothing is shown. The four tools above are parsed and self-tested against their response formats but have **not yet been verified with real subscription accounts**.
 - **Email verification codes** (new in 4.3, off by default). Read-only IMAP (QQ, 163, 126, Gmail, iCloud or a custom server): codes in new mail pop up on the island for one-click copy. Nothing is marked as read, moved or deleted; the app password lives in Windows Credential Manager. So far only tested against a mock IMAP server.
@@ -110,7 +111,7 @@ Windows 10 or 11 (x64). Pick one of three assets from the [latest release](https
 | `Qisland-<version>-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 10 MB |
 | `Qisland-<version>-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
 
-Extract a ZIP to a writable folder and run `Qisland.exe`. For a manual upgrade from 5.2.3, quit the old copy, extract 5.3.0 to a new folder and keep the old folder. The official ZIPs use the usual app data folder, not an isolated data directory. Both ZIPs passed Windows 11 x64 regression checks; Setup is unsigned and has not been installed for testing, and in-app upgrades have not been tested end to end. See the [release notes](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0).
+Extract a ZIP to a writable folder and run `Qisland.exe`. For a manual upgrade from 5.2.3 or 5.3.0, quit the old copy, extract 5.3.1 to a new folder and keep the old folder. The official ZIPs use the usual app data folder, not an isolated data directory. Both ZIPs passed Windows 11 x64 regression checks; Setup is unsigned and has not been installed for testing, and in-app upgrades have not been tested end to end. See the [release notes](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1).
 
 - Codex approval: open Settings → Integrations (`接入其他软件`) → Codex and turn on "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).

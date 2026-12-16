@@ -1,4 +1,5 @@
-using System.Collections.Concurrent;
+using System.Text;
+using Qisland.Core;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -22,8 +23,12 @@ internal sealed class Shelf
         try
         {
             if (File.Exists(_filePath))
-                foreach (var l in File.ReadAllLines(_filePath))
-                    if (l.Length > 0 && (File.Exists(l) || Directory.Exists(l)) && !_items.Contains(l)) _items.Add(l);
+                foreach (var l in File.ReadLines(_filePath))
+                {
+                    if (l.Length > 0 && !_items.Contains(l, StringComparer.OrdinalIgnoreCase) &&
+                        (File.Exists(l) || Directory.Exists(l))) _items.Add(l);
+                    if (_items.Count == Max) break;
+                }
         }
         catch { }
     }
@@ -32,10 +37,10 @@ internal sealed class Shelf
     {
         foreach (var p in paths)
         {
-            _items.Remove(p);
+            _items.RemoveAll(item => string.Equals(item, p, StringComparison.OrdinalIgnoreCase));
             _items.Insert(0, p);
+            if (_items.Count > Max) _items.RemoveAt(Max);
         }
-        while (_items.Count > Max) _items.RemoveAt(_items.Count - 1);
         Save();
     }
 
@@ -44,13 +49,21 @@ internal sealed class Shelf
 
     public void Prune()
     {
-        if (_items.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p)) > 0) Save();
+        // BuildShelf is already rendering the survivors. Notifying it again
+        // from this stack re-enters RebuildExpanded during a page transition.
+        if (_items.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p)) > 0) Save(notify: false);
     }
 
-    private void Save()
+    private void Save(bool notify = true)
     {
-        try { Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!); File.WriteAllLines(_filePath, _items); } catch { }
-        Changed?.Invoke();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
+            var data = Encoding.UTF8.GetBytes(string.Join(Environment.NewLine, _items));
+            if (!AtomicFile.TryWrite(_filePath, data, out _)) App.Log("文件架修改未能保存");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log("文件架文件暂不可写"); }
+        if (notify) Changed?.Invoke();
     }
 }
 
@@ -70,10 +83,26 @@ internal static class ShellIcon
     [DllImport("comctl32.dll")] private static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, int flags);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr h);
 
-    private static readonly ConcurrentDictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    // Keep a short history, not every thumbnail ever dragged onto the island.
+    private static readonly Dictionary<string, ImageSource> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Queue<string> Order = new();
+    internal static int CachedCount { get { lock (Cache) return Cache.Count; } }
     private static readonly HashSet<string> Pictures = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff" };
 
-    public static ImageSource? Get(string path) => Cache.GetOrAdd(path, Load);
+    public static ImageSource? Get(string path)
+    {
+        lock (Cache) if (Cache.TryGetValue(path, out var hit)) return hit;
+        var icon = Load(path);
+        if (icon == null) return null;
+        lock (Cache)
+        {
+            if (Cache.TryGetValue(path, out var other)) return other;
+            if (Order.Count >= 4 * Shelf.Max) Cache.Remove(Order.Dequeue());
+            Order.Enqueue(path);
+            Cache.Add(path, icon);
+        }
+        return icon;
+    }
 
     private static ImageSource? Load(string path)
     {
@@ -107,15 +136,21 @@ internal static class ShellIcon
     {
         var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
         if (SHGetImageList(list, ref iid, out var himl) != 0 || himl == IntPtr.Zero) return null;
-        var h = ImageList_GetIcon(himl, index, 1);
-        if (h == IntPtr.Zero) return null;
+        // SHGetImageList returns a caller-owned IImageList interface. The
+        // extracted HICON and that COM reference have independent lifetimes.
         try
         {
-            var bs = Imaging.CreateBitmapSourceFromHIcon(h, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-            bs.Freeze();
-            return bs;
+            var h = ImageList_GetIcon(himl, index, 1);
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                var bs = Imaging.CreateBitmapSourceFromHIcon(h, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+                bs.Freeze();
+                return bs;
+            }
+            finally { DestroyIcon(h); }
         }
-        finally { DestroyIcon(h); }
+        finally { Marshal.Release(himl); }
     }
 
     // 很多老程序没有 256px 图标，系统会把 48px 的贴在左上角，这种就改用 48px 那一档

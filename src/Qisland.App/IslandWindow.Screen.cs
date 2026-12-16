@@ -210,10 +210,10 @@ public sealed partial class IslandWindow
     {
         if (SHQueryUserNotificationState(out var st) == 0 && st is 3 or 4) return true;   // D3D 独占全屏 / 演示模式
         if (fg == IntPtr.Zero || fg == _hwnd) return false;
-        // 插拔或更换分辨率后，旧显示器句柄可能失效。单窗按原全屏规则，分屏则只看同一块屏的工作区。
+        // 插拔或更换分辨率后，旧显示器句柄可能失效。单窗区分普通最大化与全屏，分屏则只看同一块屏的工作区。
         var monitor = MonitorFromWindow(_hwnd, 2);
         if (monitor != MonitorFromWindow(fg, 2)) return false;
-        return Native.IsFullscreen(fg) || _split.Covers(fg, monitor);
+        return Native.IsFullscreen(fg, forIsland: true) || _split.Covers(fg, monitor);
     }
 
     private void Follow(IntPtr fg)
