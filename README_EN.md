@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.2.3-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.3.0-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -19,19 +19,19 @@
 
 ---
 
-Qisland turns a small capsule at the top of your screen into a status bar for the things you would otherwise switch windows to check: an agent waiting for approval, an AI quota running low, a verification code that just arrived, a mouse about to die, a deadline coming up. It shows the time when idle, expands when something happens, and folds back when it's done. Native .NET 8 / WPF with no browser engine; the framework-dependent package is about 9 MB, and everything runs locally.
+Qisland turns a small capsule at the top of your screen into a status bar for the things you would otherwise switch windows to check: an agent waiting for approval, an AI quota running low, a verification code that just arrived, a mouse about to die, a deadline coming up. It shows the time when idle, expands when something happens, and folds back when it's done. Native .NET 8 / WPF with no browser engine; the framework-dependent ZIP is about 10 MB, and everything runs locally.
 
 > The UI is in Chinese for now. Most labels are short and the screenshots below show what each card looks like.
 
-## 5.2.3 maintenance update
 
-- Keeps the native WPF island, layout and motion. The author's email and QQ are listed under Settings → General (`通用`) → About & Contact (`关于与联系`).
-- Spreads background page setup across idle time to reduce stalls shortly after startup.
-- No completion alert when a canceled download leaves behind an unrelated or older file. If the app cannot confirm that the tracked file was renamed into place, it stays quiet.
-- Pressing Enter in the todo input now keeps the draft if saving fails.
-- Optional copy-only file shelf drag-out is **off by default**. Enable `文件架安全拖出（仅复制）` in the tray menu. It supports regular local files up to 16 MiB each and never falls back to an operation that may move the original.
+## What's new in 5.3.0
 
-[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.2.3) · [SHA256SUMS-5.2.3.txt](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/SHA256SUMS-5.2.3.txt)
+- **Edges and split screens:** Keeps the original layout, glass colors and motion. Smooths clipped edges and steps aside when tiled windows fill the island's screen work area.
+- **Four tools in place:** Park a window with a shortcut and click its icon to bring it back; drop text into a two-line teleprompter; adjust one app's volume; or turn a dropped link or short text into a locally generated QR code.
+- **Feedback note:** Right-click to write a short note in the island. Nothing is sent automatically; opening the email draft adds no logs, screenshots or device details.
+- **Less background work:** Removes redundant work when updating and checking the activity list.
+
+[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt)
 
 ## Highlights
 
@@ -110,7 +110,7 @@ Windows 10 or 11 (x64). Pick one of three assets from the [latest release](https
 | `Qisland-<version>-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 10 MB |
 | `Qisland-<version>-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
 
-Extract a ZIP to a writable folder and run `Qisland.exe`. The island notifies you when an update is available. Portable editions use an update package of the same type and attempt recovery if the update fails. An installed edition can hand off to Setup, which reports the recovery outcome on failure.
+Extract a ZIP to a writable folder and run `Qisland.exe`. For a manual upgrade from 5.2.3, quit the old copy, extract 5.3.0 to a new folder and keep the old folder. The official ZIPs use the usual app data folder, not an isolated data directory. Both ZIPs passed Windows 11 x64 regression checks; Setup is unsigned and has not been installed for testing, and in-app upgrades have not been tested end to end. See the [release notes](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0).
 
 - Codex approval: open Settings → Integrations (`接入其他软件`) → Codex and turn on "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).

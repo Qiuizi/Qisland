@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.2.3-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.3.0-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -19,17 +19,17 @@
 
 ---
 
-Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的安装包约 10 MB，全部在本机运行。
+Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的便携小包约 10 MB，全部在本机运行。
 
-## 5.2.3 稳定性更新
 
-- 延续原生 WPF 灵动岛，保留原布局和动效。作者邮箱与 QQ 位于「设置 → 通用」底部的「关于与联系」。
-- 启动后分批准备页面，减少一口气构建多个页面造成的卡顿。
-- 下载取消时不再拿无关文件或同名旧文件报完成；证据不足时不提示成功。
-- 待办回车保存失败时保留原输入，可直接重试。
-- 托盘右键可开启「文件架安全拖出（仅复制）」，默认关闭。开启后支持普通本地文件（每个最多 16 MiB）；无法安全复制时不会改用可能移动原件的拖放。
+## 5.3.0 更新
 
-[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.2.3) · [SHA256SUMS-5.2.3.txt](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/SHA256SUMS-5.2.3.txt)
+- **岛边缘与分屏**：保留原布局、玻璃配色和动效，修复边缘锯齿；同屏多个窗口铺满工作区时，岛自动让开。
+- **四个随手工具**：快捷键暂存当前窗口，点岛上图标取回；拖文字到岛上可开两行提词；从媒体/音量提示单独调应用声音；拖链接或短文本，本地转成二维码。
+- **岛内便签**：右键「反馈建议」就能写一句；只在主动点击后打开邮件草稿，不自动发送，不附日志、截图或设备信息。
+- **后台开销**：减少活动列表更新与可见性判断里的重复工作。
+
+[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0) · [SHA-256 校验值](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/SHA256SUMS-5.3.0.txt)
 
 ## 亮点
 
@@ -120,11 +120,11 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| [Qisland-5.2.3-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
-| [Qisland-5.2.3-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小 |
-| [Qisland-5.2.3-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.2.3/Qisland-5.2.3-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
+| [Qisland-5.3.0-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
+| [Qisland-5.3.0-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小 |
+| [Qisland-5.3.0-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.3.0/Qisland-5.3.0-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
 
-ZIP 解压到一个有写权限的文件夹（比如 `文档` 下），运行 `Qisland.exe`。有新版时岛上会提示。便携版按包类型更新，覆盖失败时会尝试恢复。安装版可由新版 Setup 接手，失败时会显示恢复结果。
+ZIP 解压到有写权限的文件夹，运行 `Qisland.exe`。从 5.2.3 升级，建议先退出旧版，解压到新目录并保留旧目录。官方 ZIP 沿用常规数据目录，不是配置隔离包。两个 ZIP 已通过 Windows 11 x64 回归；Setup 未签名、未实装，岛内升级未完成端到端验收。详见[发布说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.0)。
 
 - Codex 审批：在「设置 → 接入其他软件 → Codex」开启「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。
