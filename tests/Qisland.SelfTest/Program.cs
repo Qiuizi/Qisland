@@ -1192,7 +1192,7 @@ void Eq<T>(T actual, T expected, string name)
         Check(lib.Contains("function Find-Iscc") && lib.Contains("Inno Setup 6\\ISCC.exe") && lib.Contains("function Get-SetupFileName") && lib.Contains("function Get-NumericVersion"), "release-lib.ps1：ISCC 探测与版本号工具");
         Check(buildPortable.Contains("PathMap") && buildPortable.Contains("Copy-ReleaseNotices") && buildPortable.Contains("Assert-ReleasePayloadClean"),
             "Build-Portable.ps1：PathMap 虚拟路径、随包许可和发布内容检查");
-        Check(rel.Contains("PathMap") && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $out")
+        Check(rel.Contains("ContinuousIntegrationBuild=true") && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $out")
             && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $outFull")
             && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $portableOut")
             && rel.Contains("Assert-ReleasePayloadClean -PayloadPath $out -SourceRoot $root")

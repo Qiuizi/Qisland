@@ -115,10 +115,9 @@ try {
     & $appTestsExe
     if ($LASTEXITCODE -ne 0) { throw "Qisland.App.Tests 失败（退出码 $LASTEXITCODE），已停止发版" }
 
-    # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。PathMap + ContinuousIntegrationBuild：dll / pdb 里的源码与调试路径记成稳定虚拟根，不带本机目录或构建批次
+    # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。ContinuousIntegrationBuild：dll / pdb 里的源码与调试路径记成 /_/ 虚拟根，不带本机目录
     $out = Join-Path $buildDir "Qisland"
-    $pathMap = "$buildDir=/_/build,$root=/_/qisland"
-    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$pathMap" --artifacts-path $buildArtifacts -o $out --nologo -v q
+    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $out --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "发布失败" }
 
     # 产物必须来自 Qisland.App，且版本与 csproj 一致；旧 WinIslands 即使放错位置也会在这里被拦下
@@ -154,7 +153,7 @@ try {
     $stageZipFull = $null
     if (-not $NoFull) {
         $outFull = Join-Path $buildDir "Qisland-full"
-        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$pathMap" --artifacts-path $buildArtifacts -o $outFull --nologo -v q
+        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $outFull --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "发布（自带运行时）失败" }
         $exeFull = Join-Path $outFull "Qisland.exe"
         if (-not (Test-Path -LiteralPath $exeFull)) { throw "自带运行时的产物缺少 Qisland.exe" }
