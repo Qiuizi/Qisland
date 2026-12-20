@@ -3,6 +3,7 @@ param([string]$OutputRoot = '', [string]$PackageCache = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $root = (Resolve-Path -LiteralPath $root).Path
+. (Join-Path $PSScriptRoot 'release-lib.ps1')
 if (!$OutputRoot) { $OutputRoot = Join-Path $root ('.portable-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 $out = [IO.Path]::GetFullPath($OutputRoot)
 $parent = Split-Path -Parent $out
@@ -60,11 +61,15 @@ try {
     }
     Push-Location $copy
     try {
-        dotnet publish 'src\Qisland.App\Qisland.App.csproj' -c Release -r win-x64 --self-contained false -m:1 -p:QislandPortable=true -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -o $target @extra
+        # 把暂存源码根映射到稳定虚拟根：CallerFilePath / 调试路径不携带本机项目目录或构建批次。
+        $pathMap = "$copy=/_/qisland"
+        dotnet publish 'src\Qisland.App\Qisland.App.csproj' -c Release -r win-x64 --self-contained false -m:1 -p:QislandPortable=true -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false "-p:PathMap=$pathMap" -o $target @extra
         if ($LASTEXITCODE) { throw 'Portable publish failed.' }
         foreach ($name in @('Qisland.exe','Qisland.dll','Qisland.runtimeconfig.json','QRCoder.dll','integrations\workbuddy-checkin\LICENSE')) {
             if (!(Test-Path -LiteralPath "$target\$name" -PathType Leaf)) { throw "Incomplete output: $name" }
         }
+        Copy-ReleaseNotices -SourceRoot $root -Destination $target
+        Assert-ReleasePayloadClean -PayloadPath $target -SourceRoot $root
         "Ready: $target\Qisland.exe"
     } finally { Pop-Location }
 } finally {

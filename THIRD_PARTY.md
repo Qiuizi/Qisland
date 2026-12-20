@@ -71,3 +71,7 @@ Qisland 派生自 [WinIslands](https://github.com/JudeKwong/WinIslands) 3.1.2（
 | --- | --- | --- |
 | [dinosaurlab/workbuddy-checkin v1.0.2](https://github.com/dinosaurlab/workbuddy-checkin/releases/tag/v1.0.2) | 随程序分发桌面签到脚本，复用窗口唤起、Windows OCR 和点击函数。Qisland 增加活动卡片定位、单次点击前检查及结果回读。 | [MIT，Copyright (c) 2026 dinasourlab](integrations/workbuddy-checkin/LICENSE) |
 | [Maquer/workbuddy-checkin @ 433e0ec](https://github.com/Maquer/workbuddy-checkin/tree/433e0ecb9914868f14f74da27e90bfbfba549377) | 思路与协议参考：单账号交互授权、令牌续期、当日签到状态查询与单次领取端点及请求头格式；Qisland 以 C# 自行实现并用当前用户 DPAPI 加密存储，未复制代码。 | MIT |
+
+## 随包许可与声明文件
+
+所有发行 ZIP 与安装包根目录随附 `LICENSE`（MIT，含上游 WinIslands 版权声明）和本文件；`licenses/` 目录另附依赖许可文本及数据归属说明：`QRCoder-LICENSE.txt`、`FluentIcons-LICENSE.txt`、`dotnet-LICENSE.txt`、`dotnet-THIRD-PARTY-NOTICES.txt`、`Windows-SDK-License.rtf`、`CHINA-CITIES.md`，清单见 `licenses/README.md`。集成脚本的原有许可保留在 `integrations/workbuddy-checkin/LICENSE`。安装向导安装时展示根目录 `LICENSE`，其余文件随安装目录实际落盘。

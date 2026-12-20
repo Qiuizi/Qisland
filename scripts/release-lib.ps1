@@ -76,3 +76,115 @@ function Get-NumericVersion([string]$Version) {
     while ($parts.Count -lt 4) { $parts += 0 }
     return ($parts[0..3] -join '.')
 }
+
+# ───────────── 5.3.2：随包许可文件与发布内容检查 ─────────────
+
+# 所有发行包（win-x64 / full-x64 / portable-x64 / Setup 安装目录）必须包含的文件（相对仓库根目录与包根目录）。
+function Get-ReleaseNoticeFiles {
+    return @(
+        'LICENSE',
+        'THIRD_PARTY.md',
+        'integrations\workbuddy-checkin\LICENSE',
+        'licenses\README.md',
+        'licenses\QRCoder-LICENSE.txt',
+        'licenses\FluentIcons-LICENSE.txt',
+        'licenses\CHINA-CITIES.md',
+        'licenses\dotnet-LICENSE.txt',
+        'licenses\dotnet-THIRD-PARTY-NOTICES.txt',
+        'licenses\Windows-SDK-License.rtf'
+    )
+}
+
+# 在压缩 ZIP / 编译安装器之前，把 LICENSE、THIRD_PARTY.md、依赖许可文本与数据归属说明放进发布目录。
+function Copy-ReleaseNotices([string]$SourceRoot, [string]$Destination) {
+    if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) { throw "许可文件源目录不存在：$SourceRoot" }
+    if (-not (Test-Path -LiteralPath $Destination -PathType Container)) { [IO.Directory]::CreateDirectory($Destination) | Out-Null }
+    foreach ($rel in (Get-ReleaseNoticeFiles)) {
+        $src = Join-Path $SourceRoot $rel
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "缺少许可/声明文件：$rel" }
+        if ((Get-Item -LiteralPath $src).Length -le 0) { throw "许可/声明文件为空：$rel" }
+        $dst = Join-Path $Destination $rel
+        $parent = Split-Path -Parent $dst
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+    }
+}
+
+function Get-ReleaseForbiddenMarkers([string]$SourceRoot) {
+    $markers = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $add = {
+        param([string]$p)
+        if ([string]::IsNullOrWhiteSpace($p)) { return }
+        $t = $p.TrimEnd('\', '/')
+        if ($t.Length -lt 6) { return }
+        foreach ($v in @($t, ($t -replace '\\', '/'), ($t -replace '/', '\'))) {
+            if ($seen.Add($v)) { $markers.Add($v) }
+        }
+    }
+    if ($SourceRoot) {
+        $resolved = [IO.Path]::GetFullPath($SourceRoot).TrimEnd('\', '/')
+        & $add $resolved
+        $parent = Split-Path -Parent $resolved
+        if ($parent -and $parent.Length -gt 6) { & $add $parent }
+    }
+    foreach ($envName in @('USERPROFILE', 'APPDATA', 'LOCALAPPDATA')) {
+        $v = [Environment]::GetEnvironmentVariable($envName)
+        if ($v) { & $add $v }
+    }
+    return $markers
+}
+
+# 检查发布目录（或单个文件）不含本机项目/用户路径、构建批次路径、凭据类运行文件，并核对必需许可文件及内容。
+# 文字按 UTF-8、UTF-16LE（起始偏移 0 与 1）三种方式解码检查，覆盖代码嵌入字符串与二进制元数据。
+function Assert-ReleasePayloadClean([string]$PayloadPath, [string]$SourceRoot = '') {
+    if (-not (Test-Path -LiteralPath $PayloadPath)) { throw "待检查的发布内容不存在：$PayloadPath" }
+    $rootItem = Get-Item -LiteralPath $PayloadPath
+    $files = @()
+    if ($rootItem.PSIsContainer) { $files = @(Get-ChildItem -LiteralPath $rootItem.FullName -Recurse -File -Force) }
+    else { $files = @($rootItem) }
+    if ($files.Count -eq 0) { throw "发布内容为空：$PayloadPath" }
+
+    $required = @(Get-ReleaseNoticeFiles)
+    if ($rootItem.PSIsContainer) {
+        foreach ($rel in $required) {
+            $target = Join-Path $rootItem.FullName $rel
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw "发布包缺少许可/声明文件：$rel" }
+            if ((Get-Item -LiteralPath $target).Length -le 0) { throw "发布包许可/声明文件为空：$rel" }
+            if ($SourceRoot) {
+                $src = Join-Path $SourceRoot $rel
+                if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "仓库缺少许可/声明源文件：$rel" }
+                $h1 = (Get-FileHash -Algorithm SHA256 -LiteralPath $src).Hash
+                $h2 = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash
+                if ($h1 -ne $h2) { throw "发布包许可/声明文件与源文件不一致：$rel" }
+            }
+        }
+    }
+
+    $forbiddenNames = @('qisland.log', 'running.marker', 'portable-autostart.json', 'portable-instance.id', 'api-token.txt', 'approval.key', 'clip-pins.dat')
+    $markers = @(Get-ReleaseForbiddenMarkers $SourceRoot)
+    foreach ($f in $files) {
+        $relPath = if ($rootItem.PSIsContainer) { $f.FullName.Substring($rootItem.FullName.TrimEnd('\').Length + 1) } else { $f.Name }
+        $norm = $relPath -replace '/', '\'
+        if ($norm -match '(^|\\)(PortableData|\.git)(\\|$)' -or $f.Extension -in '.log', '.lnk', '.tmp' -or $f.Name -in $forbiddenNames) {
+            throw "发布包包含用户数据/调试/凭据类文件：$relPath"
+        }
+        $bytes = [IO.File]::ReadAllBytes($f.FullName)
+        if ($bytes.Length -eq 0) { continue }
+        $texts = New-Object System.Collections.Generic.List[string]
+        $texts.Add([Text.Encoding]::UTF8.GetString($bytes))
+        foreach ($offset in 0, 1) {
+            if ($bytes.Length -le $offset) { continue }
+            $len = $bytes.Length - $offset
+            if ($len % 2 -ne 0) { $len-- }
+            if ($len -gt 0) { $texts.Add([Text.Encoding]::Unicode.GetString($bytes, $offset, $len)) }
+        }
+        foreach ($text in $texts) {
+            foreach ($marker in $markers) {
+                if ($text.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw "发布内容包含禁止的本机路径/构建批次标记「$marker」：$relPath（$PayloadPath）"
+                }
+            }
+        }
+    }
+}

@@ -115,9 +115,10 @@ try {
     & $appTestsExe
     if ($LASTEXITCODE -ne 0) { throw "Qisland.App.Tests 失败（退出码 $LASTEXITCODE），已停止发版" }
 
-    # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。ContinuousIntegrationBuild：dll / pdb 里的源码路径记成 /_/，不带本机目录
+    # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。PathMap + ContinuousIntegrationBuild：dll / pdb 里的源码与调试路径记成稳定虚拟根，不带本机目录或构建批次
     $out = Join-Path $buildDir "Qisland"
-    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $out --nologo -v q
+    $pathMap = "$buildDir=/_/build,$root=/_/qisland"
+    dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$pathMap" --artifacts-path $buildArtifacts -o $out --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "发布失败" }
 
     # 产物必须来自 Qisland.App，且版本与 csproj 一致；旧 WinIslands 即使放错位置也会在这里被拦下
@@ -135,6 +136,8 @@ try {
         throw "产物入口是 $($info.CompanyName)，不是 Qisland.App"
     }
     Write-Host "产物校验通过：Qisland.App v$($info.ProductVersion)" -ForegroundColor Green
+    Copy-ReleaseNotices -SourceRoot $root -Destination $out
+    Assert-ReleasePayloadClean -PayloadPath $out -SourceRoot $root
 
     # 4. 在独立暂存目录打包并整套核验，通过后再交付到 releases\（publish\ 和 releases\ 都在 .gitignore 里）
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
@@ -151,7 +154,7 @@ try {
     $stageZipFull = $null
     if (-not $NoFull) {
         $outFull = Join-Path $buildDir "Qisland-full"
-        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true --artifacts-path $buildArtifacts -o $outFull --nologo -v q
+        dotnet publish $csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$pathMap" --artifacts-path $buildArtifacts -o $outFull --nologo -v q
         if ($LASTEXITCODE -ne 0) { throw "发布（自带运行时）失败" }
         $exeFull = Join-Path $outFull "Qisland.exe"
         if (-not (Test-Path -LiteralPath $exeFull)) { throw "自带运行时的产物缺少 Qisland.exe" }
@@ -159,6 +162,8 @@ try {
         if (Get-ChildItem -LiteralPath $outFull -Recurse -File -Filter "WinIslands.Legacy.*" -ErrorAction SilentlyContinue) { throw "自带运行时的产物包含旧版 WinIslands.Legacy.*" }
         $infoFull = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exeFull))
         if ($infoFull.ProductVersion -ne $declaredVersion -or $infoFull.CompanyName -ne "Qisland.App") { throw "自带运行时的产物版本 / 入口不对：$($infoFull.CompanyName) v$($infoFull.ProductVersion)" }
+        Copy-ReleaseNotices -SourceRoot $root -Destination $outFull
+        Assert-ReleasePayloadClean -PayloadPath $outFull -SourceRoot $root
         $zipFullName = "Qisland-$Version-full-x64.zip"
         if ($zipFullName -match 'win-x64') { throw "自带运行时的包名不能含 win-x64（旧版更新器会误拿）" }
         $stageZipFull = Join-Path $stageDirAbs $zipFullName
@@ -193,6 +198,7 @@ try {
             # Inno Setup 会把版本字符串用空格补齐到固定长度，比较前先去掉首尾空白
             $setupVersion = ("$($setupInfo.ProductVersion)").Trim([char]0, ' ')
             if ($setupVersion -ne $Version) { throw "Setup.exe 的版本是「$setupVersion」，不是 $Version" }
+            Assert-ReleasePayloadClean -PayloadPath $stageSetupExe -SourceRoot $root
             Write-Host ("暂存打包 → {0}（{1:0.0} MB，安装程序）" -f $stageSetupExe, ((Get-Item $stageSetupExe).Length / 1MB)) -ForegroundColor Cyan
         }
     }
@@ -213,6 +219,8 @@ try {
     if (Test-Path -LiteralPath (Join-Path $portableOut "hostfxr.dll")) { throw "独立便携版不应包含 hostfxr.dll（应依赖 .NET 8 桌面运行时）" }
     $infoPortable = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $portableExe))
     if ($infoPortable.ProductVersion -ne $declaredVersion -or $infoPortable.CompanyName -ne "Qisland.App") { throw "独立便携版版本 / 入口不对：$($infoPortable.CompanyName) v$($infoPortable.ProductVersion)" }
+    Copy-ReleaseNotices -SourceRoot $root -Destination $portableOut
+    Assert-ReleasePayloadClean -PayloadPath $portableOut -SourceRoot $root
     Compress-Archive -Path "$portableOut\*" -DestinationPath $stagePortableZip
     Write-Host ("暂存打包 → {0}（{1:0.0} MB，独立便携版，需 .NET 8 桌面运行时）" -f $stagePortableZip, ((Get-Item $stagePortableZip).Length / 1MB)) -ForegroundColor Cyan
 
