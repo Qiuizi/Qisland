@@ -373,6 +373,8 @@ public sealed partial class IslandWindow
         if (_page == Page.Widgets) { RefreshWidgets(); if (!_animating) RefitExpanded(); }
     }
 
+    private bool _deferredMemoryCleanup;
+
     private void OnCollapsed()
     {
         DiscardSheet();
@@ -388,16 +390,39 @@ public sealed partial class IslandWindow
             _pageCache.Remove(p);
             _pageHosts.Remove(p);
         }
+        if (_deferredMemoryCleanup)
+        {
+            _deferredMemoryCleanup = false;
+            ReleaseRebuildableCaches();
+        }
     }
 
-    /// <summary>性能护栏发现内存超目标：收起状态下把能重建的都丢掉。</summary>
+    /// <summary>性能护栏发现内存超目标或低内存信号：收起状态下把能重建的都丢掉；展开时先清非当前页并标记收起后补做。</summary>
     public void OnMemoryPressure()
     {
-        if (_mode == Mode.Expanded) return;
+        if (_mode == Mode.Expanded)
+        {
+            _deferredMemoryCleanup = true;
+            foreach (var p in _pageCache.Keys.Where(p => p != _page).ToList())
+            {
+                _pageCache.Remove(p);
+                _pageHosts.Remove(p);
+            }
+            _glass?.TrimCache();
+            return;
+        }
+        _deferredMemoryCleanup = false;
+        ReleaseRebuildableCaches();
+    }
+
+    private void ReleaseRebuildableCaches()
+    {
         _pageCache.Clear();
         _pageHosts.Clear();
         _expDirty = true;
         _translated.Clear();
+        _translating.Clear();
+        _glass?.TrimCache();
     }
 
     private static Border Card(UIElement? child)

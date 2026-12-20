@@ -16,6 +16,7 @@ public sealed partial class IslandWindow
     private enum Level { Passive, Active, TimeSensitive, Critical }
 
     private DateTime _lastPeek = DateTime.MinValue;
+    private DateTime _noticeWakeUntil = DateTime.MinValue;
     private readonly List<string> _held = [];
     private bool _wasFocusing;
 
@@ -55,10 +56,19 @@ public sealed partial class IslandWindow
     /// <summary>新头条到达时决定打扰到什么程度。返回 true 表示已经展开偷看。</summary>
     private bool Attend(LiveActivity top)
     {
-        if (_hidden) return false;
         var level = LevelOf(top);
         var now = DateTime.Now;
-        if (top.Source != "timer" && Focusing && level < Level.Critical && !FocusMode.Passes(top))
+        bool blocked = top.Source != "timer" && Focusing && level < Level.Critical && !FocusMode.Passes(top);
+        if (_hidden)
+        {
+            // 隐藏期间：未允许通知唤醒、专注挡下、或只是被动进度更新时，不把岛叫出来。
+            if (!CanWakeFromHidden(WakeSource.Notification) || blocked || level == Level.Passive) return false;
+            _hidden = false;
+            _show.Target = 1;
+            Kick();
+            _noticeWakeUntil = now.AddSeconds(level == Level.Critical ? 6 : level == Level.TimeSensitive ? 3.5 : 2);
+        }
+        if (blocked)
         {
             if (level >= Level.Active && !_held.Contains(top.Title)) _held.Add(top.Title);
             return false;

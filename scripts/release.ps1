@@ -35,7 +35,8 @@ param(
     [switch]$DryRun,
     [switch]$NoFull,
     [switch]$SkipInstaller,
-    [string]$Iscc = ""
+    [string]$Iscc = "",
+    [string]$PackageCache = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -196,10 +197,31 @@ try {
         }
     }
 
+    # 4.65 独立便携版：同一份 5.3.2 源码经 Build-Portable.ps1 应用便携覆盖文件后打包；不含在官方更新器匹配的两个 ZIP 名中
+    $portableName = "Qisland-$Version-portable-x64.zip"
+    $stagePortableZip = Join-Path $stageDirAbs $portableName
+    $portableRoot = Join-Path $buildDir "portable"
+    $portableArgs = @{ OutputRoot = $portableRoot }
+    $nugetCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.nuget\packages' }
+    if ($PackageCache) { $portableArgs.PackageCache = $PackageCache } elseif (Test-Path -LiteralPath $nugetCache -PathType Container) { $portableArgs.PackageCache = $nugetCache }
+    Write-Host "构建独立便携版…" -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot "Build-Portable.ps1") @portableArgs
+    $portableOut = Join-Path $portableRoot "Qisland-$Version"
+    $portableExe = Join-Path $portableOut "Qisland.exe"
+    if (-not (Test-Path -LiteralPath $portableExe)) { throw "独立便携版构建缺少 Qisland.exe：$portableExe" }
+    if (Get-ChildItem -LiteralPath $portableOut -Recurse -File -Filter "WinIslands.Legacy.*" -ErrorAction SilentlyContinue) { throw "独立便携版包含旧版 WinIslands.Legacy.*" }
+    if (Test-Path -LiteralPath (Join-Path $portableOut "hostfxr.dll")) { throw "独立便携版不应包含 hostfxr.dll（应依赖 .NET 8 桌面运行时）" }
+    $infoPortable = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $portableExe))
+    if ($infoPortable.ProductVersion -ne $declaredVersion -or $infoPortable.CompanyName -ne "Qisland.App") { throw "独立便携版版本 / 入口不对：$($infoPortable.CompanyName) v$($infoPortable.ProductVersion)" }
+    Compress-Archive -Path "$portableOut\*" -DestinationPath $stagePortableZip
+    Write-Host ("暂存打包 → {0}（{1:0.0} MB，独立便携版，需 .NET 8 桌面运行时）" -f $stagePortableZip, ((Get-Item $stagePortableZip).Length / 1MB)) -ForegroundColor Cyan
+
     # 4.7 在暂存目录核验完整产物集合与 SHA-256（缺件或零字节直接失败，不覆盖 releases\）
     $stagedArtifacts = @($stageZip)
     if (-not $NoFull) { $stagedArtifacts += $stageZipFull }
     if ((-not $NoFull) -and (-not $SkipInstaller)) { $stagedArtifacts += $stageSetupExe }
+    $stagedArtifacts += $stagePortableZip
+
     $lines = foreach ($f in $stagedArtifacts) {
         if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "缺少预期发布产物：$f" }
         if ((Get-Item -LiteralPath $f).Length -le 0) { throw "发布产物为空文件：$f" }
@@ -227,6 +249,7 @@ try {
     $zip = Join-Path $candidateDir $zipName
     $zipFull = if ($zipFullName) { Join-Path $candidateDir $zipFullName } else { $null }
     $setupExe = if ($setupName) { Join-Path $candidateDir $setupName } else { $null }
+    $portableZip = if ($portableName) { Join-Path $candidateDir $portableName } else { $null }
     $sums = Join-Path $candidateDir $sumsName
 }
 catch {
@@ -262,7 +285,7 @@ Invoke-Git tag -a $tag -m "Qisland $tag"
 Invoke-Git -c http.postBuffer=524288000 -c http.version=HTTP/1.1 -c credential.helper= -c "credential.helper=!gh auth git-credential" push $Remote HEAD:main --follow-tags
 
 # 7. 建 Release，附上压缩包
-$assets = @($zip); if ($zipFull) { $assets += $zipFull }; if ($setupExe) { $assets += $setupExe }; $assets += $sums
+$assets = @($zip); if ($zipFull) { $assets += $zipFull }; if ($setupExe) { $assets += $setupExe }; if ($portableZip) { $assets += $portableZip }; $assets += $sums
 $ghArgs = @("release", "create", $tag) + $assets + @("--title", "Qisland $tag", "--notes", $Notes, "--verify-tag")
 if ($pre) { $ghArgs += "--prerelease" } else { $ghArgs += "--latest" }
 gh @ghArgs

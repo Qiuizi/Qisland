@@ -103,6 +103,10 @@ public sealed partial class App : Application
 
     public static int Hz { get; private set; } = 60;
 
+    internal static bool IsPortable => false;
+    /// <summary>便携版自启管理器占位（仅便携覆盖入口启用；安装版保持 null）。</summary>
+    internal static PortableAutostartManager? PortableAutostart { get; set; }
+
     private string[] _args = [];
 
     private void Boot(string[] args)

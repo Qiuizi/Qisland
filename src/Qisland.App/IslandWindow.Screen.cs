@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -9,12 +10,12 @@ using Qisland.Core;
 namespace Qisland.App;
 
 /// <summary>
-/// 屏幕相关：
-/// · 多显示器：岛跟着「前台窗口所在的那块屏」走（不跟鼠标，避免乱跳），换屏后按那块屏的 DPI 重新居中。
-/// · 全屏 / 游戏自动隐藏：只看岛所在那块屏；D3D 独占全屏和演示模式也算。
-/// · fullscreen.txt：show 名单全屏也照常显示，hide 名单只要在前台就隐藏（设置页可编辑，见 HideRules；
-///   「按程序隐藏」可整体关掉；可选「只在挡住岛时才藏」，参考小糖岛仔的自动避让）。
-/// · Ctrl+Alt+Q：全屏时临时叫回来；平时一键隐藏 / 显示。
+/// 屏幕与显隐决策：
+/// · 多显示器：支持「跟随前台窗口」或「固定显示器」（拔出时回退主屏），按目标屏 DPI 居中。
+/// · 自动隐藏：通过 AutoHideDecisionEngine 统一决策，支持兼容 / 智能避让 / 严格隐藏及独立场景开关。
+/// · 优先级（高到低）：手动隐藏 > 程序隐藏名单（冲突隐藏优先）> 明确临时呼出 > 全屏也显示名单 > 场景隐藏。
+/// · 事件驱动：前台切换 / 窗口位置变化 / 最小化 / 拖拽结束 WinEventHook + 60ms 短防抖 + 1s 低频兜底，无每帧枚举。
+/// · Ctrl+Alt+Q：隐藏时临时呼出（离开场景/切换窗口/再按一次结束）；平时一键手动隐藏/显示。
 /// </summary>
 public sealed partial class IslandWindow
 {
@@ -22,14 +23,56 @@ public sealed partial class IslandWindow
     private Native.RECT _monRect;
     private bool _winAtTop;
     private bool _manualHide;
-    private IntPtr _override;           // 用热键叫回来的那个全屏窗口
+    private IntPtr _override;           // 用热键叫回来的那个窗口
     private IntPtr _lastFg;
     private readonly Dictionary<(uint pid, IntPtr window), string> _procNames = new();
     private HashSet<string> _showList = new(StringComparer.OrdinalIgnoreCase), _hideList = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _listsStamp = DateTime.MinValue;
+    private long _listsCheckedAt = long.MinValue;
+    private IntPtr _powerNotify;
     private const int HotkeyId = 0x5149;
 
     public static string FullscreenListPath => Path.Combine(App.DataDir, "fullscreen.txt");
+
+    // 统一自动隐藏设置（持久化在 auto-hide.json）
+    private static AutoHideSettings? _autoHide;
+    public static AutoHideSettings AutoHide
+    {
+        get => _autoHide ??= AutoHideSettings.Load(App.DataDir);
+        set => TrySetAutoHide(value, out _);
+    }
+
+    /// <summary>原子保存自动隐藏设置；保存失败时回滚内存值并返回 false。</summary>
+    public static bool TrySetAutoHide(AutoHideSettings value, out string? error)
+    {
+        var previous = _autoHide ?? AutoHideSettings.Load(App.DataDir);
+        if (!value.Save(App.DataDir))
+        {
+            _autoHide = previous;
+            error = "保存自动隐藏设置失败（可能被占用或无写入权限），已回滚";
+            App.Log(error);
+            return false;
+        }
+        _autoHide = value;
+        error = null;
+        AutoHideChanged?.Invoke(value);
+        return true;
+    }
+    public static event Action<AutoHideSettings>? AutoHideChanged;
+
+    private readonly OcclusionDwellTracker _occlusionDwell = new(AutoHideGeometry.SmallWindowDwellMs);
+    private readonly DispatcherTimer _visDebounceTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
+    private readonly List<IntPtr> _winEventHooks = new();
+    private WinEventProc? _winEventProc;
+    private bool _winEventsHooked;
+    private bool _visHookedToSettings;
+    private HideReason _lastHideReason;
+
+    /// <summary>隔离测试注入：替代真实窗口/显示器/通知状态枚举。</summary>
+    internal Func<(MonitorSample IslandMon, Box CollapsedRect, WindowSample? Foreground, IReadOnlyList<WindowSample> Candidates, bool SplitCovers, int NotifyState, IReadOnlyDictionary<long, MonitorSample>? AllMonitors)>? SceneSamplerForTest { get; init; }
+    internal Func<long>? NowMsForTest { get; init; }
+
+    private long NowMs => NowMsForTest?.Invoke() ?? Environment.TickCount64;
 
     private const int DpiDebounceMs = 120;
     private readonly DispatcherTimer _dpiTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(DpiDebounceMs) };
@@ -73,7 +116,7 @@ public sealed partial class IslandWindow
         if (actual == _monitor) _dpiReanchored = false;
         else if (!_movingTo && !_dpiReanchored && _monitor != IntPtr.Zero)
         {
-            // WPF 按新 DPI 改尺寸时可能跨屏。保留前台跟随选定的锚点；回到锚点前只纠偏一次，避免回调来回挪窗口。
+            // WPF 按新 DPI 改尺寸时可能跨屏。保留锚点；回到锚点前只纠偏一次，避免回调来回挪窗口。
             _dpiReanchored = true;
             if (MoveForDpiTest is { } move) move(_monitor); else MoveTo(_monitor);
             (_, scale) = ReadDpiState();
@@ -93,8 +136,6 @@ public sealed partial class IslandWindow
             App.Log("热键 Ctrl+Alt+Q 被占用");
         ApplyAiHotkeys();
         _dpiScaleX = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        // 多屏不同 DPI 下 WPF 收到 WM_DPICHANGED 会按新 DPI 重设窗口物理尺寸，尺寸变化又可能跨屏再触发一轮。
-        // 高频重复事件一律合并：先记 pending，防抖窗口内只执行一次；处理期间再来的事件由收尾拍补一次，绝不排队堆积。
         DpiChanged += (_, _) => OnDpiChanged();
         if (!File.Exists(FullscreenListPath))
         {
@@ -109,10 +150,102 @@ public sealed partial class IslandWindow
             }
             catch { }
         }
+        _visDebounceTimer.Tick += (_, _) =>
+        {
+            _visDebounceTimer.Stop();
+            if (!_windowClosed) UpdateVisibility();
+        };
+        if (!_visHookedToSettings)
+        {
+            _visHookedToSettings = true;
+            AutoHideChanged += OnAutoHideSettingsChanged;
+        }
+        HookWinEvents();
+    }
+
+    private void OnAutoHideSettingsChanged(AutoHideSettings _)
+    {
+        if (_windowClosed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_windowClosed) return;
+            _occlusionDwell.Reset();
+            PlaceOnScreen();
+            UpdateVisibility();
+        });
+    }
+
+    private void CleanupScreenHooks()
+    {
+        _visDebounceTimer.Stop();
+        if (_visHookedToSettings)
+        {
+            _visHookedToSettings = false;
+            AutoHideChanged -= OnAutoHideSettingsChanged;
+        }
+        UnhookWinEvents();
+        BrightnessWatcher.Unregister(_powerNotify);
+        _powerNotify = IntPtr.Zero;
+    }
+
+    private void HookWinEvents()
+    {
+        if (_winEventsHooked || SnapshotMode) return;
+        _winEventsHooked = true;
+        _winEventProc = OnWinEvent;
+        const uint flags = 0x0000 /*WINEVENT_OUTOFCONTEXT*/ | 0x0002 /*WINEVENT_SKIPOWNPROCESS*/;
+        (uint min, uint max)[] ranges =
+        [
+            (0x0003 /*EVENT_SYSTEM_FOREGROUND*/, 0x0003),
+            (0x000B /*EVENT_SYSTEM_MOVESIZEEND*/, 0x000B),
+            (0x0016 /*EVENT_SYSTEM_MINIMIZESTART*/, 0x0017 /*EVENT_SYSTEM_MINIMIZEEND*/),
+            (0x800B /*EVENT_OBJECT_LOCATIONCHANGE*/, 0x800B),
+        ];
+        foreach (var (min, max) in ranges)
+        {
+            var hook = SetWinEventHook(min, max, IntPtr.Zero, _winEventProc, 0, 0, flags);
+            if (hook != IntPtr.Zero) _winEventHooks.Add(hook);
+        }
+    }
+
+    private void UnhookWinEvents()
+    {
+        foreach (var hook in _winEventHooks)
+        {
+            try { UnhookWinEvent(hook); } catch { }
+        }
+        _winEventHooks.Clear();
+        _winEventsHooked = false;
+        _winEventProc = null;
+    }
+
+    private void OnWinEvent(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (_windowClosed || SnapshotMode) return;
+        // LOCATIONCHANGE 仅关心顶层窗口自身，忽略子控件/光标移动避免 CPU 开销。
+        if (evt == 0x800B && (idObject != 0 /*OBJID_WINDOW*/ || idChild != 0 || hwnd == IntPtr.Zero)) return;
+        // 已有 60ms 拍子在排队时直接合并，连 P/Invoke 都不做。
+        if (_visDebounceTimer.IsEnabled && _visDebounceTimer.Interval <= TimeSpan.FromMilliseconds(60)) return;
+        if (evt == 0x800B && !IsWindowVisible(hwnd)) return;
+        ScheduleVisibilityCheck(60);
+    }
+
+    private void ScheduleVisibilityCheck(int delayMs)
+    {
+        if (_windowClosed || SnapshotMode) return;
+        var span = TimeSpan.FromMilliseconds(Math.Clamp(delayMs, 16, 1000));
+        if (_visDebounceTimer.IsEnabled && _visDebounceTimer.Interval <= span) return;
+        _visDebounceTimer.Stop();
+        _visDebounceTimer.Interval = span;
+        _visDebounceTimer.Start();
     }
 
     private void LoadLists()
     {
+        // 名单文件改动只需一秒内生效；高频位置事件触发时每 500ms 查一次时间戳，避免每次检查都碰文件系统（隔离测试不节流）。
+        var nowTick = Environment.TickCount64;
+        if (SceneSamplerForTest == null && _listsCheckedAt != long.MinValue && nowTick - _listsCheckedAt < 500) return;
+        _listsCheckedAt = nowTick;
         try
         {
             var t = File.GetLastWriteTime(FullscreenListPath);
@@ -135,91 +268,277 @@ public sealed partial class IslandWindow
         catch { }
     }
 
+    private bool CanWakeFromHidden(WakeSource source)
+    {
+        // 程序隐藏名单优先级高于场景唤醒（通知/音量/顶边/提示）；隐藏名单期间只允许显式热键走自己的通道。
+        if (_lastHideReason == HideReason.HideList && source != WakeSource.Hotkey) return false;
+        return AutoHideDecisionEngine.CanWake(AutoHide, _hidden, _manualHide, source);
+    }
+
     private void OnHotkey()
     {
         var fg = GetForegroundWindow();
-        if (_hidden && !_manualHide) { _override = fg; App.Log("热键：全屏中临时显示"); }
-        else { _manualHide = !_manualHide; _override = IntPtr.Zero; App.Log(_manualHide ? "热键：隐藏" : "热键：显示"); }
+        if (_hidden && !_manualHide)
+        {
+            _override = fg;
+            App.Log("热键：隐藏场景中临时显示");
+        }
+        else if (_override != IntPtr.Zero && _override == fg && !_manualHide)
+        {
+            // 临时呼出期间再次按热键：结束临时呼出（恢复隐藏判定）。
+            _override = IntPtr.Zero;
+            App.Log("热键：结束临时显示");
+        }
+        else
+        {
+            _manualHide = !_manualHide;
+            _override = IntPtr.Zero;
+            App.Log(_manualHide ? "热键：手动隐藏" : "热键：取消手动隐藏");
+        }
         UpdateVisibility();
     }
 
-    /// <summary>每秒一次：决定显示 / 隐藏，并跟随前台窗口换屏。</summary>
+    /// <summary>每秒一次兜底（另由 WinEventHook 短防抖触发）：决定显示 / 隐藏，并按设置跟随或固定显示器。</summary>
     public bool SnapshotMode { get; init; }
 
     private void UpdateVisibility()
     {
-        if (SnapshotMode) return;
-        var fg = GetForegroundWindow();
-        if (fg != _lastFg)
+        if (SnapshotMode && SceneSamplerForTest == null) return;
+        var settings = AutoHide;
+        var fg = SceneSamplerForTest == null ? GetForegroundWindow() : new IntPtr(SceneSamplerForTest().Foreground?.Handle ?? 0);
+        if (SceneSamplerForTest == null)
         {
-            _lastFg = fg;
-            if (fg != _override) _override = IntPtr.Zero;
-            Follow(fg);
+            var fgChanged = fg != _lastFg;
+            if (fgChanged)
+            {
+                _lastFg = fg;
+                if (fg != _override) _override = IntPtr.Zero;
+            }
+            // 前台窗口不变但被拖到另一块屏（跨屏拖动）时也要按实际落屏重算；Follow 内部对单屏/固定屏快速返回。
+            if (fgChanged || fg != IntPtr.Zero) Follow(fg);
         }
         LoadLists();
-        var proc = ProcName(fg);
-        var listed = proc.Length > 0 && Features.On(Features.HideList) && _hideList.Contains(proc)
-                     && (!Features.On(Features.HideOnlyCovering) || CoversIsland(fg));
-        bool hide;
-        if (_manualHide) hide = true;
-        else if (listed) hide = true;
-        else if (fg == _override && fg != IntPtr.Zero) hide = false;
-        else if (proc.Length > 0 && _showList.Contains(proc)) hide = false;
-        else hide = FullscreenOnMyScreen(fg);
-        if (_toolKind == ToolKind.Cue && !listed && !_manualHide) hide = false;
-        if (OsdActive) hide = false;   // 按音量键时总要看到反馈
+        var proc = SceneSamplerForTest == null ? ProcName(fg) : "";
+        var inHideList = proc.Length > 0 && Features.On(Features.HideList) && _hideList.Contains(proc)
+                         && (!Features.On(Features.HideOnlyCovering) || CoversIsland(fg));
+        var inShowList = proc.Length > 0 && _showList.Contains(proc);
+
+        SceneEvidence evidence;
+        bool dwellMet = false;
+        if (settings.Enabled)
+        {
+            evidence = CollectSceneEvidence(settings, fg);
+            int remainingDwell = 0;
+            dwellMet = _occlusionDwell.Update(
+                settings.HideOnSmallWindowOcclusion && evidence.SmallWindowOccludesCapsule,
+                evidence.OccludingWindowHandle,
+                NowMs, out remainingDwell);
+            if (remainingDwell > 0 && SceneSamplerForTest == null)
+                ScheduleVisibilityCheck(remainingDwell + 15);
+        }
+        else
+        {
+            // 场景自动隐藏关闭：不枚举窗口、不做遮挡 dwell；手动隐藏与程序名单照常生效。
+            _occlusionDwell.Reset();
+            evidence = default;
+        }
+
+        var decision = AutoHideDecisionEngine.Decide(
+            settings, _manualHide, inHideList, inShowList,
+            fg.ToInt64(), _override.ToInt64(), evidence, dwellMet);
+
+        if (decision.ClearOverride) _override = IntPtr.Zero;
+
+        bool hide = decision.ShouldHide;
+        bool sceneHide = decision.Reason == HideReason.Scene;
+        var now = DateTime.Now;
+        if (_noticeWakeUntil != DateTime.MinValue)
+        {
+            // 通知唤醒只在“当前仍处于隐藏场景 + 当前设置允许通知唤醒 + 非严格 + 非手动隐藏”时有效；
+            // 场景结束、切到严格模式/关闭通知唤醒或手动隐藏都必须立即结束过期唤醒，避免下次进入全屏被旧时间窗放行。
+            var wakeAllowed = sceneHide && !_manualHide
+                              && AutoHideDecisionEngine.CanWake(settings, isHidden: true, manualHide: false, WakeSource.Notification);
+            if (now >= _noticeWakeUntil || !wakeAllowed) _noticeWakeUntil = DateTime.MinValue;
+            else if (hide) hide = false;
+        }
+        // 严格模式切入隐藏时：绝不允许旧的音量/亮度/锁键浮窗或提词器阻止隐藏。
+        bool strictEntering = hide && settings.Mode == AutoHideMode.Strict;
+        if (_toolKind == ToolKind.Cue && !inHideList && !_manualHide && !strictEntering) hide = false;
+        if (OsdActive && sceneHide && !strictEntering
+            && AutoHideDecisionEngine.CanWake(settings, isHidden: true, manualHide: _manualHide,
+                _osd == OsdKind.Brightness ? WakeSource.BrightnessOsd : _osd == OsdKind.Lock ? WakeSource.LockOsd : WakeSource.VolumeOsd))
+            hide = false;
+        if (strictEntering && OsdActive)
+        {
+            _osdTimer?.Stop();
+            _osd = OsdKind.None;
+            _osdFill = null;
+            RebuildCompact();
+            if (_mode == Mode.Compact) SetMode(DesiredRestMode());
+        }
 #if DEBUG
         if (Perf.ForceShow && !_manualHide) hide = false;   // 调试版量内存：前台全屏也不藏，量的是岛露出来时的真实占用
 #endif
-        if (DateTime.Now < _benchShowUntil && !_manualHide) hide = false;   // 本机测速期间：全屏程序在前台也让岛露出来，量的才是真实画面
-        if (_edgeShow && (_mode == Mode.Expanded || _animating) && !_manualHide) hide = false;   // 顶边呼出的岛展开期间不藏
+        if (DateTime.Now < _benchShowUntil && !_manualHide) hide = false;   // 本机测速期间：全屏程序在前台也让岛露出来
+        var edgeAllowed = _edgeShow && (_mode == Mode.Expanded || _animating) && sceneHide && !_manualHide
+                          && AutoHideDecisionEngine.CanWake(settings, isHidden: true, manualHide: false, WakeSource.EdgeHover);
+        if (edgeAllowed) hide = false;
         else _edgeShow = false;
+
+        _lastHideReason = decision.Reason;
         if (hide != _hidden)
         {
             _hidden = hide;
             if (hide) HideShadowSurface();
-            // 显示 / 隐藏切换不频繁（换前台程序才会变），记下来方便查「岛怎么不见了」
-            App.Log((hide ? $"岛隐藏：前台 {(proc.Length > 0 ? proc : "?")}{(_manualHide ? "（手动）" : listed ? "（hide 名单）" : "（全屏）")}" : $"岛显示：前台 {(proc.Length > 0 ? proc : "?")}")
-                + $" · {Native.Describe(fg)}");
+            if (SceneSamplerForTest == null)
+            {
+                var why = decision.Reason switch
+                {
+                    HideReason.Manual => "手动",
+                    HideReason.HideList => "hide 名单",
+                    HideReason.Scene => settings.Mode.ToString(),
+                    _ => "显示",
+                };
+                App.Log((hide ? $"岛隐藏：前台 {(proc.Length > 0 ? proc : "?")}" : $"岛显示：前台 {(proc.Length > 0 ? proc : "?")}")
+                    + $"（{why}） · {Native.Describe(fg)}");
+            }
             _show.Target = hide ? 0 : 1;
             if (hide && _mode == Mode.Expanded && (!_pinned || _toolSheet != null)) SetMode(DesiredRestMode());
             Kick();
         }
     }
 
+    private SceneEvidence CollectSceneEvidence(AutoHideSettings settings, IntPtr fg)
+    {
+        if (SceneSamplerForTest != null)
+        {
+            var s = SceneSamplerForTest();
+            return AutoHideGeometry.EvaluateWindows(s.IslandMon, s.CollapsedRect, s.Foreground, s.Candidates, s.SplitCovers, s.NotifyState, s.AllMonitors);
+        }
+
+        int notifyState = SHQueryUserNotificationState(out var st) == 0 ? st : 0;
+        var monitor = MonitorFromWindow(_hwnd, 2);
+        var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+        if (monitor == IntPtr.Zero || !Native.GetMonitorInfo(monitor, ref info))
+            return new SceneEvidence(false, false, false, false, false, notifyState is 3 or 4, notifyState, false);
+
+        var monSample = new MonitorSample(
+            monitor.ToInt64(),
+            "",
+            new Box(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom),
+            new Box(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom));
+
+        var collapsedRect = GetCollapsedAnchorRectPx(monSample);
+        var monitors = EnumMonitorSamples();
+        var allMonDict = monitors.ToDictionary(m => m.Handle);
+
+        WindowSample? fgSample = fg != IntPtr.Zero && fg != _hwnd ? ReadWindowSample(fg) : null;
+        bool splitCovers = settings.HideOnSplit && fg != IntPtr.Zero && fg != _hwnd && _split.Covers(fg, monitor);
+
+        var candidates = new List<WindowSample>();
+        bool needEnum = settings.HideOnMaximized || settings.HideOnNearFullscreen || settings.HideOnSmallWindowOcclusion
+                        || settings.Scope == AutoHideScope.AnyScreen
+                        || notifyState is 3 or 4;
+        if (needEnum)
+        {
+            var selfPid = (uint)Environment.ProcessId;
+            EnumWindows((h, _) =>
+            {
+                if (h == _hwnd || h == fg) return true;
+                var ws = ReadWindowSample(h, selfPid);
+                if (ws is { } valid && !AutoHideGeometry.IsExcluded(valid))
+                {
+                    if (settings.Scope == AutoHideScope.AnyScreen || valid.MonitorHandle == monSample.Handle)
+                        candidates.Add(valid);
+                }
+                return candidates.Count < 64;
+            }, IntPtr.Zero);
+        }
+
+        return AutoHideGeometry.EvaluateWindows(monSample, collapsedRect, fgSample, candidates, splitCovers, notifyState, allMonDict);
+    }
+
+    private WindowSample? ReadWindowSample(IntPtr h, uint selfPid = 0)
+    {
+        if (h == IntPtr.Zero) return null;
+        if (selfPid == 0) selfPid = (uint)Environment.ProcessId;
+        GetWindowThreadProcessId(h, out var pid);
+        bool isSelf = h == _hwnd || pid == selfPid;
+        bool visible = IsWindowVisible(h);
+        bool iconic = IsIconic(h);
+        bool cloaked = DwmGetWindowAttribute(h, 14 /*DWMWA_CLOAKED*/, out int c, 4) == 0 && c != 0;
+        var clsSb = new StringBuilder(64);
+        GetClassName(h, clsSb, clsSb.Capacity);
+        if (!Native.GetWindowRect(h, out var r)) return null;
+        Box? vis = DwmGetWindowAttribute(h, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, out Native.RECT d, Marshal.SizeOf<Native.RECT>()) == 0
+            ? new Box(d.Left, d.Top, d.Right, d.Bottom)
+            : null;
+        bool zoomed = Native.IsZoomed(h);
+        bool captioned = ((long)Native.GetWindowLongPtr(h, -16) & 0x00C00000) == 0x00C00000;
+        var mon = MonitorFromWindow(h, 2);
+        return new WindowSample(
+            h.ToInt64(), pid,
+            new Box(r.Left, r.Top, r.Right, r.Bottom),
+            vis, clsSb.ToString(), visible, iconic, cloaked, zoomed, captioned, isSelf, mon.ToInt64());
+    }
+
+    private Box GetCollapsedAnchorRectPx(MonitorSample mon)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double capW = Minimal && ActiveDock == DockSide.Top ? 44 : ActiveDock == DockSide.Top ? IdleBaseW : 40;
+        double capH = Minimal && ActiveDock == DockSide.Top ? 5 : ActiveDock == DockSide.Top ? IdleH : 96;
+        return AutoHideGeometry.CollapsedCapsuleRectPx(
+            mon, dpi, ActiveDock != DockSide.Top, ActiveDock == DockSide.Right, capW, capH, TopGap);
+    }
+
+    internal static List<MonitorSample> EnumMonitorSamples()
+    {
+        var list = new List<MonitorSample>();
+        try
+        {
+            foreach (var s in System.Windows.Forms.Screen.AllScreens)
+            {
+                var pt = new POINT { X = s.Bounds.Left + s.Bounds.Width / 2, Y = s.Bounds.Top + s.Bounds.Height / 2 };
+                var hMon = MonitorFromPoint(pt, 2);
+                list.Add(new MonitorSample(
+                    hMon.ToInt64(),
+                    s.DeviceName,
+                    new Box(s.Bounds.Left, s.Bounds.Top, s.Bounds.Right, s.Bounds.Bottom),
+                    new Box(s.WorkingArea.Left, s.WorkingArea.Top, s.WorkingArea.Right, s.WorkingArea.Bottom),
+                    s.Primary));
+            }
+        }
+        catch { }
+        return list;
+    }
+
     private DateTime _benchShowUntil = DateTime.MinValue;
 
     /// <summary>
-    /// 前台窗口有没有盖到岛（「只在挡住岛时才藏」用）：按窗口实际可见边框（DWM 扩展边框，不含阴影）和岛此刻的胶囊位置比；
-    /// 最小化、读不到边框时按「盖住」算，退回原来的规则，宁可藏也不挡人。
+    /// 前台窗口有没有盖到岛（「只在挡住岛时才藏」用）：按窗口实际可见边框与收起态固定胶囊区域比（物理像素）。
+    /// 最小化不算；读不到边框时按「盖住」算，退回原来的规则。
     /// </summary>
     private bool CoversIsland(IntPtr fg)
     {
         if (fg == IntPtr.Zero || IsIconic(fg)) return false;
-        if (DwmGetWindowAttribute(fg, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, out var r, Marshal.SizeOf<Native.RECT>()) != 0 && !Native.GetWindowRect(fg, out r)) return true;
-        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
-        var (pl, pt) = Origin(_w.Target, _h.Target);
-        var l = (int)Math.Round((Left + pl) * dpi.DpiScaleX); var t = (int)Math.Round((Top + pt) * dpi.DpiScaleY);
-        var rr = (int)Math.Round((Left + pl + _w.Target) * dpi.DpiScaleX); var b = (int)Math.Round((Top + pt + _h.Target) * dpi.DpiScaleY);
-        return r.Left < rr && r.Right > l && r.Top < b && r.Bottom > t;
+        if (DwmGetWindowAttribute(fg, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, out Native.RECT r, Marshal.SizeOf<Native.RECT>()) != 0 && !Native.GetWindowRect(fg, out r)) return true;
+        var monitor = MonitorFromWindow(_hwnd, 2);
+        var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+        if (monitor == IntPtr.Zero || !Native.GetMonitorInfo(monitor, ref info)) return true;
+        var monSample = new MonitorSample(monitor.ToInt64(), "",
+            new Box(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom),
+            new Box(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom));
+        var cap = GetCollapsedAnchorRectPx(monSample);
+        return AutoHideGeometry.IntersectionArea(new Box(r.Left, r.Top, r.Right, r.Bottom), cap) > 0;
     }
 
     private readonly WorkAreaSplit _split = new();
 
-    private bool FullscreenOnMyScreen(IntPtr fg)
-    {
-        if (SHQueryUserNotificationState(out var st) == 0 && st is 3 or 4) return true;   // D3D 独占全屏 / 演示模式
-        if (fg == IntPtr.Zero || fg == _hwnd) return false;
-        // 插拔或更换分辨率后，旧显示器句柄可能失效。单窗区分普通最大化与全屏，分屏则只看同一块屏的工作区。
-        var monitor = MonitorFromWindow(_hwnd, 2);
-        if (monitor != MonitorFromWindow(fg, 2)) return false;
-        return Native.IsFullscreen(fg, forIsland: true) || _split.Covers(fg, monitor);
-    }
-
     private void Follow(IntPtr fg)
     {
+        if (AutoHide.Placement == DisplayPlacementMode.FixedMonitor) return;
         if (fg == IntPtr.Zero || fg == _hwnd || GetSystemMetrics(80 /*SM_CMONITORS*/) < 2) return;
-        var cls = new System.Text.StringBuilder(64);
+        var cls = new StringBuilder(64);
         GetClassName(fg, cls, cls.Capacity);
         if (cls.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW" or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland") return;
         var mon = MonitorFromWindow(fg, 2);
@@ -231,21 +550,30 @@ public sealed partial class IslandWindow
     private void PlaceOnScreen()
     {
         if (SnapshotMode) return;
+        var settings = AutoHide;
+        if (settings.Placement == DisplayPlacementMode.FixedMonitor)
+        {
+            var monitors = EnumMonitorSamples();
+            var picked = AutoHideGeometry.ResolveMonitor(monitors, settings.Placement, settings.FixedMonitorName, _monitor.ToInt64());
+            if (picked is { } p && p.Handle != 0)
+            {
+                MoveTo(new IntPtr(p.Handle));
+                return;
+            }
+        }
         var mon = _monitor;
-        // 显示器拔掉 / 重新排列后旧的句柄会失效：失效就回主屏，不然岛会留在一块已经不存在的屏上
+        // 显示器拔掉 / 重新排列后旧的句柄会失效：失效就回主屏
         var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
         if (mon == IntPtr.Zero || GetSystemMetrics(80) < 2 || !Native.GetMonitorInfo(mon, ref info)) mon = MonitorFromPoint(new POINT(), 1 /*PRIMARY*/);
         MoveTo(mon);
     }
 
     // ───────────── 置顶守护 ─────────────
-    // 别的程序（全屏游戏切换、某些启动器、Electron 窗口）可能把岛的 WS_EX_TOPMOST 摘掉，岛就沉到普通窗口后面去了。
-    // 每 2 秒看一眼这个位，掉了才补回（不去和截图工具这类同样置顶的窗口抢层级）；展开 / 偷看时主动顶到置顶层最上面。
     private int _topLost;
     private void GuardTopmost()
     {
         if (_hwnd == IntPtr.Zero || SnapshotMode) return;
-        _sys?.Below(); // 系统模糊底板：别的置顶窗口插到岛和底板之间时压回来（已经紧贴就什么都不做）
+        _sys?.Below();
         if (((long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE) & 0x8 /*WS_EX_TOPMOST*/) != 0) return;
         _topLost++;
         if (_topLost <= 3 || _topLost % 50 == 0) App.Log($"置顶被别的程序摘掉了，补回（第 {_topLost} 次）");
@@ -272,8 +600,6 @@ public sealed partial class IslandWindow
     }
 
     // ───────────── OLED 防烧屏（默认关） ─────────────
-    // 岛常驻屏幕顶部同一位置，OLED 屏久了会留影。打开后每 3 分钟在 0 → 1 → 2 → 1 → 0 → -1 → -2 → -1 像素间挪一格，
-    // 只在收起且静止时挪（不打断动画和悬停）。参考小糖岛仔（MIT）的像素位移。
     private static readonly int[] OledCycle = [0, 1, 2, 1, 0, -1, -2, -1];
     private int _oledStep, _oledOffset;
 
@@ -305,12 +631,10 @@ public sealed partial class IslandWindow
         }
         else
         {
-            // 侧边：窗口贴住屏幕左 / 右边（任务栏在那一侧时贴工作区），竖直居中在工作区里；OLED 位移改成上下挪
             var heightPx = (int)Math.Round(WinH * dx / 96.0);
             x = ActiveDock == DockSide.Left ? w.Left : w.Right - widthPx;
             y = w.Top + (w.Bottom - w.Top - heightPx) / 2 + shift;
         }
-        // 目标屏没变、算出的落点就是当前位置：跳过 SetWindowPos，避免无谓的位置写入把窗口推过 DPI 边界又拉回来。
         if (mon == _monitor && Native.GetWindowRect(_hwnd, out var cur) && cur.Left == x && cur.Top == y) return;
         if (mon != _monitor) _dpiReanchored = false;
         _monitor = mon;
@@ -333,22 +657,29 @@ public sealed partial class IslandWindow
             n = process.ProcessName;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        { return ""; } // Never cache a transient lookup failure.
+        { return ""; }
         if (_procNames.Count >= 200) _procNames.Clear();
         return _procNames[(pid, h)] = n;
     }
 
+    private delegate void WinEventProc(IntPtr hWinEventHook, uint evt, IntPtr hwnd, int idObject, int idChild, uint idEventThread, uint dwmsEventTime);
+    private delegate bool EnumProc(IntPtr h, IntPtr l);
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventProc pfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT p, uint flags);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dx, out uint dy);
     [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out Native.RECT value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
 }

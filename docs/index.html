@@ -12,7 +12,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="preload" href="assets/fonts/ArchivoBlack-subset.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="styles.css?v=5.3.1">
+<link rel="stylesheet" href="styles.css?v=5.3.2">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -20,7 +20,7 @@
   "name": "Qisland",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "Windows 10, Windows 11",
-  "softwareVersion": "5.3.1",
+  "softwareVersion": "5.3.2",
   "license": "https://opensource.org/licenses/MIT",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
   "downloadUrl": "https://github.com/Qiuizi/Qisland/releases/latest",
@@ -130,7 +130,7 @@
     <div class="hero-foot">
       <div class="lead-col">
         <p class="lead">面向 Windows 开发者与学生的轻量原生灵动岛。平时只是时钟；AI 命令审批、额度、验证码、歌词、作业截止，抬眼就看到。</p>
-        <p class="kicker"><span class="tag tag-ink">5.3.1</span><span class="tag">Windows 10 / 11</span><span class="tag">原生 .NET 8 · 可选自带运行时</span><span class="tag">开源 · MIT</span></p>
+        <p class="kicker"><span class="tag tag-ink">5.3.2</span><span class="tag">Windows 10 / 11</span><span class="tag">原生 .NET 8 · 可选自带运行时</span><span class="tag">开源 · MIT</span></p>
       </div>
       <div class="cta">
         <a class="btn btn-ink btn-lg" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
@@ -656,24 +656,24 @@
     <div class="dl-grid">
       <h2 id="d-title" class="mega">抬眼，<br>就知道。</h2>
       <ol class="steps">
-        <li><span class="lat">1</span><div><h3>下载</h3><p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-full-x64.zip">便携完整版</a>自带 .NET 8 桌面运行时；已安装运行时的用户可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-win-x64.zip">便携小包</a>。喜欢安装向导，可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-Setup.exe">安装程序</a>。</p></div></li>
+        <li><span class="lat">1</span><div><h3>下载</h3><p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-full-x64.zip">便携完整版</a>自带 .NET 8 桌面运行时；已安装运行时的用户可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-win-x64.zip">便携小包</a>。喜欢安装向导，可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-Setup.exe">安装程序</a>；需要程序旁 PortableData 配置隔离的用户可选<a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-portable-x64.zip">独立便携版</a>（需 .NET 8 桌面运行时，不参与自动更新）。</p></div></li>
         <li><span class="lat">2</span><div><h3>解压或安装</h3><p>便携版解压到有写权限的目录；安装程序未签名，使用前请核对 SHA-256。</p></div></li>
         <li><span class="lat">3</span><div><h3>运行</h3><p>启动 <code>Qisland.exe</code>。若便携小包提示缺少 <a class="inline-link" href="https://dotnet.microsoft.com/download/dotnet/8.0" target="_blank" rel="noopener noreferrer">.NET 8 桌面运行时</a>，安装运行时，或换便携完整版。</p></div></li>
       </ol>
     </div>
     <ul class="steps release-summary" aria-label="当前版本">
       <li><div>
-        <h3>5.3.1 · 修复授权卡顿与误隐藏</h3>
-        <p>WorkBuddy 授权后，岛不再卡着等结果。连接账号只核对状态，不会替你签到。</p>
-        <p>自动隐藏任务栏时，普通窗口最大化也能看见岛。无边框全屏或分屏铺满时，它仍会让开。文件架减少重复刷新，更新前多做一步校验。</p>
-        <p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1">完整更新说明</a> · <a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt">SHA-256 校验值</a></p>
+        <h3>5.3.2 · 内存与剪贴板、便携自启与自动隐藏范围</h3>
+        <p>剪贴板 4K 图片队列与清空竞态更稳：清空后旧读取失效、不可用条目不残留，过期回写不覆盖新内容。</p>
+        <p>独立便携版新增默认关闭的登录自启，冲突或损坏时显示待核实并阻止自动启动；自动隐藏保留兼容模式默认值，可选智能/严格策略并保留手动隐藏、名单、热键优先级与多屏设置。</p>
+        <p><a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/tag/v5.3.2">完整更新说明</a> · <a class="inline-link" href="https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/SHA256SUMS-5.3.2.txt">SHA-256 校验值</a></p>
       </div></li>
     </ul>
     <div class="cta">
       <a class="btn btn-ink btn-xl" href="https://github.com/Qiuizi/Qisland/releases/latest">下载最新版本</a>
       <a class="btn btn-line btn-lg" href="https://github.com/Qiuizi/Qisland/releases">全部版本</a>
     </div>
-    <p class="fine">5.3.1 · Windows 10 / 11（x64） · MIT 许可，开源免费</p>
+    <p class="fine">5.3.2 · Windows 10 / 11（x64） · MIT 许可，开源免费</p>
   </div>
 </section>
 </main>
@@ -682,7 +682,7 @@
   <img src="assets/logo-light.svg" alt="Qisland" width="135" height="30">
   <p>该知道的，抬眼就知道。</p>
   <p class="credit">基于 <a href="https://github.com/JudeKwong/WinIslands">WinIslands</a> 起步 · 动效与组件思路致谢 <a href="https://github.com/Renly1994/xiaotang-daozai">岛仔</a></p>
-  <p class="credit">5.3.1 · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="https://github.com/Qiuizi/Qisland/blob/main/README_EN.md">English</a></p>
+  <p class="credit">5.3.2 · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="https://github.com/Qiuizi/Qisland/blob/main/README_EN.md">English</a></p>
 </footer>
 
 <script src="app.js" defer></script>

@@ -6,7 +6,7 @@
 
 **面向 Windows 开发者与学生的轻量原生灵动岛。该知道的，抬眼就知道。**
 
-![version](https://img.shields.io/badge/version-5.3.1-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.3.2-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -22,13 +22,13 @@
 Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准命令、AI 额度快用完、验证码到了、鼠标没电了、作业快截止了，都在这里抬眼就看到；平时只显示时间，有事才展开，事情过去就收回去。原生 .NET 8 / WPF，不带浏览器内核，依赖运行时的便携小包约 10 MB，全部在本机运行。
 
 
-## 5.3.1 更新
+## 5.3.2 更新
 
-- **WorkBuddy 授权**：修复登录成功后岛可能卡住的问题。绑定只核对状态，不代为签到；取消或切换模式时及时停止核对。
-- **窗口最大化**：自动隐藏任务栏时，普通带标题栏的最大化窗口不再让岛消失。无边框全屏和同屏分窗铺满时仍自动让开。
-- **文件架与更新**：限制缩略图缓存，减少重复刷新。更新前核对版本、运行时类型和主程序文件，避免选错包。
+- **内存与剪贴板稳定性**：4K 图片编码队列限制为至多 1 个编码中 + 1 个等待，缓存受限；低内存暂停后丢弃不可用条目并允许同图重试；清空历史会让排队中或延时中的旧剪贴板读取失效，旧结果不会复活，过期回写不会覆盖新复制内容。减少空闲与动画结束后的资源占用，但不宣称已杜绝所有内存泄漏。
+- **便携版登录自启（仅独立便携版）**：可在启动文件夹创建指向当前副本的快捷方式，默认关闭。校验配置与实例标识一致性，冲突或损坏时显示“状态待核实”并阻止自动启动；修复路径前重新核实入口，失败时只按已核实快照回滚，不覆盖其他副本或安装版启动项。
+- **扩大自动隐藏范围**：沿用兼容模式默认值（分屏避让，不默认隐藏最大化/近全屏/局部遮挡）；可选智能或严格模式，支持最大化、近全屏、小窗遮挡、顶边呼出、音量/亮度/锁屏提示与通知唤醒控制，保留手动隐藏、程序名单、热键优先级和多屏设置。严格模式禁止意外唤醒。
 
-[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1) · [SHA-256 校验值](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/SHA256SUMS-5.3.1.txt)
+[完整更新说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.2) · [SHA-256 校验值](https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/SHA256SUMS-5.3.2.txt)
 
 ## 亮点
 
@@ -117,15 +117,16 @@ Qisland 把屏幕顶上的一颗胶囊变成你的状态栏：Agent 要你批准
 
 ## 安装
 
-需要 Windows 10 或 11（x64）。在 [最新 Release](https://github.com/Qiuizi/Qisland/releases/latest) 里三选一：
+需要 Windows 10 或 11（x64）。在 [最新 Release](https://github.com/Qiuizi/Qisland/releases/latest) 里选择：
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| [Qisland-5.3.1-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
-| [Qisland-5.3.1-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小 |
-| [Qisland-5.3.1-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.3.1/Qisland-5.3.1-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
+| [Qisland-5.3.2-full-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-full-x64.zip) | 大多数人 | 自带 .NET 8 桌面运行时，解压后直接运行 `Qisland.exe` |
+| [Qisland-5.3.2-win-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-win-x64.zip) | 已装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 不捆绑运行时，体积较小；官方自动更新使用此包 |
+| [Qisland-5.3.2-Setup.exe](https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-Setup.exe) | 想用安装向导的 | 自带桌面运行时，无需管理员权限，默认装到 `%LOCALAPPDATA%\Programs\Qisland` |
+| [Qisland-5.3.2-portable-x64.zip](https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/Qisland-5.3.2-portable-x64.zip) | 需要配置隔离的独立便携版 | 需要 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0)，解压到有写权限的目录；配置与数据在同目录的 `PortableData` 中，不参与官方自动更新 |
 
-ZIP 解压到有写权限的文件夹，运行 `Qisland.exe`。从 5.2.3 或 5.3.0 手动升级，建议先退出旧版，解压到新目录并保留旧目录。官方 ZIP 沿用常规数据目录，不是配置隔离包。两个 ZIP 已通过 Windows 11 x64 回归；Setup 未签名、未实装，岛内升级未完成端到端验收。详见[发布说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.1)。
+ZIP 解压到有写权限的文件夹，运行 `Qisland.exe`。从 5.3.1 或更早版本手动升级，建议先退出旧版，解压到新目录并保留旧目录。官方 `win-x64` / `full-x64` ZIP 沿用常规数据目录；只有 `portable-x64.zip` 使用程序旁的 `PortableData` 隔离配置与数据。独立便携版的“登录 Windows 后启动”默认关闭，只在启动文件夹维护当前副本自己的快捷方式，不接管安装版的启动项；常规安装版沿用原有启动行为。两个官方 ZIP 已通过 Windows 11 x64 回归；Setup 未签名、未实装，岛内升级未完成端到端验收。详见[发布说明](https://github.com/Qiuizi/Qisland/releases/tag/v5.3.2)。
 
 - Codex 审批：在「设置 → 接入其他软件 → Codex」开启「在岛上批准 Codex 请求」，或运行 `scripts\install-codex-hooks.ps1`。
 - DeepSeek Harness：装上 [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge)，见 [docs/deepseek-harness.md](docs/deepseek-harness.md)。

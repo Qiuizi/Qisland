@@ -72,6 +72,7 @@ internal static class Program
             Run("Updater command size", PatchTests.CommandSize);
             return _failed == 0 ? 0 : 1;
         }
+        if (args is ["--task-531"]) return Task531Tests.RunAll();
         if (args is ["--workbuddy-safety"]) return WorkBuddyBindingTests.Safety();
         if (args is ["--workbuddy-bind-ui"]) return WorkBuddyBindingTests.Run(full: false);
         if (args is ["--workbuddy-bind-lifecycle"]) return WorkBuddyBindingTests.Run(full: true);
@@ -367,8 +368,14 @@ internal static class Program
                 for (var i = 0; i < 50; i++) { scale = dpiAt(i); onDpiChanged(); }
                 Assert(sources.Count == 0 && frames == 0 && moves.Count == 0,
                     "防抖回调执行前没有重建、应用帧或移动");
-                // 留出两拍，覆盖纠偏导致的追加 DPI 事件。
-                WaitWithPump(Task.Delay(330));
+                // 等到合并处理真正收敛（覆盖纠偏导致的追加 DPI 事件）；等待状态而不是固定墙钟，避免整套运行时调度延迟造成假失败。
+                var settleDeadline = Environment.TickCount64 + 5000;
+                while (Environment.TickCount64 < settleDeadline &&
+                       (Field("_dpiPending") is not false || Field("_dpiHandling") is not false ||
+                        Field("_dpiDebounce") is not false || ((DispatcherTimer)Field("_dpiTimer")!).IsEnabled))
+                {
+                    WaitWithPump(Task.Delay(25));
+                }
                 Assert(sources.Count == expectedRebuilds && sources.All(source => source == "dpi") &&
                     ReferenceEquals(before, Field("_expStack")) == (expectedRebuilds == 0), $"DPI 重建应为 {expectedRebuilds} 次，实际 {sources.Count} 次");
                 Assert(frames == expectedFrames, $"DPI ApplyFrame 应为 {expectedFrames} 次，实际 {frames} 次");

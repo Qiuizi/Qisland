@@ -18,7 +18,7 @@ public sealed partial class IslandWindow
 {
     /// <summary>Image 是显示用的小缩略图；Full 是原图的 PNG 字节（后台压缩，复制回去时才解码）；Sig 用来判断连着复制的是不是同一张。</summary>
     private sealed record ClipItem(string Text, string[]? Files, DateTime At, System.Windows.Media.Imaging.BitmapSource? Image = null, bool Pinned = false,
-        Task<byte[]?>? Full = null, ulong Sig = 0);
+        Task<byte[]?>? Full = null, ulong Sig = 0, long EncodeId = 0);
     // 置顶的文字：用户主动钉住才落盘，DPAPI 加密（只有本机本用户能解开）
     private ClipPins? _pins;
     private static string PinFile => Path.Combine(App.DataDir, "clip-pins.dat");
@@ -44,24 +44,126 @@ public sealed partial class IslandWindow
     private readonly Dictionary<ClipItem, string> _translated = new();
     private readonly HashSet<ClipItem> _translating = new();
     private readonly List<ClipItem> _clips = new();
+    private readonly ClipEncodeQueue _clipEncodeQueue = new(ClipImageBudget.MaxPngCacheBytes);
+    private readonly Dictionary<long, (System.Windows.Media.Imaging.BitmapSource Image, TaskCompletionSource<byte[]?> Tcs)> _pendingClipEncodes = new();
+    private readonly object _clipEncodeGate = new();
+    private long _clipGeneration;
+    private long _copyBackSeq;
     private string? _selfCopy;
+    internal Action<System.Windows.Media.Imaging.BitmapSource>? SetClipboardImageForTest { get; set; }
+    /// <summary>隔离测试用：替换 ReadClipboard 的剪贴板数据源；默认 null 时走真实系统剪贴板。</summary>
+    internal Func<System.Windows.DataObject?>? ClipboardDataForTest { get; set; }
     private DateTime _copiedFlash = DateTime.MinValue;
-    // 图片很占内存（4K 截图解码后 ≈ 33 MB，以前三张原图常驻、显示时还要整张传进显卡）：现在只留缩略图 + PNG 字节，
-    // 截图类图片压完通常几百 KB 到几 MB。最多留 3 张，超过 1600 万像素的不进历史
-    private const int MaxClipImages = 3;
-    private const long MaxClipPixels = 16_000_000;
+    // 图片很占内存（4K 截图解码后 ≈ 33 MB）：先预检尺寸与字节数再取图，只留缩略图 + 受限 PNG 字节（合计 ≤ 64 MiB）。
+    // 最多留 3 张，超过 1600 万像素或无法安全预检的大图跳过历史，保留系统剪贴板原图。
+    private const int MaxClipImages = ClipImageBudget.MaxClipImages;
+    private const long MaxClipPixels = ClipImageBudget.MaxClipPixels;
+
+    internal (int Encoding, int Pending, long PngBytes) ClipImageTaskStats() =>
+        (_clipEncodeQueue.InFlightCount, _clipEncodeQueue.PendingCount, _clipEncodeQueue.TotalPngBytes);
 
     private void SetupClipboard()
     {
+        PerfGuard.ImageTaskStatsProvider = ClipImageTaskStats;
         if (SnapshotMode) return;
         if (!AddClipboardFormatListener(_hwnd)) App.Log("剪贴板监听失败");
+        else _clipListenerAdded = true;
+    }
+
+    private void RemoveClipListener()
+    {
+        if (!_clipListenerAdded) return;
+        _clipListenerAdded = false;
+        try { RemoveClipboardFormatListener(_hwnd); } catch { }
+    }
+    private bool _clipListenerAdded;
+
+    private void RemoveClipItem(ClipItem item)
+    {
+        _clips.Remove(item);
+        _translated.Remove(item);
+        _translating.Remove(item);
+        if (item.EncodeId != 0)
+        {
+            TaskCompletionSource<byte[]?>? pendingTcs = null;
+            lock (_clipEncodeGate)
+            {
+                _clipEncodeQueue.Remove(item.EncodeId);
+                if (_pendingClipEncodes.Remove(item.EncodeId, out var pending))
+                    pendingTcs = pending.Tcs;
+            }
+            pendingTcs?.TrySetResult(null);
+        }
+    }
+
+    private void ClearClips()
+    {
+        Interlocked.Increment(ref _clipGeneration);
+        Interlocked.Increment(ref _copyBackSeq);
+        // 让清空前已经排队或仍在 80ms 延时中的剪贴板读取立即失效，清空后的新事件照常使用新代号。
+        Interlocked.Increment(ref _clipUpdate);
+        _clips.Clear();
+        _translated.Clear();
+        _translating.Clear();
+        List<TaskCompletionSource<byte[]?>> toCancel;
+        lock (_clipEncodeGate)
+        {
+            _clipEncodeQueue.ClearAll();
+            toCancel = _pendingClipEncodes.Values.Select(p => p.Tcs).ToList();
+            _pendingClipEncodes.Clear();
+        }
+        foreach (var tcs in toCancel) tcs.TrySetResult(null);
+    }
+
+    /// <summary>先读取 DIB/PNG 头部进行尺寸和字节数预检；无法安全预检时返回 false 以跳过历史。</summary>
+    internal static ClipImageBudget.PrecheckResult PrecheckClipboardBitmap(IDataObject data)
+    {
+        try
+        {
+            if (data.GetDataPresent("PNG") && data.GetData("PNG") is Stream pngStream)
+            {
+                if (!pngStream.CanSeek)
+                    return new ClipImageBudget.PrecheckResult(false, 0, 0, "png-non-seekable");
+                long len = pngStream.Length;
+                pngStream.Position = 0;
+                var hdr = new byte[24];
+                int read = ReadHeaderBytes(pngStream, hdr);
+                return ClipImageBudget.PrecheckPng(hdr.AsSpan(0, read), len, MaxClipPixels);
+            }
+            if (data.GetDataPresent(DataFormats.Dib) && data.GetData(DataFormats.Dib) is Stream dibStream)
+            {
+                if (!dibStream.CanSeek)
+                    return new ClipImageBudget.PrecheckResult(false, 0, 0, "dib-non-seekable");
+                long len = dibStream.Length;
+                dibStream.Position = 0;
+                var hdr = new byte[40];
+                int read = ReadHeaderBytes(dibStream, hdr);
+                return ClipImageBudget.PrecheckDib(hdr.AsSpan(0, read), len, MaxClipPixels);
+            }
+        }
+        catch { return new ClipImageBudget.PrecheckResult(false, 0, 0, "precheck-error"); }
+        return new ClipImageBudget.PrecheckResult(false, 0, 0, "cannot-safely-precheck");
+    }
+
+    private static int ReadHeaderBytes(Stream stream, byte[] buffer)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int n = stream.Read(buffer, total, buffer.Length - total);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
     }
 
     private int _clipUpdate;
 
     private void OnClipboardUpdate()
     {
-        int generation = ++_clipUpdate;
+        // 剪贴板刚刚发生变化（用户复制了新内容）：尚未完成的旧图片回写立即过期，不能覆盖新内容。
+        InvalidatePendingCopyBack();
+        int generation = Interlocked.Increment(ref _clipUpdate);
         Dispatcher.BeginInvoke(async () =>
         {
             if (_toolsClosed || generation != _clipUpdate) return;
@@ -89,37 +191,175 @@ public sealed partial class IslandWindow
 
     private void ReadClipboard(int relayGeneration)
     {
+        if (_windowClosed) return;
         if (DateTime.Now < SelectionGrabber.SuppressClipUntil) return;   // 划词时的临时复制 / 还原，不进历史
         try
         {
-            var data = Clipboard.GetDataObject();
+            System.Windows.IDataObject? data = ClipboardDataForTest != null ? ClipboardDataForTest() : Clipboard.GetDataObject();
             if (data == null || !CanRecordClipboard(data)) return;
             ClipItem? item = null;
             if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
                 item = new ClipItem(string.Join("  ", files.Select(Path.GetFileName)), files, DateTime.Now);
             else if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string t && !string.IsNullOrWhiteSpace(t) && t.Length < 100_000)
                 item = new ClipItem(t, null, DateTime.Now);
-            else if (data.GetDataPresent(DataFormats.Bitmap) && Clipboard.GetImage() is { } img && (long)img.PixelWidth * img.PixelHeight <= MaxClipPixels)
+            else if (data.GetDataPresent(DataFormats.Bitmap))
             {
-                img.Freeze();
-                // 同一张图连着复制两次不重复记；用尺寸 + 采样像素粗判
-                var key = $"图片 {img.PixelWidth}×{img.PixelHeight}";
-                var sig = ImageSig(img);
-                if (_clips.FirstOrDefault() is { Image: not null, Sig: var lastSig } last && last.Text == key && lastSig == sig && sig != 0) return;
-                var full = Task.Run(() => EncodePng(img));   // 压完 img 就没人引用了，原图跟着释放
-                item = new ClipItem(key, null, DateTime.Now, Thumb(img), Full: full, Sig: sig);
+                var precheck = PrecheckClipboardBitmap(data);
+                if (!precheck.Allowed)
+                {
+                    App.Log($"剪贴板图片跳过历史：{precheck.Reason}");
+                    return;
+                }
+                if (PerfGuard.PauseHeavyTasks)
+                {
+                    App.Log("剪贴板图片跳过编码：低内存保护中");
+                    return;
+                }
+                if (Clipboard.GetImage() is not { } img) return;
+                if (!ClipImageBudget.CheckDimensions(img.PixelWidth, img.PixelHeight, MaxClipPixels).Allowed) return;
+                item = CreateBitmapClipItem(img);
             }
             if (item == null) return;
             if (item.Files == null && item.Text == _selfCopy) { _selfCopy = null; return; }
             if (relayGeneration == _relayGeneration && Features.On(Features.CopyRelay) && item.Image == null && item.Files == null &&
                 !data.GetDataPresent("CanUploadToCloudClipboard")) PrepareRelay(item.Text);
-            if (item.Image == null) _clips.RemoveAll(c => c.Image == null && c.Text == item.Text);
+            if (item.Image == null)
+            {
+                foreach (var dup in _clips.Where(c => c.Image == null && c.Text == item.Text).ToList())
+                    RemoveClipItem(dup);
+            }
+            // 新的剪贴板内容被记录：此前尚未完成解码的图片回写已过期，不得再覆盖当前剪贴板。
+            InvalidatePendingCopyBack();
             _clips.Insert(0, item);
-            foreach (var old in _clips.Where(c => c.Image != null).Skip(MaxClipImages).ToList()) _clips.Remove(old);
-            if (_clips.Count > 30) _clips.RemoveRange(30, _clips.Count - 30);
+            foreach (var old in _clips.Where(c => c.Image != null).Skip(MaxClipImages).ToList()) RemoveClipItem(old);
+            while (_clips.Count > 30) RemoveClipItem(_clips[^1]);
             if (_mode == Mode.Expanded && _page is Page.Clip or Page.Widgets && !_animating && !_widgetEdit) RebuildExpanded(); else _expDirty = true;
         }
         catch { /* 剪贴板被别的程序占着，忽略这一次 */ }
+    }
+
+    private static bool ClipImageUsable(ClipItem c)
+    {
+        var full = c.Full;
+        if (full == null) return true;
+        if (!full.IsCompleted) return true;
+        if (full.Status != TaskStatus.RanToCompletion) return false;
+        return full.Result is { Length: > 0 };
+    }
+
+    private ClipItem? CreateBitmapClipItem(System.Windows.Media.Imaging.BitmapSource img)
+    {
+        if (_windowClosed) return null;
+        img.Freeze();
+        // 同一张图连着复制两次不重复记；用尺寸 + 采样像素粗判（已丢弃/失败的旧条目不算有效去重依据）
+        var key = $"图片 {img.PixelWidth}×{img.PixelHeight}";
+        var sig = ImageSig(img);
+        if (_clips.FirstOrDefault() is { Image: not null, Sig: var lastSig } last && last.Text == key && lastSig == sig && sig != 0 && ClipImageUsable(last)) return null;
+        var encodeId = _clipEncodeQueue.AllocateId();
+        var tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long? supersededId;
+        TaskCompletionSource<byte[]?>? supersededTcs = null;
+        bool startNow;
+        long gen;
+        // 原子联动：入队与登记 _pendingClipEncodes 在同一把锁内完成，消除后台取不到工作项的空档。
+        lock (_clipEncodeGate)
+        {
+            var enq = _clipEncodeQueue.Enqueue(encodeId, PerfGuard.PauseHeavyTasks);
+            if (!enq.Accepted) return null;
+            supersededId = enq.SupersededId;
+            startNow = enq.StartNow;
+            gen = Volatile.Read(ref _clipGeneration);
+            if (supersededId is { } oldId && _pendingClipEncodes.Remove(oldId, out var oldPending))
+                supersededTcs = oldPending.Tcs;
+            _pendingClipEncodes[encodeId] = (img, tcs);
+        }
+        supersededTcs?.TrySetResult(null);
+        if (supersededId is { } evictedOldId)
+        {
+            var oldItem = _clips.FirstOrDefault(c => c.EncodeId == evictedOldId);
+            if (oldItem != null) RemoveClipItem(oldItem);
+        }
+        if (startNow) StartClipEncode(encodeId, img, tcs, gen);
+        return new ClipItem(key, null, DateTime.Now, Thumb(img), Full: tcs.Task, Sig: sig, EncodeId: encodeId);
+    }
+
+    private void StartClipEncode(long encodeId, System.Windows.Media.Imaging.BitmapSource img,
+        TaskCompletionSource<byte[]?> tcs, long gen)
+    {
+        _ = Task.Run(() =>
+        {
+            byte[]? png = null;
+            try
+            {
+                if (!_windowClosed && gen == Volatile.Read(ref _clipGeneration) && _clipEncodeQueue.IsLive(encodeId) && !PerfGuard.PauseHeavyTasks)
+                    png = EncodePng(img, ClipImageBudget.MaxPngCacheBytes);
+            }
+            finally
+            {
+                long byteLen = png?.Length ?? 0;
+                ClipEncodeQueue.CompleteResult done;
+                long? cancelledPending;
+                long[] evictedIds;
+                var toCancel = new List<TaskCompletionSource<byte[]?>>();
+                var toDiscard = new List<long>();
+                (long Id, System.Windows.Media.Imaging.BitmapSource Image, TaskCompletionSource<byte[]?> Tcs, long Gen)? nextToStart = null;
+                bool stored;
+
+                lock (_clipEncodeGate)
+                {
+                    done = _clipEncodeQueue.Complete(encodeId, byteLen, _windowClosed || PerfGuard.PauseHeavyTasks, out cancelledPending, out evictedIds);
+                    if (cancelledPending is { } cpId)
+                    {
+                        toDiscard.Add(cpId);
+                        if (_pendingClipEncodes.Remove(cpId, out var cp)) toCancel.Add(cp.Tcs);
+                    }
+                    if (_pendingClipEncodes.Remove(encodeId, out _)) { }
+                    stored = done.Store && gen == Volatile.Read(ref _clipGeneration) && !_windowClosed && png != null;
+                    if (!stored)
+                    {
+                        _clipEncodeQueue.Remove(encodeId);
+                        toDiscard.Add(encodeId);
+                    }
+
+                    var candidateId = done.NextId;
+                    while (candidateId is { } cid)
+                    {
+                        if (!_windowClosed && _pendingClipEncodes.TryGetValue(cid, out var nextWork))
+                        {
+                            nextToStart = (cid, nextWork.Image, nextWork.Tcs, Volatile.Read(ref _clipGeneration));
+                            break;
+                        }
+                        candidateId = _clipEncodeQueue.ReleaseInFlight(cid, _windowClosed || PerfGuard.PauseHeavyTasks, out var nextCancelled);
+                        if (nextCancelled is { } nc)
+                        {
+                            toDiscard.Add(nc);
+                            if (_pendingClipEncodes.Remove(nc, out var ncWork)) toCancel.Add(ncWork.Tcs);
+                        }
+                    }
+                }
+
+                foreach (var cTcs in toCancel) cTcs.TrySetResult(null);
+                if (!_windowClosed && toDiscard.Count > 0)
+                    Dispatcher.BeginInvoke(new Action(() => DiscardUnusableClips(toDiscard)));
+                if (evictedIds.Length > 0)
+                {
+                    var evictedSet = new HashSet<long>(evictedIds);
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        foreach (var victim in _clips.Where(c => evictedSet.Contains(c.EncodeId)).ToList())
+                            RemoveClipItem(victim);
+                    });
+                }
+
+                if (stored)
+                    tcs.TrySetResult(png);
+                else
+                    tcs.TrySetResult(null);
+
+                if (nextToStart is { } next)
+                    StartClipEncode(next.Id, next.Image, next.Tcs, next.Gen);
+            }
+        });
     }
 
     private void CopyBack(ClipItem c)
@@ -127,7 +367,8 @@ public sealed partial class IslandWindow
         try
         {
             if (c.Image != null) { _ = CopyBackImage(c); return; }
-            else if (c.Files != null)
+            InvalidatePendingCopyBack();   // 新的复制操作使尚未完成的旧图片回写失效
+            if (c.Files != null)
             {
                 var sc = new System.Collections.Specialized.StringCollection();
                 sc.AddRange(c.Files.Where(File.Exists).ToArray());
@@ -145,17 +386,38 @@ public sealed partial class IslandWindow
         catch (Exception ex) { App.Log("写剪贴板失败: " + ex.Message); }
     }
 
+    /// <summary>按编码 ID 移除被低内存丢弃、取消或编码失败的不可用图片条目；绝不删后来复制的新条目。</summary>
+    private void DiscardUnusableClips(List<long> encodeIds)
+    {
+        if (_windowClosed || encodeIds.Count == 0) return;
+        var ids = new HashSet<long>(encodeIds);
+        var victims = _clips.Where(c => c.EncodeId != 0 && ids.Contains(c.EncodeId)).ToList();
+        if (victims.Count == 0) return;
+        foreach (var victim in victims) RemoveClipItem(victim);
+        if (_mode == Mode.Expanded && _page is Page.Clip or Page.Widgets && !_animating && !_widgetEdit) RebuildExpanded();
+        else _expDirty = true;
+    }
+
+    private void InvalidatePendingCopyBack() => Interlocked.Increment(ref _copyBackSeq);
+
     private async Task CopyBackImage(ClipItem c)
     {
+        // 超限或编码被跳过时保留系统剪贴板原图，绝不用缩略图替换原图。
+        if (c.Full == null) return;
+        var gen = Volatile.Read(ref _clipGeneration);
+        var copySeq = Interlocked.Increment(ref _copyBackSeq);
         try
         {
-            System.Windows.Media.Imaging.BitmapSource img = c.Image!;
-            if (c.Full != null && await c.Full is { } png)
-            {
-                var dec = new System.Windows.Media.Imaging.PngBitmapDecoder(new MemoryStream(png), System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
-                img = dec.Frames[0];
-            }
-            Clipboard.SetImage(img);   // 系统剪贴板接手后，这份解码出来的原图随即可以回收
+            var png = await c.Full;
+            // 丢弃过期结果：等待期间若已清空、条目被淘汰、窗口关闭或用户已触发更新的复制，静默返回不解码也不写剪贴板。
+            if (_windowClosed || gen != Volatile.Read(ref _clipGeneration) || copySeq != Volatile.Read(ref _copyBackSeq) || !_clips.Contains(c))
+                return;
+            if (png == null || png.Length == 0) return;
+            using var ms = new MemoryStream(png);
+            var dec = new System.Windows.Media.Imaging.PngBitmapDecoder(ms, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            var img = dec.Frames[0];
+            if (SetClipboardImageForTest is { } setter) setter(img);
+            else Clipboard.SetImage(img);   // 系统剪贴板接手后，这份解码出来的原图随即可以回收
             _clips.Remove(c);
             _clips.Insert(0, c with { At = DateTime.Now });
             _copiedFlash = DateTime.Now;
@@ -164,15 +426,20 @@ public sealed partial class IslandWindow
         catch (Exception ex) { App.Log("写剪贴板失败: " + ex.Message); }
     }
 
-    private static byte[]? EncodePng(System.Windows.Media.Imaging.BitmapSource img)
+    private static byte[]? EncodePng(System.Windows.Media.Imaging.BitmapSource img, long maxBytes)
     {
         try
         {
             var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
             enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(img));
-            using var ms = new MemoryStream();
-            enc.Save(ms);
-            return ms.ToArray();
+            using var bs = new BoundedWriteStream(maxBytes);
+            enc.Save(bs);
+            return bs.ToBoundedArray();
+        }
+        catch (IOException)
+        {
+            App.Log($"剪贴板图片编码超过 {maxBytes / 1048576} MiB 上限，已跳过");
+            return null;
         }
         catch (Exception ex) { App.Log("剪贴板图片压缩失败: " + ex.GetType().Name); return null; }
     }
@@ -213,7 +480,7 @@ public sealed partial class IslandWindow
         {
             var clear = Txt(12, FontWeights.Medium, Theme.Secondary); clear.Text = "清空"; clear.Cursor = Cursors.Hand;
             clear.HorizontalAlignment = HorizontalAlignment.Right; clear.VerticalAlignment = VerticalAlignment.Center;
-            clear.MouseLeftButtonUp += (_, e) => { e.Handled = true; _clips.Clear(); _translated.Clear(); RebuildExpanded(); };
+            clear.MouseLeftButtonUp += (_, e) => { e.Handled = true; ClearClips(); RebuildExpanded(); };
             head.Children.Add(clear);
         }
         stack.Children.Add(head);
@@ -310,7 +577,7 @@ public sealed partial class IslandWindow
         g.Children.Add(right);
         AddHover(g);
         g.MouseLeftButtonUp += (_, e) => { e.Handled = true; CopyBack(c); };
-        g.MouseRightButtonUp += (_, e) => { e.Handled = true; if (c.Pinned) { TogglePin(c); return; } _clips.Remove(c); _translated.Remove(c); RebuildExpanded(); };
+        g.MouseRightButtonUp += (_, e) => { e.Handled = true; if (c.Pinned) { TogglePin(c); return; } RemoveClipItem(c); RebuildExpanded(); };
         return g;
     }
 
@@ -318,12 +585,17 @@ public sealed partial class IslandWindow
     {
         if (_translating.Contains(c)) return;
         if (_translated.Remove(c)) { RebuildExpanded(); return; }   // 再点一次收起
+        var gen = Volatile.Read(ref _clipGeneration);
         _translating.Add(c);
         RebuildExpanded();
-        try { _translated[c] = await AiClient.Translate(Ai, c.Text, CancellationToken.None); }
-        catch (AiException ex) { _translated[c] = "⚠ 翻译失败：" + ex.Message; }
-        catch (Exception ex) { _translated[c] = "⚠ 翻译失败：" + ex.GetType().Name; }
+        string result;
+        try { result = await AiClient.Translate(Ai, c.Text, CancellationToken.None); }
+        catch (AiException ex) { result = "⚠ 翻译失败：" + ex.Message; }
+        catch (Exception ex) { result = "⚠ 翻译失败：" + ex.GetType().Name; }
         finally { _translating.Remove(c); }
+        // 丢弃迟到的异步结果：历史已被清空或该项已被淘汰时不再写回 _translated。
+        if (gen != Volatile.Read(ref _clipGeneration) || (!c.Pinned && !_clips.Contains(c))) return;
+        _translated[c] = result;
         if (_mode == Mode.Expanded && _page == Page.Clip && !_animating) RebuildExpanded(); else _expDirty = true;
     }
 
@@ -341,7 +613,7 @@ public sealed partial class IslandWindow
         {
             e.Handled = true;
             if (text.StartsWith("⚠")) return;
-            try { _selfCopy = text; Clipboard.SetText(text); _copiedFlash = DateTime.Now; RebuildExpanded(); } catch { }
+            try { InvalidatePendingCopyBack(); _selfCopy = text; Clipboard.SetText(text); _copiedFlash = DateTime.Now; RebuildExpanded(); } catch { }
         };
         return b;
     }
@@ -370,4 +642,5 @@ public sealed partial class IslandWindow
     }
 
     [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(IntPtr h);
 }

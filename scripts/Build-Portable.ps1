@@ -11,8 +11,11 @@ if (Test-Path -LiteralPath $out) { throw "OutputRoot must be a new directory: $o
 if ($PackageCache -and !(Test-Path -LiteralPath $PackageCache -PathType Container)) { throw 'PackageCache must exist.' }
 $overlay = Join-Path $PSScriptRoot 'portable'
 $app = Join-Path $root 'src\Qisland.App'
+$projectXml = [xml](Get-Content -LiteralPath (Join-Path $app 'Qisland.App.csproj') -Raw -Encoding UTF8)
+$projectVersion = @($projectXml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0].Trim()
+if ($projectVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z\.]+)?$') { throw "Invalid project Version in Qisland.App.csproj: $projectVersion" }
 $expected = @{
-    'App.cs' = 'F9C2FF24A7A50B7DDB0351BD6F76656098DD3E7E1831948242FBC2D790243AAE'
+    'App.cs' = 'FA4EB3139BDBA1A99AECF19892260B2426600BBE137278688414502B5CD3A6F3'
     'TrayControls.xaml' = '92a922bc3aa7237c92ef287078f0f6f6880204519e671cde27cb2f946031c5b5'
 }
 # Protect against applying stale overlays. A Git checkout may use CRLF.
@@ -24,7 +27,7 @@ foreach ($name in $expected.Keys) {
     if ($hex -ne $expected[$name]) { throw "Portable overlay must be reconciled with changed $name." }
 }
 $copy = Join-Path $out 'Source'
-$target = Join-Path $out 'Qisland-5.3.1'
+$target = Join-Path $out "Qisland-$projectVersion"
 [IO.Directory]::CreateDirectory($copy) | Out-Null
 foreach ($name in @('src', 'integrations', 'plugins', 'themes')) {
     robocopy (Join-Path $root $name) (Join-Path $copy $name) /E /XJ /R:0 /W:0 /XD 'bin' 'obj' '.git' /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -57,7 +60,7 @@ try {
     }
     Push-Location $copy
     try {
-        dotnet publish 'src\Qisland.App\Qisland.App.csproj' -c Release -r win-x64 --self-contained false -m:1 -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -o $target @extra
+        dotnet publish 'src\Qisland.App\Qisland.App.csproj' -c Release -r win-x64 --self-contained false -m:1 -p:QislandPortable=true -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -o $target @extra
         if ($LASTEXITCODE) { throw 'Portable publish failed.' }
         foreach ($name in @('Qisland.exe','Qisland.dll','Qisland.runtimeconfig.json','QRCoder.dll','integrations\workbuddy-checkin\LICENSE')) {
             if (!(Test-Path -LiteralPath "$target\$name" -PathType Leaf)) { throw "Incomplete output: $name" }

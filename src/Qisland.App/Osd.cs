@@ -323,7 +323,9 @@ public static class BrightnessWatcher
 {
     public static readonly Guid Setting = new("8ffee2c6-2d01-46be-adb9-398addc5b4ff");
     [DllImport("user32.dll")] private static extern IntPtr RegisterPowerSettingNotification(IntPtr h, ref Guid g, int flags);
-    public static void Register(IntPtr hwnd) { var g = Setting; RegisterPowerSettingNotification(hwnd, ref g, 0); }
+    [DllImport("user32.dll")] private static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+    public static IntPtr Register(IntPtr hwnd) { var g = Setting; return RegisterPowerSettingNotification(hwnd, ref g, 0); }
+    public static void Unregister(IntPtr handle) { if (handle != IntPtr.Zero) { try { UnregisterPowerSettingNotification(handle); } catch { } } }
 
     /// <summary>WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE 的 lParam → 亮度 0..100，不是亮度就返回 -1。</summary>
     public static int Parse(IntPtr wParam, IntPtr lParam)

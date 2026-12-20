@@ -110,7 +110,17 @@ public sealed partial class IslandWindow : Window
     private string _clockText = "";
     private WeatherSnapshot? _weather;
     private WeatherDetail? _wx;
-    public MediaWatcher? Media;
+    private MediaWatcher? _media;
+    public MediaWatcher? Media
+    {
+        get => _media;
+        set
+        {
+            var old = _media;
+            _media = value;
+            if (old != null && !ReferenceEquals(old, value)) old.Dispose();
+        }
+    }
     private Border? _mediaFill;
     private TextBlock? _mediaTime;
     private bool MusicPlaying => Media?.Current is { Playing: true };
@@ -172,6 +182,10 @@ public sealed partial class IslandWindow : Window
 
         BuildVisuals();
         Content = _root;
+        AddHandler(ToolTipService.ToolTipOpeningEvent, new ToolTipEventHandler((_, e) =>
+        {
+            if (_hidden && !CanWakeFromHidden(WakeSource.ToolTip)) e.Handled = true;
+        }));
         LayoutUpdated += (_, _) => Stats.Count("layout");
         _dpiTimer.Tick += (_, _) => DpiDebounceTick();   // DPI 防抖拍：构造时就挂上，SnapshotMode（测试）也能驱动同一段合并逻辑
 
@@ -226,7 +240,15 @@ public sealed partial class IslandWindow : Window
             _osdTimer?.Stop();
             CompositionTarget.Rendering -= OnRendering;
             StopPacer();
+            CleanupScreenHooks();
+            ClearClips();
+            RemoveClipListener();
+            PerfGuard.UnregisterImageTaskStats(ClipImageTaskStats);
             CloseTools();
+            _ai?.Cts.Cancel();
+            _ai = null;
+            _lyricTimer.Stop();
+            Media = null;
             _glass.Dispose();
             _sys?.Dispose();
         };
@@ -322,7 +344,7 @@ public sealed partial class IslandWindow : Window
         Native.SetExStyle(_hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, true);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         SetupShadowSurface();
-        BrightnessWatcher.Register(_hwnd);
+        _powerNotify = BrightnessWatcher.Register(_hwnd);
         SetupScreen();
         SetupClipboard();
         SetupClickLock();
@@ -529,7 +551,7 @@ public sealed partial class IslandWindow : Window
         var buttons = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
         var spanL = (int)Math.Round((Left + pillLeft) * dpi.DpiScaleX);
         var spanR = (int)Math.Round((Left + pillLeft + _w.Value) * dpi.DpiScaleX);
-        var onEdge = !(_hidden && _manualHide) && !buttons && !ClickLocked
+        var onEdge = (!_hidden || CanWakeFromHidden(WakeSource.EdgeHover)) && !buttons && !ClickLocked
                      && (side ? OnSideEdge(p, pillTop, _h.Value, dpi)
                               : _winAtTop && EdgeZone.Contains(p.X, p.Y, new Box(m.Left, m.Top, m.Right, m.Bottom), spanL, spanR, (int)Math.Round(EdgeMarginDip * dpi.DpiScaleX)));
         if (!onEdge && (side ? (Dock == DockSide.Left ? p.X > m.Left + 8 : p.X < m.Right - 8) : p.Y > m.Top + 8)) _edgeArmed = true;

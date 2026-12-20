@@ -22,6 +22,12 @@ internal partial class TrayControls : Window
     private const double PanelWidth = 320;
     private string? _skipTag;
     private System.Drawing.Point? _anchor;
+    private ToggleButton? _portableAutoToggle;
+    private TextBlock? _portableAutoState;
+    private Button? _portableRepairBtn;
+    private TextBlock? _portableAutoErrorText;
+    private string? _portableAutoError;
+    private Action<PortableAutostartSnapshot>? _onPortableAutoChanged;
 
     public TrayControls(App app)
     {
@@ -31,6 +37,7 @@ internal partial class TrayControls : Window
         _logoFrames = stream == null ? [] : BitmapDecoder.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
         UpdateLogo(VisualTreeHelper.GetDpi(this).DpiScaleX);
         BuildAppearanceChoices();
+        BuildPortableAutostartRow();
         ApplyPalette();
         Version.Text = $"v{Updater.Current}";
         RefreshSwitches();
@@ -82,6 +89,8 @@ internal partial class TrayControls : Window
         Closed += (_, _) =>
         {
             if (app.Island is { } island) island.ClickLockChanged -= RefreshSwitches;
+            if (_onPortableAutoChanged != null && App.PortableAutostart != null)
+                App.PortableAutostart.Changed -= _onPortableAutoChanged;
             _app.UpdateStateChanged -= OnUpdateStateChanged;
             _app.AppearanceChanged -= OnAppearanceChanged;
             Features.Changed -= OnFeatureChanged;
@@ -254,6 +263,86 @@ internal partial class TrayControls : Window
         SelectChoice(GlassChoices, IslandWindow.GlassModePref);
         SelectChoice(DockChoices, IslandWindow.Dock);
         SelectChoice(MotionChoices, IslandWindow.MotionMode);
+        RefreshPortableAutostartRow();
+    }
+
+    private void BuildPortableAutostartRow()
+    {
+        if (!App.IsPortable || App.PortableAutostart == null || QuickCard.Child is not StackPanel stack) return;
+        stack.Children.Add(new Hairline { Divider = true, Background = DialogKit.Divider, Margin = new Thickness(8, 2, 8, 2) });
+        var title = new TextBlock { Text = "登录 Windows 后启动", FontSize = 13, TextWrapping = TextWrapping.NoWrap };
+        _portableAutoState = new TextBlock { FontSize = 11.5, Foreground = DialogKit.Sub, TextWrapping = TextWrapping.NoWrap };
+        var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        textCol.Children.Add(title);
+        textCol.Children.Add(_portableAutoState);
+        var content = new Grid();
+        content.ColumnDefinitions.Add(new ColumnDefinition());
+        content.Children.Add(textCol);
+        _portableAutoToggle = new ToggleButton
+        {
+            Height = 44,
+            Style = (Style)FindResource("SwitchRow"),
+            Content = content,
+        };
+        AutomationProperties.SetName(_portableAutoToggle, "登录 Windows 后启动");
+        _portableAutoToggle.Click += (_, _) =>
+        {
+            var svc = App.PortableAutostart;
+            if (svc == null) return;
+            var snap = svc.Inspect();
+            var turnOn = snap.Status != PortableAutostartStatus.Enabled;
+            var res = svc.SetEnabled(turnOn);
+            _portableAutoError = res.Ok ? null : res.Message;
+            RefreshPortableAutostartRow();
+            FitHeight();
+        };
+        stack.Children.Add(_portableAutoToggle);
+        _portableRepairBtn = new Button
+        {
+            Content = "修复路径",
+            Style = (Style)FindResource("TextButton"),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 0, 8, 4),
+            Visibility = Visibility.Collapsed,
+        };
+        _portableRepairBtn.Click += (_, _) =>
+        {
+            var res = App.PortableAutostart?.RepairPath();
+            if (res is { } r) _portableAutoError = r.Ok ? null : r.Message;
+            RefreshPortableAutostartRow();
+            FitHeight();
+        };
+        stack.Children.Add(_portableRepairBtn);
+        _portableAutoErrorText = new TextBlock
+        {
+            FontSize = 11.5,
+            Foreground = DialogKit.Danger,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(12, 0, 12, 6),
+            Visibility = Visibility.Collapsed,
+        };
+        stack.Children.Add(_portableAutoErrorText);
+        _onPortableAutoChanged = _ => Dispatcher.BeginInvoke(() => { if (IsLoaded) { RefreshPortableAutostartRow(); FitHeight(); } });
+        App.PortableAutostart.Changed += _onPortableAutoChanged;
+    }
+
+    private void RefreshPortableAutostartRow()
+    {
+        if (_portableAutoToggle == null || _portableAutoState == null || App.PortableAutostart == null) return;
+        var snap = App.PortableAutostart.Inspect();
+        _portableAutoToggle.IsChecked = snap.Enabled;
+        _portableAutoState.Text = PortableAutostartPolicy.StatusText(snap.Status);
+        _portableAutoState.Foreground = DialogKit.Sub;
+        _portableAutoToggle.ToolTip = _portableAutoError ?? snap.Message;
+        SetStatus(_portableAutoToggle, snap.Enabled);
+        if (_portableRepairBtn != null)
+            _portableRepairBtn.Visibility = snap.CanRepairPath ? Visibility.Visible : Visibility.Collapsed;
+        if (_portableAutoErrorText != null)
+        {
+            var hasError = !string.IsNullOrEmpty(_portableAutoError);
+            _portableAutoErrorText.Text = hasError ? "失败：" + _portableAutoError : "";
+            _portableAutoErrorText.Visibility = hasError ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     /// <summary>视觉上不再写「已开启 / 已关闭」，但无障碍信息保留在 ItemStatus 上。</summary>

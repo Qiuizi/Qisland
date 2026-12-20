@@ -32,7 +32,7 @@ public sealed partial class IslandWindow
     /// <summary>大写 / 数字锁定切换：岛变成一条小提示，1.2 秒后缩回。全屏（游戏里常把 Caps 绑成按键）时不冒出来。</summary>
     public void ShowLock(string name, bool on)
     {
-        if (_hidden || _manualHide || _mode == Mode.Expanded) return;
+        if (!CanWakeFromHidden(WakeSource.LockOsd) || _mode == Mode.Expanded) return;
         _lockName = name; _lockOn = on;
         _osd = OsdKind.Lock;
         _osdTimer ??= MakeOsdTimer();
@@ -51,8 +51,14 @@ public sealed partial class IslandWindow
     private void ShowOsd(OsdKind kind, double level, bool muted)
     {
         if (_mode == Mode.Expanded) return;   // 展开时不打扰
-        if (_hidden && !_manualHide) { _hidden = false; _show.Target = 1; Kick(); }   // 全屏中按音量键也给反馈，结束后下一秒自动再藏
-        else if (_manualHide) return;
+        var source = kind == OsdKind.Brightness ? WakeSource.BrightnessOsd : WakeSource.VolumeOsd;
+        if (_hidden)
+        {
+            if (!CanWakeFromHidden(source)) return;
+            _hidden = false;
+            _show.Target = 1;
+            Kick();
+        }
         var same = _osd == kind && _mode == Mode.Compact && _osdFill != null;
         _osd = kind; _osdLevel = level; _osdMuted = muted;
         _osdTimer ??= MakeOsdTimer();

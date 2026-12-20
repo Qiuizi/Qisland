@@ -95,9 +95,10 @@ public sealed class GlassBackdrop : IDisposable
         if (Perf.NoGlassAnim && Animating() && _wb != null) return;
         if (Animating() && _wb != null && Covers(_lastArea, a) && Environment.TickCount64 - _lastCap < 150) return;
         // 收起静止时不必 20 fps 盯着背后：降到约 4 fps，背后真变了也只晚 1/4 秒，CPU 省下大半
-        if (!Animating() && Slow() && _wb != null && Covers(_lastArea, a) && Environment.TickCount64 - _lastCap < (PerfGuard.Degraded ? 1000 : 240)) return;
-        // 性能护栏降级时，展开静止也只 5 fps 跟背景
-        if (PerfGuard.Degraded && !Animating() && _wb != null && Covers(_lastArea, a) && Environment.TickCount64 - _lastCap < 200) return;
+        // 低内存或恢复过渡期间进一步降低刷新频率，减轻 DWM / 位图分配压力
+        var slow = !Animating() && Slow();
+        var minInterval = PerfGuard.GlassMinIntervalMs(slow, PerfGuard.Degraded, 50);
+        if (minInterval > 50 && _wb != null && Covers(_lastArea, a) && Environment.TickCount64 - _lastCap < minInterval) return;
         var hwnd = new System.Windows.Interop.WindowInteropHelper(_win).Handle;
         if (!Native.GetWindowRect(hwnd, out var wr)) return;
         var s = VisualTreeHelper.GetDpi(_win).DpiScaleX;
@@ -169,6 +170,17 @@ public sealed class GlassBackdrop : IDisposable
     public static bool KeepExcluded { get; set; }
 
     public void Refresh() { _lastCap = 0; Capture(); }
+
+    /// <summary>释放可重建的玻璃缓存字节（不阻塞 UI 线程，不影响当前显示）。</summary>
+    public void TrimCache()
+    {
+        lock (_gate)
+        {
+            _ready = _spare = null;
+            _readyReq = null;
+            if (_worker != null && _req == null) _kick.Set();
+        }
+    }
 
     /// <summary>岛收起且没在动时返回 true，截屏降频。</summary>
     public Func<bool> Slow { get; set; } = () => false;

@@ -31,6 +31,8 @@ public sealed partial class SettingsWindow : Window
     private int _cat;
     private string? _pendingGroup;
     private Border? _captureSwitch;
+    private string? _autoHideError;
+    private string? _portableAutoError;
     internal const int LayoutCategoryIndex = 1;
     internal const int PluginsCategoryIndex = 2;
     internal const int WorkBuddyCategoryIndex = 13;
@@ -129,6 +131,12 @@ public sealed partial class SettingsWindow : Window
             Action sync = () => Dispatcher.BeginInvoke(() => { if (IsLoaded && PageHasGroup(_cat, "隐藏与穿透")) Render(); });
             island.ClickLockChanged += sync;
             Closed += (_, _) => island.ClickLockChanged -= sync;
+        }
+        if (App.PortableAutostart is { } pa)
+        {
+            Action<PortableAutostartSnapshot> syncAuto = _ => Dispatcher.BeginInvoke(() => { if (IsLoaded && PageHasGroup(_cat, "常用")) Render(); });
+            pa.Changed += syncAuto;
+            Closed += (_, _) => pa.Changed -= syncAuto;
         }
         Action syncTheme = () => Dispatcher.BeginInvoke(() => { if (IsLoaded) { RenderNav(); Render(); } });
         Theme.ThemeChanged += syncTheme;
@@ -591,14 +599,131 @@ public sealed partial class SettingsWindow : Window
 
         p.Children.Add(Section("自动隐藏"));
         var (show, hide) = HideRules.Read();
+        var conflicts = AutoHideDecisionEngine.FindConflicts(show, hide);
+        var ah = IslandWindow.AutoHide;
+        TextBlock? autoHideError = null;
+        void UpdateAutoHide(Func<AutoHideSettings, AutoHideSettings> mutate)
+        {
+            var latest = IslandWindow.AutoHide;
+            var next = mutate(latest);
+            if (!IslandWindow.TrySetAutoHide(next, out var err))
+            {
+                _autoHideError = err ?? "保存失败，已回滚";
+                if (autoHideError != null)
+                {
+                    autoHideError.Text = _autoHideError;
+                    autoHideError.Visibility = Visibility.Visible;
+                }
+                RenderSoon();
+                return;
+            }
+            _autoHideError = null;
+            if (autoHideError != null) autoHideError.Visibility = Visibility.Collapsed;
+            RenderSoon();
+        }
+
         var rules = new StackPanel();
-        rules.Children.Add(DialogKit.Row("全屏时让开", "游戏、全屏视频、演示或分屏铺满工作区时自动隐藏；Ctrl+Alt+Q 临时叫回",
-            DialogKit.Text("始终", 12.5, FontWeights.Normal, DialogKit.Sub)));
-        rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "名单里的程序在前台时岛藏起来，哪怕没全屏"));
-        rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "程序窗口盖到岛的位置才藏，挪开后岛回来"));
+        rules.Children.Add(DialogKit.Row("场景自动隐藏", "关闭后手动隐藏与程序名单仍有效",
+            DialogKit.Switch(ah.Enabled, v => UpdateAutoHide(c => c with { Enabled = v }))));
+        autoHideError = DialogKit.Text(_autoHideError ?? "", 12, FontWeights.SemiBold, DialogKit.Danger);
+        autoHideError.Margin = new Thickness(0, 4, 0, 6);
+        autoHideError.Visibility = string.IsNullOrEmpty(_autoHideError) ? Visibility.Collapsed : Visibility.Visible;
+        rules.Children.Add(autoHideError);
+
+        int modeIdx = ah.Mode switch { AutoHideMode.Smart => 1, AutoHideMode.Strict => 2, _ => 0 };
+        var modeSeg = DialogKit.Segmented(["兼容", "智能避让", "严格隐藏"], modeIdx, i =>
+        {
+            var m = i switch { 1 => AutoHideMode.Smart, 2 => AutoHideMode.Strict, _ => AutoHideMode.Compat };
+            UpdateAutoHide(c => c.WithModePreset(m));
+        });
+        modeSeg.HorizontalAlignment = HorizontalAlignment.Right;
+        rules.Children.Add(DialogKit.Row("隐藏模式",
+            ah.Mode switch
+            {
+                AutoHideMode.Smart => "推荐：兼容 + 最大化、近全屏、遮挡",
+                AutoHideMode.Strict => "严格：隐藏时仅热键可呼出",
+                _ => "兼容：全屏、演示、分屏；最大化不藏",
+            }, modeSeg));
+
+        var scopeSeg = DialogKit.Segmented(["岛所在屏", "任意屏"], ah.Scope == AutoHideScope.AnyScreen ? 1 : 0, i =>
+            UpdateAutoHide(c => c with { Scope = i == 1 ? AutoHideScope.AnyScreen : AutoHideScope.IslandScreen }));
+        scopeSeg.HorizontalAlignment = HorizontalAlignment.Right;
+        rules.Children.Add(DialogKit.Row("检测范围",
+            ah.Scope == AutoHideScope.AnyScreen ? "任一屏全屏或演示时隐藏" : "仅岛所在屏；演示需同屏全屏证据", scopeSeg));
+
+        var placeSeg = DialogKit.Segmented(["跟随前台", "固定屏"], ah.Placement == DisplayPlacementMode.FixedMonitor ? 1 : 0, i =>
+        {
+            var pMode = i == 1 ? DisplayPlacementMode.FixedMonitor : DisplayPlacementMode.FollowForeground;
+            UpdateAutoHide(c =>
+            {
+                var monName = c.FixedMonitorName;
+                if (pMode == DisplayPlacementMode.FixedMonitor && string.IsNullOrWhiteSpace(monName))
+                    monName = IslandWindow.EnumMonitorSamples().FirstOrDefault(m => m.IsPrimary).DeviceName;
+                return c with { Placement = pMode, FixedMonitorName = monName };
+            });
+        });
+        placeSeg.HorizontalAlignment = HorizontalAlignment.Right;
+        rules.Children.Add(DialogKit.Row("显示器定位",
+            ah.Placement == DisplayPlacementMode.FixedMonitor ? $"固定：{ah.FixedMonitorName ?? "主屏"}（拔出回主屏）" : "随前台窗口切屏", placeSeg));
+
+        if (ah.Placement == DisplayPlacementMode.FixedMonitor)
+        {
+            var mons = IslandWindow.EnumMonitorSamples();
+            if (mons.Count > 0)
+            {
+                var labels = mons.Select((m, idx) => m.IsPrimary ? "主屏" : $"屏{idx + 1}").ToArray();
+                int selMon = Math.Max(0, mons.FindIndex(m => string.Equals(m.DeviceName, ah.FixedMonitorName, StringComparison.OrdinalIgnoreCase)));
+                var monSeg = DialogKit.Segmented(labels, selMon, i =>
+                {
+                    if (i >= 0 && i < mons.Count) UpdateAutoHide(c => c with { FixedMonitorName = mons[i].DeviceName });
+                });
+                monSeg.HorizontalAlignment = HorizontalAlignment.Right;
+                rules.Children.Add(DialogKit.Row("固定显示器", ah.FixedMonitorName ?? "主屏", monSeg));
+            }
+        }
+
+        // 可独立调节的场景开关
+        rules.Children.Add(DialogKit.Row("分屏铺满", "同屏分窗铺满时隐藏（留缝不藏）",
+            DialogKit.Switch(ah.HideOnSplit, v => UpdateAutoHide(c => c with { HideOnSplit = v }))));
+        rules.Children.Add(DialogKit.Row("普通最大化", "最大化窗口覆盖工作区时隐藏",
+            DialogKit.Switch(ah.HideOnMaximized, v => UpdateAutoHide(c => c with { HideOnMaximized = v }))));
+        rules.Children.Add(DialogKit.Row("近全屏", "覆盖工作区 ≥95% 且与岛相交",
+            DialogKit.Switch(ah.HideOnNearFullscreen, v => UpdateAutoHide(c => c with { HideOnNearFullscreen = v }))));
+        rules.Children.Add(DialogKit.Row("小窗遮挡", "覆盖胶囊 ≥50% 持续 200ms",
+            DialogKit.Switch(ah.HideOnSmallWindowOcclusion, v => UpdateAutoHide(c => c with { HideOnSmallWindowOcclusion = v }))));
+
+        // 隐藏期间唤醒开关：严格模式强制关闭
+        bool strict = ah.Mode == AutoHideMode.Strict;
+        Grid WakeRow(string title, string desc, bool value, Action<bool> set)
+        {
+            var sw = DialogKit.Switch(!strict && value, v => { if (!strict) set(v); });
+            if (strict) { sw.IsEnabled = false; sw.Opacity = 0.45; }
+            return DialogKit.Row(title, desc, sw);
+        }
+        if (strict)
+        {
+            var strictNote = DialogKit.Text("严格模式：隐藏期间以下唤醒均停用，仅明确热键允许临时呼出。", 11.5, FontWeights.Normal, DialogKit.Sub);
+            strictNote.Margin = new Thickness(0, 6, 0, 2);
+            rules.Children.Add(strictNote);
+        }
+        rules.Children.Add(WakeRow("隐藏时音量浮窗", "按音量键临时显示", ah.AllowVolumeOsdWhenHidden, v => UpdateAutoHide(c => c with { AllowVolumeOsdWhenHidden = v })));
+        rules.Children.Add(WakeRow("隐藏时亮度浮窗", "调亮度临时显示", ah.AllowBrightnessOsdWhenHidden, v => UpdateAutoHide(c => c with { AllowBrightnessOsdWhenHidden = v })));
+        rules.Children.Add(WakeRow("隐藏时通知唤醒", "新通知临时展开", ah.AllowNotificationWhenHidden, v => UpdateAutoHide(c => c with { AllowNotificationWhenHidden = v })));
+        rules.Children.Add(WakeRow("隐藏时顶边悬停", "鼠标停顶边临时呼出", ah.AllowEdgeHoverWhenHidden, v => UpdateAutoHide(c => c with { AllowEdgeHoverWhenHidden = v })));
+        rules.Children.Add(WakeRow("隐藏时工具提示", "允许悬停提示框", ah.AllowToolTipWhenHidden, v => UpdateAutoHide(c => c with { AllowToolTipWhenHidden = v })));
+
+        rules.Children.Add(FeatureRow(Features.HideList, "按程序隐藏", "名单程序在前台时隐藏"));
+        rules.Children.Add(FeatureRow(Features.HideOnlyCovering, "只在挡住岛时才藏", "窗口盖到岛位置才藏"));
+        if (conflicts.Count > 0)
+        {
+            var warn = DialogKit.Text($"名单冲突：{string.Join("、", conflicts)} 已按隐藏优先。",
+                12, FontWeights.SemiBold, DialogKit.Danger);
+            warn.Margin = new Thickness(0, 6, 0, 4);
+            rules.Children.Add(warn);
+        }
         rules.Children.Add(NameList("隐藏名单", "在前台时藏起岛", hide, n => { var h = hide.ToList(); h.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(show, h); }, n => Save(show, hide.Append(n)), suggest: true));
-        rules.Children.Add(NameList("全屏也显示", "这些程序全屏时岛照常显示，比如看视频时仍想看音量条和通知", show, n => { var s = show.ToList(); s.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(s, hide); }, n => Save(show.Append(n), hide), suggest: false));
-        var file = DialogKit.Text("名单存在数据目录的 fullscreen.txt 里，手动改也会在一秒内生效。", 11.5, FontWeights.Normal, DialogKit.Tertiary);
+        rules.Children.Add(NameList("全屏也显示", "全屏时仍照常显示", show, n => { var s = show.ToList(); s.RemoveAll(x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); Save(s, hide); }, n => Save(show.Append(n), hide), suggest: false));
+        var file = DialogKit.Text("名单保存在 fullscreen.txt，改动一秒内生效。", 11.5, FontWeights.Normal, DialogKit.Tertiary);
         file.Margin = new Thickness(0, 0, 0, 10);
         rules.Children.Add(file);
         p.Children.Add(Card(rules));
@@ -898,7 +1023,67 @@ public sealed partial class SettingsWindow : Window
         _app.RefreshTrayStates();   // 开机自启 / 检查更新 / 跳过新版本 的文字和状态按现在的情况刷一遍
         Mirror(p, "显示歌词", header: false);
         LyricCalibration(p);
-        foreach (var prefix in new[] { "通知里的验证码", "显示输入法", "接管音量键", "开机自启" }) Mirror(p, prefix, header: false);
+        foreach (var prefix in new[] { "通知里的验证码", "显示输入法", "接管音量键" }) Mirror(p, prefix, header: false);
+        if (App.IsPortable && App.PortableAutostart is { } pa)
+        {
+            var snap = pa.Inspect();
+            var autoCard = new StackPanel();
+            var statusDesc = snap.Status switch
+            {
+                PortableAutostartStatus.Enabled => "已开启 · 登录 Windows 后启动当前副本",
+                PortableAutostartStatus.Off => "已关闭 · 登录后不自动启动",
+                PortableAutostartStatus.PathChanged => "路径或参数已变，请点击修复路径",
+                PortableAutostartStatus.DisabledBySystem => "被系统禁用，请在任务管理器中启用",
+                PortableAutostartStatus.UnknownOwner => "存在同名但归属不明的启动项，未接管",
+                _ => "状态待核实，请检查文件权限",
+            };
+            var autoRow = DialogKit.Row("登录 Windows 后启动", statusDesc,
+                DialogKit.Switch(snap.Enabled, v =>
+                {
+                    var res = pa.SetEnabled(v);
+                    if (!res.Ok)
+                    {
+                        App.Log("便携自启切换失败: " + res.Message);
+                        _portableAutoError = res.Message;
+                    }
+                    else
+                    {
+                        _portableAutoError = null;
+                    }
+                    RenderSoon();
+                }));
+            autoRow.ToolTip = _portableAutoError is { } pe ? $"操作失败：{pe}\n{snap.Message}" : snap.Message;
+            autoCard.Children.Add(autoRow);
+            if (snap.CanRepairPath)
+            {
+                autoCard.Children.Add(DialogKit.Row("修复启动项路径", "更新当前便携副本快捷方式（下次登录生效）",
+                    DialogKit.TextButton("修复路径", () =>
+                    {
+                        var res = pa.RepairPath();
+                        if (!res.Ok)
+                        {
+                            App.Log("便携自启修复失败: " + res.Message);
+                            _portableAutoError = res.Message;
+                        }
+                        else
+                        {
+                            _portableAutoError = null;
+                        }
+                        RenderSoon();
+                    })));
+            }
+            if (_portableAutoError is { Length: > 0 } err)
+            {
+                var autoErr = DialogKit.Text("操作失败：" + err, 12, FontWeights.SemiBold, DialogKit.Danger);
+                autoErr.Margin = new Thickness(0, 2, 0, 6);
+                autoCard.Children.Add(autoErr);
+            }
+            p.Children.Add(Card(autoCard));
+        }
+        else
+        {
+            Mirror(p, "开机自启", header: false);
+        }
         p.Children.Add(Section("计时"));
         var timer = new StackPanel();
         timer.Children.Add(TimerActions());

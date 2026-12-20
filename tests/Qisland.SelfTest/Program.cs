@@ -387,6 +387,10 @@ void Eq<T>(T actual, T expected, string name)
     Eq(PickZip(true, "Qisland-4.3.0-win-x64.zip", "Qisland-4.3.0-full-x64.zip"), "Qisland-4.3.0-full-x64.zip", "自带运行时：拿 full 包");
     Check(PickZip(true, "Qisland-4.2.0-win-x64.zip") == null, "自带运行时：没有 full 包就不自动更新");
     Eq(PickZip(false, "notes.txt", "Qisland.zip"), "Qisland.zip", "旧规则：没有 win-x64 时用第一个 zip");
+    Eq(PickZip(false, "Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-win-x64.zip"), "Qisland-5.3.2-win-x64.zip", "依赖运行时：portable 在前也拿 win-x64");
+    Eq(PickZip(false, "Qisland-5.3.2-win-x64.zip", "Qisland-5.3.2-portable-x64.zip"), "Qisland-5.3.2-win-x64.zip", "依赖运行时：portable 在后也拿 win-x64");
+    Eq(PickZip(true, "Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-full-x64.zip"), "Qisland-5.3.2-full-x64.zip", "自带运行时：portable 不顶替 full");
+    Check(PickZip(false, "Qisland-5.3.2-portable-x64.zip") == null && PickZip(true, "Qisland-5.3.2-portable-x64.zip") == null, "独立便携包不作为自动更新包");
     // 4.2.0 及以前的规则（第一个 zip 或带 win-x64 的）永远拿不到 full 包
     string? Old(params string[] names) { string? z = null; foreach (var n in names) { if (!n.EndsWith(".zip")) continue; if (z == null || n.Contains("win-x64")) z = n; } return z; }
     Eq(Old("Qisland-4.3.0-full-x64.zip", "Qisland-4.3.0-win-x64.zip"), "Qisland-4.3.0-win-x64.zip", "旧更新器不会误拿 full 包");
@@ -1096,6 +1100,8 @@ void Eq<T>(T actual, T expected, string name)
     Eq(ReleaseAsset.Rank("Qisland-5.0.0-Setup.exe", false), -1, "依赖运行时的更新器不会拿 Setup.exe");
     Eq(ReleaseAsset.Rank("SHA256SUMS-5.0.0.txt", true), -1, "校验文件不是更新包");
     Eq(ReleaseAsset.Rank("Qisland-5.0.0-full-x64.zip", true), 2, "Setup.exe 装的（有 hostfxr.dll）只用 full 包更新");
+    Eq(ReleaseAsset.Rank("Qisland-5.3.2-portable-x64.zip", false), -1, "依赖运行时更新器不选独立便携包");
+    Eq(ReleaseAsset.Rank("Qisland-5.3.2-portable-x64.zip", true), -1, "自带运行时更新器不选独立便携包");
     Eq(SetupInfo.SetupFileName("v5.0.0"), "Qisland-5.0.0-Setup.exe", "Setup.exe 文件名");
     Check(SetupInfo.SameDir(@"C:\Users\x\AppData\Local\Programs\Qisland\", @"c:/users/x/appdata/local/programs/qisland") && !SetupInfo.SameDir(@"C:\A\Qisland", @"C:\B\Qisland") && !SetupInfo.SameDir(null, "x"), "安装目录比较（大小写 / 斜杠 / 结尾）");
 
@@ -1167,6 +1173,20 @@ void Eq<T>(T actual, T expected, string name)
         Check(rel.Contains("Qisland-$Version-win-x64.zip") && rel.Contains("Qisland-$Version-full-x64.zip"), "release.ps1：两个 zip 照旧");
         Check(rel.Contains("SHA256SUMS-$Version.txt") && rel.Contains("Get-FileHash -Algorithm SHA256"), "release.ps1：输出并保存 SHA-256");
         Check(rel.Contains("if ($setupExe) { $assets += $setupExe }"), "release.ps1：Setup.exe 附到 Release");
+        var portableDefine = rel.IndexOf("$portableName = \"Qisland-$Version-portable-x64.zip\"", StringComparison.Ordinal);
+        var portableBuild = rel.IndexOf("& (Join-Path $PSScriptRoot \"Build-Portable.ps1\") @portableArgs", StringComparison.Ordinal);
+        var portableStaged = rel.IndexOf("$stagedArtifacts += $stagePortableZip", StringComparison.Ordinal);
+        var sumsLoop = rel.IndexOf("$lines = foreach ($f in $stagedArtifacts)", StringComparison.Ordinal);
+        var portableAssets = rel.IndexOf("if ($portableZip) { $assets += $portableZip }", StringComparison.Ordinal);
+        Check(portableDefine >= 0 && portableBuild > portableDefine && portableStaged > portableBuild
+            && sumsLoop > portableStaged && portableAssets > sumsLoop,
+            "release.ps1：独立便携包先构建再纳入 SHA256SUMS 与 Release 附件");
+        var buildPortable = File.ReadAllText(Path.Combine(root, "scripts", "Build-Portable.ps1"));
+        Check(!buildPortable.Contains("Qisland-5.3.1") && buildPortable.Contains("Qisland-$projectVersion") && buildPortable.Contains("Qisland.App.csproj"),
+            "Build-Portable.ps1：输出目录读取项目版本");
+        Check(buildPortable.Contains("'App.cs' = 'FA4EB3139BDBA1A99AECF19892260B2426600BBE137278688414502B5CD3A6F3'")
+            && buildPortable.Contains("'TrayControls.xaml' = '92a922bc3aa7237c92ef287078f0f6f6880204519e671cde27cb2f946031c5b5'"),
+            "Build-Portable.ps1：保留便携覆盖文件哈希保护");
         Check(rel.Contains("release-stage-") && rel.Contains("[IO.Directory]::Move($stageDirAbs, $candidateDir)")
             && rel.Contains("Join-Path $candidateDir $sumsName"), "release.ps1：整套生成后一次交付到新目录，保留已有候选");
         Check(lib.Contains("function Find-Iscc") && lib.Contains("Inno Setup 6\\ISCC.exe") && lib.Contains("function Get-SetupFileName") && lib.Contains("function Get-NumericVersion"), "release-lib.ps1：ISCC 探测与版本号工具");
@@ -2802,6 +2822,616 @@ void Eq<T>(T actual, T expected, string name)
         }
     }
 }
+// ───────────── 内存保护 / 剪贴板预检 / 限量流（M1–M4） ─────────────
+{
+    var ctrl = new MemoryPressureController();
+    Eq(ctrl.Stage, 0, "内存压力初始为 Stage 0");
+    var t0 = ctrl.Evaluate(new MemoryStatusSnapshot(2048, 16384, 50));
+    Check(!t0.Changed && !t0.ShouldReleaseCaches && ctrl.Stage == 0, "充足提交余量保持正常");
+
+    var tLow = ctrl.Evaluate(new MemoryStatusSnapshot(300, 16384, 92));
+    Check(tLow.Changed && tLow.ShouldReleaseCaches && ctrl.Stage == 2 && ctrl.LowMemory && ctrl.PauseHeavyTasks, "低提交余量立即进入 Stage 2 并要求释放缓存");
+    var tLow2 = ctrl.Evaluate(new MemoryStatusSnapshot(280, 16384, 93));
+    Check(!tLow2.Changed && !tLow2.ShouldReleaseCaches && ctrl.Stage == 2, "持续低压不重复触发缓存释放风暴");
+    Eq(ctrl.GlassMinIntervalMs(false, false, 50), 1000, "高压期间玻璃截屏降至 1000ms");
+
+    var tRec1 = ctrl.Evaluate(new MemoryStatusSnapshot(4096, 16384, 60));
+    Check(tRec1.Changed && ctrl.Stage == 1 && !ctrl.LowMemory && ctrl.PauseHeavyTasks, "压力解除先进入 Stage 1 恢复过渡");
+    Check(ctrl.GlassMinIntervalMs(false, false, 50) >= 400, "恢复过渡期保持玻璃降频");
+
+    var tRec1Hold = ctrl.Evaluate(new MemoryStatusSnapshot(4096, 16384, 60));
+    Check(!tRec1Hold.Changed && ctrl.Stage == 1, "Stage 1 需连续满足恢复采样");
+    var tRec0 = ctrl.Evaluate(new MemoryStatusSnapshot(4096, 16384, 60));
+    Check(tRec0.Changed && ctrl.Stage == 0 && !ctrl.PauseHeavyTasks, "连续恢复采样后回到 Stage 0");
+    Eq(ctrl.GlassMinIntervalMs(false, false, 50), 50, "恢复后玻璃刷新回到正常");
+
+    var tInject = ctrl.Evaluate(new MemoryStatusSnapshot(4096, 16384, 30), injectedLowSignal: true);
+    Check(tInject.ShouldReleaseCaches && ctrl.Stage == 2 && ctrl.LowMemory, "注入低内存信号立即进入高压");
+    ctrl.Reset();
+    Eq(ctrl.Stage, 0, "Reset 归零内存压力状态");
+
+    // DIB 预检
+    static byte[] MakeDibHeader(int w, int h, ushort bpp = 32, uint comp = 0)
+    {
+        var hdr = new byte[40];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(0, 4), 40);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(hdr.AsSpan(4, 4), w);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(hdr.AsSpan(8, 4), h);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(hdr.AsSpan(14, 2), bpp);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(16, 4), comp);
+        return hdr;
+    }
+    Check(ClipImageBudget.PrecheckDib(MakeDibHeader(3840, 2160), 3840L * 2160 * 4 + 40).Allowed, "DIB 预检允许 4K");
+    Check(!ClipImageBudget.PrecheckDib(MakeDibHeader(3840, 2160), 40).Allowed, "DIB 预检拒绝声明 4K 但实际仅 40 字节的截断流");
+    Check(ClipImageBudget.PrecheckDib(MakeDibHeader(3840, -2160), 3840L * 2160 * 4 + 40).Allowed, "DIB 预检支持负高度 top-down");
+    Check(!ClipImageBudget.PrecheckDib(MakeDibHeader(5000, 4000), 1000).Allowed, "DIB 预检拒绝超 1600 万像素");
+    Check(!ClipImageBudget.PrecheckDib(MakeDibHeader(100, int.MinValue), 1000).Allowed, "DIB 预检拒绝 int.MinValue 高度");
+    Check(!ClipImageBudget.PrecheckDib(MakeDibHeader(100, 100), ClipImageBudget.MaxRawBitmapBytes + 1).Allowed, "DIB 预检拒绝超限字节数");
+    Check(!ClipImageBudget.PrecheckDib(new byte[10], 10).Allowed, "DIB 预检拒绝截断头部");
+
+    // PNG IHDR 预检
+    static byte[] MakePngHeader(uint w, uint h)
+    {
+        var hdr = new byte[24];
+        byte[] sig = [137, 80, 78, 71, 13, 10, 26, 10];
+        sig.CopyTo(hdr, 0);
+        hdr[12] = (byte)'I'; hdr[13] = (byte)'H'; hdr[14] = (byte)'D'; hdr[15] = (byte)'R';
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(hdr.AsSpan(16, 4), w);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(hdr.AsSpan(20, 4), h);
+        return hdr;
+    }
+    Check(ClipImageBudget.PrecheckPng(MakePngHeader(1920, 1080), 50_000).Allowed, "PNG IHDR 预检允许 1080p");
+    Check(!ClipImageBudget.PrecheckPng(MakePngHeader(4500, 4000), 50_000).Allowed, "PNG IHDR 预检拒绝超 1600 万像素");
+    Check(!ClipImageBudget.PrecheckPng(new byte[24], 100).Allowed, "PNG IHDR 预检拒绝无效签名");
+    Check(!ClipImageBudget.PrecheckPng(MakePngHeader(100, 100), ClipImageBudget.MaxPrecheckPngBytes + 1).Allowed, "PNG IHDR 预检拒绝超限字节数");
+    Check(!ClipImageBudget.CanSafelyPrecheck(false, false), "无 DIB/PNG 头不可安全预检");
+
+    // BoundedWriteStream
+    using (var bs = new BoundedWriteStream(16))
+    {
+        bs.Write(new byte[16], 0, 16);
+        Check(!bs.Exceeded && bs.ToBoundedArray()?.Length == 16, "BoundedWriteStream 恰好达上限允许");
+        var threw = false;
+        try { bs.Write(new byte[1], 0, 1); } catch (IOException) { threw = true; }
+        Check(threw && bs.Exceeded && bs.ToBoundedArray() == null, "BoundedWriteStream 超限中止并拒返回");
+    }
+
+    // BoundedStreamReader (8 MiB cover cap)
+    {
+        var under = new MemoryStream(new byte[1024]);
+        var okBytes = BoundedStreamReader.ReadStreamAsync(under, ClipImageBudget.MaxCoverBytes, knownLength: 1024).GetAwaiter().GetResult();
+        Eq(okBytes?.Length, 1024, "BoundedStreamReader 读取上限内流成功");
+        var overKnown = new MemoryStream(new byte[1024]);
+        Check(BoundedStreamReader.ReadStreamAsync(overKnown, ClipImageBudget.MaxCoverBytes, knownLength: ClipImageBudget.MaxCoverBytes + 1).GetAwaiter().GetResult() == null,
+            "BoundedStreamReader 已知超限直接返回 null");
+        var overActual = new MemoryStream(new byte[1025]);
+        Check(BoundedStreamReader.ReadStreamAsync(overActual, 1024, knownLength: -1).GetAwaiter().GetResult() == null,
+            "BoundedStreamReader 未知长度超限截断返回 null");
+    }
+
+    // ClipEncodeQueue: ≤1 encoding, ≤1 pending keeping latest, clear drops late completion, 64 MiB budget
+    {
+        var q = new ClipEncodeQueue(1024);
+        var id1 = q.AllocateId();
+        var r1 = q.Enqueue(id1, paused: false);
+        Check(r1.Accepted && r1.StartNow && q.InFlightCount == 1 && q.PendingCount == 0, "首个编码任务立即开始");
+        long lastId = id1;
+        for (int i = 2; i <= 50; i++)
+        {
+            var next = q.AllocateId();
+            var ri = q.Enqueue(next, paused: false);
+            Check(ri.Accepted && !ri.StartNow && q.InFlightCount == 1 && q.PendingCount == 1, $"连续第 {i} 张仍满足编码中≤1、等待中≤1");
+            if (i >= 3) Eq(ri.SupersededId, lastId, "新等待项替换旧等待项");
+            lastId = next;
+        }
+        var d1 = q.Complete(id1, 600, paused: false, out _);
+        Check(d1.Store && d1.NextId == lastId && q.TotalPngBytes == 600 && q.InFlightCount == 1 && q.PendingCount == 0, "完成后启动最新等待项");
+        Check(q.BytesToEvictFor(600) == 176, "64 MiB/自定义预算正确计算需驱逐字节");
+        q.ClearAll();
+        var late = q.Complete(lastId, 500, paused: false, out _);
+        Check(!late.Store && q.TotalPngBytes == 0 && !q.IsLive(lastId), "清空后迟到异步编码结果被丢弃");
+        var pausedEnq = q.Enqueue(q.AllocateId(), paused: true);
+        Check(!pausedEnq.Accepted, "低内存暂停时拒绝新增编码任务");
+        var idA = q.AllocateId();
+        var idB = q.AllocateId();
+        q.Enqueue(idA, paused: false);
+        q.Enqueue(idB, paused: false);
+        q.Complete(idA, 100, paused: true, out var cancelledPending);
+        Eq(cancelledPending, idB, "低压暂停在完成回调中取消等待项");
+
+        // M3: 两次完成各 40 MiB -> 提交前淘汰旧项，TotalPngBytes 始终 <= 64 MiB
+        var q64 = new ClipEncodeQueue(ClipImageBudget.MaxPngCacheBytes);
+        var m40 = 40L * 1024 * 1024;
+        var q1 = q64.AllocateId();
+        q64.Enqueue(q1, paused: false);
+        var rQ1 = q64.Complete(q1, m40, paused: false, out _, out var ev1);
+        Check(rQ1.Store && ev1.Length == 0 && q64.TotalPngBytes == m40, "M3 首张 40MiB 入缓存");
+        var q2 = q64.AllocateId();
+        q64.Enqueue(q2, paused: false);
+        var rQ2 = q64.Complete(q2, m40, paused: false, out _, out var ev2);
+        Check(rQ2.Store && ev2.Contains(q1) && q64.TotalPngBytes == m40 && q64.TotalPngBytes <= q64.MaxCacheBytes,
+            "M3 第二张 40MiB 入缓存前同步淘汰首张，总量不超过 64MiB");
+
+        // M3: 确定性回放 — Enqueue(1); Enqueue(2); Complete(1)提升2; Remove(2); Enqueue(3); ReleaseInFlight(2) -> 必须原子提升3，不得丢失唤醒
+        var qr = new ClipEncodeQueue(ClipImageBudget.MaxPngCacheBytes);
+        qr.Enqueue(1, false);
+        qr.Enqueue(2, false);
+        var rp1 = qr.Complete(1, 10, false, out _, out _);
+        Eq(rp1.NextId, 2L, "M3 回放：Complete(1) 提升 2");
+        qr.Remove(2);
+        var rq3 = qr.Enqueue(3, false);
+        Check(rq3.Accepted && !rq3.StartNow && qr.InFlightCount == 1 && qr.PendingCount == 1, "M3 回放：3 进入等待槽");
+        var promoted3 = qr.ReleaseInFlight(2);
+        Eq(promoted3, 3L, "M3 回放：ReleaseInFlight(2) 必须返回并提升 3");
+        Check(qr.InFlightCount == 1 && qr.PendingCount == 0, "M3 回放：无丢失唤醒，3 已在途");
+        var rp3 = qr.Complete(3, 10, false, out _, out _);
+        Check(rp3.Store && qr.InFlightCount == 0 && qr.PendingCount == 0, "M3 回放：3 完成后队列归零");
+        // 若暂停态下 ReleaseInFlight(x) 则取消等待项并返回 null
+        qr.Enqueue(4, false);
+        qr.Enqueue(5, false);
+        var p4 = qr.ReleaseInFlight(4, paused: true, out var c5);
+        Check(p4 == null && c5 == 5 && qr.InFlightCount == 0 && qr.PendingCount == 0, "M3 回放：暂停态 ReleaseInFlight 取消等待项不泄漏");
+
+        // 回归：低压暂停期间完成的编码结果不得入缓存，也不得累计到 PNG 预算
+        var qp = new ClipEncodeQueue(1024);
+        var pA = qp.AllocateId();
+        var pB = qp.AllocateId();
+        qp.Enqueue(pA, paused: false);
+        qp.Enqueue(pB, paused: false);
+        var pausedDone = qp.Complete(pA, 256, paused: true, out var pausedPending);
+        Check(!pausedDone.Store && pausedPending == pB && qp.TotalPngBytes == 0 && qp.InFlightCount == 0 && qp.PendingCount == 0,
+            "M3 低压完成丢弃结果并取消等待项");
+
+        // 回归：重复完成同一 ID 不重复累计字节/不重复挂链
+        var qd = new ClipEncodeQueue(1024);
+        var dId = qd.AllocateId();
+        qd.Enqueue(dId, paused: false);
+        var dd1 = qd.Complete(dId, 100, paused: false, out _);
+        var dd2 = qd.Complete(dId, 100, paused: false, out _);
+        Check(dd1.Store && !dd2.Store && qd.TotalPngBytes == 100, "M3 重复完成不重复累计缓存字节");
+
+        // 回归：清空后迟到完成不复活，且不影响清空后的新任务
+        var qc = new ClipEncodeQueue(1024);
+        var c1 = qc.AllocateId();
+        var c2 = qc.AllocateId();
+        qc.Enqueue(c1, paused: false);
+        qc.Enqueue(c2, paused: false);
+        qc.ClearAll();
+        var c3 = qc.AllocateId();
+        var enq3 = qc.Enqueue(c3, paused: false);
+        var late1 = qc.Complete(c1, 200, paused: false, out _);
+        Check(!late1.Store && late1.NextId == c3 && qc.InFlightCount == 1 && qc.PendingCount == 0 && qc.TotalPngBytes == 0,
+            "M3 清空后迟到完成丢弃并唤醒新等待项");
+    }
+}
+
+// ───────────── 便携版开机自启（S1–S4，假启动目录） ─────────────
+{
+    var dir1 = @"C:\便携 测试\Qisland 副本A";
+    var exe1 = dir1 + @"\Qisland.exe";
+    var env1 = new FakePortableStartupEnv(exe1, dir1 + @"\PortableData", @"C:\Users\Test\Startup");
+    env1.Files.Add(exe1);
+    var mgr1 = new PortableAutostartManager(env1);
+
+    // S1: 默认关，开启两次只生成一个有效入口，关闭生效，手动再开不恢复
+    Eq(mgr1.Inspect().Status, PortableAutostartStatus.Off, "S1 新目录默认关闭");
+    Eq(env1.Shortcuts.Count, 0, "S1 默认不创建任何启动项");
+    var on1 = mgr1.SetEnabled(true);
+    Check(on1.Ok && on1.Snapshot.Status == PortableAutostartStatus.Enabled && env1.Shortcuts.Count == 1, "S1 开启生成一个有效入口");
+    var sc1 = env1.Shortcuts.Values.Single();
+    Check(sc1.Arguments == "--autostart" && sc1.WorkingDirectory == dir1 && PortableAutostartPolicy.SamePath(sc1.TargetPath, exe1),
+        "S1 快捷方式含目标路径、工作目录与 --autostart 参数");
+    var on2 = mgr1.SetEnabled(true);
+    Check(on2.Ok && env1.Shortcuts.Count == 1, "S1 再次开启幂等不重复生成");
+    Check(!mgr1.ShouldSuppressAutostartLaunch(["--autostart"]), "S1 已开启时允许 --autostart 启动");
+    Check(!mgr1.ShouldSuppressAutostartLaunch(["--autostart", "--no-autostart"]), "S2 --no-autostart 优先");
+    Check(PortableAutostartPolicy.HasConflictingFlags(["--autostart", "--no-autostart"]), "S2 冲突参数可识别");
+    var off1 = mgr1.SetEnabled(false);
+    Check(off1.Ok && off1.Snapshot.Status == PortableAutostartStatus.Off && env1.Shortcuts.Count == 0, "S1 关闭删除本副本入口");
+    Check(mgr1.ShouldSuppressAutostartLaunch(["--autostart"]), "S1 关闭后忽略 --autostart");
+
+    // S3: 中文/空格目录移动后（原 EXE 不再存在）提示路径已变，手动修复后恢复
+    mgr1.SetEnabled(true);
+    var movedDir = @"D:\移动后 目录\Qisland 新位置";
+    var movedExe = movedDir + @"\Qisland.exe";
+    var movedEnv = env1.WithNewLocation(movedExe, movedDir + @"\PortableData");
+    movedEnv.Files.Remove(exe1); // 真移动：旧路径已不存在
+    movedEnv.Files.Add(movedExe);
+    movedEnv.CopyConfigFrom(env1);
+    var movedMgr = new PortableAutostartManager(movedEnv);
+    var changedSnap = movedMgr.Inspect();
+    Check(changedSnap.Status == PortableAutostartStatus.PathChanged && changedSnap.CanRepairPath, "S3 移动目录后显示路径已变并可修复");
+    var rep = movedMgr.RepairPath();
+    Check(rep.Ok && rep.Snapshot.Status == PortableAutostartStatus.Enabled && PortableAutostartPolicy.SamePath(movedEnv.Shortcuts.Values.Single().TargetPath, movedExe),
+        "S3 显式修复路径后生效");
+
+    // 拒绝写入
+    var deniedEnv = new FakePortableStartupEnv(@"C:\便携\拒绝写入\Qisland.exe", @"C:\便携\拒绝写入\PortableData", @"C:\Users\Test\Startup")
+    { DenyShortcutWrite = true };
+    deniedEnv.Files.Add(deniedEnv.ExePath);
+    var deniedRes = new PortableAutostartManager(deniedEnv).SetEnabled(true);
+    Check(!deniedRes.Ok && deniedRes.Snapshot.Status == PortableAutostartStatus.NeedsVerification && deniedEnv.Shortcuts.Count == 0,
+        "S3 拒绝写入时不报成功、不偷偷另建入口");
+
+    // 系统禁用
+    var lnkName = Path.GetFileName(movedEnv.Shortcuts.Values.Single().ShortcutPath);
+    movedEnv.StartupApproved[lnkName] = [0x03, 0, 0, 0];
+    Eq(movedMgr.Inspect().Status, PortableAutostartStatus.DisabledBySystem, "S3 StartupApproved 奇数识别为被系统禁用");
+    Check(!movedMgr.SetEnabled(true).Ok, "S3 被系统禁用时开启不谎报成功");
+    movedEnv.StartupApproved.Remove(lnkName);
+
+    // 同名无关快捷方式
+    var foreignEnv = new FakePortableStartupEnv(@"C:\便携\冲突\Qisland.exe", @"C:\便携\冲突\PortableData", @"C:\Users\Test\Startup");
+    foreignEnv.Files.Add(foreignEnv.ExePath);
+    var foreignMgr = new PortableAutostartManager(foreignEnv);
+    foreignEnv.WriteFile(Path.Combine(foreignEnv.DataDir, PortableAutostartPolicy.InstanceIdFileName), "fixedid123");
+    var foreignLnk = Path.Combine(foreignEnv.StartupFolderPath!, PortableAutostartPolicy.ShortcutFileName("fixedid123"));
+    foreignEnv.Shortcuts[foreignLnk] = new PortableShortcutInfo(foreignLnk, @"C:\Other\App.exe", "", @"C:\Other", "Unrelated");
+    Eq(foreignMgr.Inspect().Status, PortableAutostartStatus.UnknownOwner, "S3 同名无关快捷方式识别为归属不明");
+    Check(!foreignMgr.SetEnabled(true).Ok && foreignEnv.Shortcuts.Count == 1 && foreignEnv.Shortcuts[foreignLnk].TargetPath == @"C:\Other\App.exe",
+        "S3 归属不明时不覆盖也不另建第二入口");
+    Check(!foreignMgr.SetEnabled(false).Ok && foreignEnv.Shortcuts.ContainsKey(foreignLnk), "S3 归属不明时拒绝删除");
+
+    // S4: 两份便携副本独立共存
+    var env2 = new FakePortableStartupEnv(@"E:\Copy2\Qisland.exe", @"E:\Copy2\PortableData", @"C:\Users\Test\Startup");
+    env2.Files.Add(env2.ExePath);
+    var mgr2 = new PortableAutostartManager(env2);
+    Check(mgr2.SetEnabled(true).Ok && env2.Shortcuts.Count == 1, "S4 便携副本 B 独立创建");
+    Check(mgr2.SetEnabled(false).Ok && env2.Shortcuts.Count == 0 && movedEnv.Shortcuts.Count == 1, "S4 关闭 B 不影响 A");
+
+    // 回归 S3/S4-1: 参数同时含 --autostart --no-autostart 不认作开启
+    {
+        var curLnkPath = movedEnv.Shortcuts.Values.Single().ShortcutPath;
+        var orig = movedEnv.Shortcuts[curLnkPath];
+        movedEnv.Shortcuts[curLnkPath] = orig with { Arguments = "--autostart --no-autostart" };
+        Check(movedMgr.Inspect().Status != PortableAutostartStatus.Enabled, "S3 快捷方式含冲突参数不得认作开启");
+        movedEnv.Shortcuts[curLnkPath] = orig;
+    }
+
+    // 回归 S3/S4-1b: 读配置抛 UnauthorizedAccessException 时 Inspect 不抛出且返回 NeedsVerification
+    {
+        movedEnv.DenyConfigRead = true;
+        var s = movedMgr.Inspect();
+        movedEnv.DenyConfigRead = false;
+        Eq(s.Status, PortableAutostartStatus.NeedsVerification, "S3 读配置异常返回 NeedsVerification 且不抛出");
+    }
+
+    // 回归 S3/S4-1c: 系统禁用状态查询抛异常时不显示已开启
+    {
+        movedEnv.DenyApprovedRead = true;
+        var s = movedMgr.Inspect();
+        movedEnv.DenyApprovedRead = false;
+        Eq(s.Status, PortableAutostartStatus.NeedsVerification, "S3 查询系统禁用状态异常不得显示已开启");
+    }
+
+    // 回归 S3/S4-2: 写快捷方式成功但保存 JSON 失败时必须回滚
+    {
+        var rbEnv = new FakePortableStartupEnv(@"C:\RB\Qisland.exe", @"C:\RB\PortableData", @"C:\Users\Test\Startup");
+        rbEnv.Files.Add(rbEnv.ExePath);
+        var rbMgr = new PortableAutostartManager(rbEnv);
+        rbEnv.DenyConfigWrite = true;
+        var resOn = rbMgr.SetEnabled(true);
+        rbEnv.DenyConfigWrite = false;
+        Check(!resOn.Ok && rbEnv.Shortcuts.Count == 0, "S3 开启写配置失败必须回滚删除新建快捷方式");
+
+        Check(rbMgr.SetEnabled(true).Ok && rbEnv.Shortcuts.Count == 1, "S3 恢复可写后开启成功");
+        rbEnv.DenyConfigWrite = true;
+        var resOff = rbMgr.SetEnabled(false);
+        rbEnv.DenyConfigWrite = false;
+        Check(!resOff.Ok && rbEnv.Shortcuts.Count == 1, "S3 关闭写配置失败必须回滚恢复原快捷方式");
+    }
+
+    // 回归 S3/S4-3: 整目录复制且旧 EXE 仍存在时，新副本不得接管、覆盖或误删旧副本启动项
+    {
+        var copiedDir = @"F:\复制副本\Qisland";
+        var copiedExe = copiedDir + @"\Qisland.exe";
+        var copiedEnv = movedEnv.WithNewLocation(copiedExe, copiedDir + @"\PortableData");
+        copiedEnv.Files.Add(copiedExe);
+        copiedEnv.CopyConfigFrom(movedEnv);
+        // 旧 EXE (movedExe) 仍在 copiedEnv.Files 中！
+        var copiedMgr = new PortableAutostartManager(copiedEnv);
+        var snap = copiedMgr.Inspect();
+        Check(snap.Status == PortableAutostartStatus.UnknownOwner && !snap.CanRepairPath, "S4 复制副本且旧 EXE 存活时禁止接管");
+        var delAttempt = copiedMgr.SetEnabled(false);
+        Check(!delAttempt.Ok && copiedEnv.Shortcuts.Count == 1, "S4 复制副本关闭时不得误删旧副本启动项");
+        var onAttempt = copiedMgr.SetEnabled(true);
+        Check(!onAttempt.Ok && PortableAutostartPolicy.SamePath(copiedEnv.Shortcuts.Values.Single().TargetPath, movedExe),
+            "S4 复制副本开启时不得覆盖旧副本启动项");
+        var repAttempt = copiedMgr.RepairPath();
+        Check(!repAttempt.Ok && PortableAutostartPolicy.SamePath(copiedEnv.Shortcuts.Values.Single().TargetPath, movedExe),
+            "S4 复制副本不得修复存活旧副本的启动项");
+    }
+
+    // 回归 S3/S4-4: 篡改 LastShortcutName 为外部绝对路径时不得读写无关位置
+    {
+        var tamperEnv = new FakePortableStartupEnv(@"C:\Tamper\Qisland.exe", @"C:\Tamper\PortableData", @"C:\Users\Test\Startup");
+        tamperEnv.Files.Add(tamperEnv.ExePath);
+        tamperEnv.WriteFile(Path.Combine(tamperEnv.DataDir, PortableAutostartPolicy.ConfigFileName),
+            """{"InstanceId":"abc12345","DesiredEnabled":true,"LastShortcutName":"C:\\Evil\\outside.lnk"}""");
+        var tamperMgr = new PortableAutostartManager(tamperEnv);
+        tamperMgr.SetEnabled(true);
+        Check(!tamperEnv.Shortcuts.Keys.Any(k => k.Contains("Evil", StringComparison.OrdinalIgnoreCase)),
+            "S3 篡改 LastShortcutName 不得写入启动目录之外的路径");
+        Check(tamperEnv.Shortcuts.Keys.All(k => k.StartsWith(@"C:\Users\Test\Startup\", StringComparison.OrdinalIgnoreCase)),
+            "S3 快捷方式路径必须严格限制在启动目录内");
+    }
+
+    // 回归 S3: 配置文件损坏（非 JSON）应显示状态待核实且不偷偷新建/覆盖启动项
+    {
+        var corruptEnv = new FakePortableStartupEnv(@"C:\Corrupt\Qisland.exe", @"C:\Corrupt\PortableData", @"C:\Users\Test\Startup");
+        corruptEnv.Files.Add(corruptEnv.ExePath);
+        corruptEnv.TextFiles[Path.Combine(corruptEnv.DataDir, PortableAutostartPolicy.ConfigFileName)] = "{not valid json";
+        var corruptMgr = new PortableAutostartManager(corruptEnv);
+        Eq(corruptMgr.Inspect().Status, PortableAutostartStatus.NeedsVerification, "S3 配置损坏显示状态待核实");
+        Check(!corruptMgr.SetEnabled(true).Ok && corruptEnv.Shortcuts.Count == 0, "S3 配置损坏时不偷偷新建启动项");
+        Check(!corruptMgr.SetEnabled(false).Ok && corruptEnv.Shortcuts.Count == 0, "S3 配置损坏时不删除未知状态入口");
+    }
+
+    // 回归 S3: 移动目录后开关（Enable）不得静默接管路径已变的自有入口，必须显式 RepairPath
+    {
+        var mvBase = new FakePortableStartupEnv(@"G:\移动前\Qisland.exe", @"G:\移动前\PortableData", @"C:\Users\Test\Startup");
+        mvBase.Files.Add(mvBase.ExePath);
+        var mvBaseMgr = new PortableAutostartManager(mvBase);
+        Check(mvBaseMgr.SetEnabled(true).Ok && mvBase.Shortcuts.Count == 1, "S3 移动前先开启成功");
+        var oldLnk = mvBase.Shortcuts.Values.Single();
+        var mvAfter = mvBase.WithNewLocation(@"G:\移动 后\Qisland.exe", @"G:\移动 后\PortableData");
+        mvAfter.Files.Remove(mvBase.ExePath);
+        mvAfter.Files.Add(@"G:\移动 后\Qisland.exe");
+        mvAfter.CopyConfigFrom(mvBase);
+        var mvMgr = new PortableAutostartManager(mvAfter);
+        Check(mvMgr.Inspect().Status == PortableAutostartStatus.PathChanged, "S3 移动后状态为路径已变");
+        var onMoved = mvMgr.SetEnabled(true);
+        Check(!onMoved.Ok && mvAfter.Shortcuts.Values.Single() == oldLnk, "S3 移动后开启开关不得静默接管旧入口");
+        var fixedMoved = mvMgr.RepairPath();
+        Check(fixedMoved.Ok && PortableAutostartPolicy.SamePath(mvAfter.Shortcuts.Values.Single().TargetPath, @"G:\移动 后\Qisland.exe"),
+            "S3 显式修复路径才更新入口");
+    }
+
+    // 回归 S3: 系统禁用记录存在但尚无快捷方式时，开启必须拒绝且如实报告被系统禁用
+    {
+        var sdEnv = new FakePortableStartupEnv(@"C:\SysDisable\Qisland.exe", @"C:\SysDisable\PortableData", @"C:\Users\Test\Startup");
+        sdEnv.Files.Add(sdEnv.ExePath);
+        sdEnv.WriteFile(Path.Combine(sdEnv.DataDir, PortableAutostartPolicy.InstanceIdFileName), "sdtestid");
+        sdEnv.StartupApproved[PortableAutostartPolicy.ShortcutFileName("sdtestid")] = [0x03, 0, 0, 0];
+        var sdMgr = new PortableAutostartManager(sdEnv);
+        var sdRes = sdMgr.SetEnabled(true);
+        Check(!sdRes.Ok && sdRes.Snapshot.Status == PortableAutostartStatus.DisabledBySystem && sdEnv.Shortcuts.Count == 0,
+            "S3 被系统禁用且无入口时拒绝开启并报告被系统禁用");
+    }
+
+    // 回归 S3: 创建后校验失败（读回目标不一致）必须同时回滚快捷方式与配置文件
+    {
+        var vfEnv = new FakePortableStartupEnv(@"C:\VerifyFail\Qisland.exe", @"C:\VerifyFail\PortableData", @"C:\Users\Test\Startup");
+        vfEnv.Files.Add(vfEnv.ExePath);
+        vfEnv.OnWriteShortcut = s => s with { TargetPath = @"C:\WrongTarget\Qisland.exe" };
+        var vfMgr = new PortableAutostartManager(vfEnv);
+        var vfRes = vfMgr.SetEnabled(true);
+        vfEnv.OnWriteShortcut = null;
+        var cfgPath = Path.Combine(vfEnv.DataDir, PortableAutostartPolicy.ConfigFileName);
+        Check(!vfRes.Ok && vfEnv.Shortcuts.Count == 0 && !vfEnv.TextFiles.ContainsKey(cfgPath),
+            "S3 创建后校验失败同时回滚快捷方式与配置");
+    }
+
+    // 回归 S3: 关闭后校验失败（删除未生效）必须恢复配置并保留原入口
+    {
+        var dfEnv = new FakePortableStartupEnv(@"C:\DelVerify\Qisland.exe", @"C:\DelVerify\PortableData", @"C:\Users\Test\Startup");
+        dfEnv.Files.Add(dfEnv.ExePath);
+        var dfMgr = new PortableAutostartManager(dfEnv);
+        Check(dfMgr.SetEnabled(true).Ok && dfEnv.Shortcuts.Count == 1, "S3 关闭校验测试前先开启");
+        dfEnv.IgnoreShortcutDelete = true;
+        var dfRes = dfMgr.SetEnabled(false);
+        dfEnv.IgnoreShortcutDelete = false;
+        var cfgPath2 = Path.Combine(dfEnv.DataDir, PortableAutostartPolicy.ConfigFileName);
+        var cfgText = dfEnv.TextFiles.TryGetValue(cfgPath2, out var ct) ? ct : "";
+        Check(!dfRes.Ok && dfEnv.Shortcuts.Count == 1 && cfgText.Contains("\"DesiredEnabled\": true", StringComparison.Ordinal),
+            "S3 关闭后校验失败恢复配置且不谎报关闭成功");
+    }
+
+    // 回归 S3: 配置与实例标识文件不一致 / 配置缺必要字段 -> 待核实；阻止自动启动，开关与修复零改动
+    {
+        Check(PortableAutostartPolicy.ParseConfig("{}") == null, "S3 ParseConfig 拒绝空对象");
+        Check(PortableAutostartPolicy.ParseConfig("{\"InstanceId\":\"x\"}") == null, "S3 ParseConfig 拒绝缺 DesiredEnabled");
+        Check(PortableAutostartPolicy.ParseConfig("{\"DesiredEnabled\":true}") == null, "S3 ParseConfig 拒绝缺 InstanceId");
+        Check(PortableAutostartPolicy.ParseConfig("{\"InstanceId\":\"x\",\"DesiredEnabled\":\"false\"}") == null, "S3 ParseConfig 拒绝错误类型");
+        var conflictEnv = new FakePortableStartupEnv(@"C:\Conflict\Qisland.exe", @"C:\Conflict\PortableData", @"C:\Users\Test\Startup");
+        conflictEnv.Files.Add(conflictEnv.ExePath);
+        var conflictMgr = new PortableAutostartManager(conflictEnv);
+        Check(conflictMgr.SetEnabled(true).Ok && conflictEnv.Shortcuts.Count == 1, "S3 冲突测试前先合法开启");
+        var originalLink = conflictEnv.Shortcuts.Values.Single();
+        var conflictCfgPath = Path.Combine(conflictEnv.DataDir, PortableAutostartPolicy.ConfigFileName);
+        var conflictIdPath = Path.Combine(conflictEnv.DataDir, PortableAutostartPolicy.InstanceIdFileName);
+        var originalIdText = conflictEnv.TextFiles[conflictIdPath];
+        // 换成另一副本 B 的合法关闭配置（InstanceId 不同）
+        conflictEnv.TextFiles[conflictCfgPath] = "{\"InstanceId\":\"otherinstanceB\",\"DesiredEnabled\":false,\"LastShortcutName\":\"\"}";
+        var conflictRaw = conflictEnv.TextFiles[conflictCfgPath];
+        var cs = conflictMgr.Inspect();
+        Check(cs.Status == PortableAutostartStatus.NeedsVerification && !cs.Enabled && !cs.CanRepairPath,
+            "S3 配置与实例标识文件不一致显示状态待核实");
+        Check(conflictMgr.ShouldSuppressAutostartLaunch(["--autostart"]), "S3 标识冲突时阻止 --autostart 自动启动");
+        var ceOn = conflictMgr.SetEnabled(true);
+        var ceOff = conflictMgr.SetEnabled(false);
+        var ceRepair = conflictMgr.RepairPath();
+        Check(!ceOn.Ok && !ceOff.Ok && !ceRepair.Ok && conflictEnv.Shortcuts.Count == 1
+              && conflictEnv.Shortcuts.Values.Single() == originalLink
+              && conflictEnv.TextFiles[conflictCfgPath] == conflictRaw
+              && conflictEnv.TextFiles[conflictIdPath] == originalIdText,
+            "S3 标识冲突时开关/修复不增删改入口且不覆盖配置");
+        // 配置损坏（{}）同样阻塞且零改动
+        conflictEnv.TextFiles[conflictCfgPath] = "{}";
+        var emptySnap = conflictMgr.Inspect();
+        Check(emptySnap.Status == PortableAutostartStatus.NeedsVerification && conflictMgr.ShouldSuppressAutostartLaunch(["--autostart"]),
+            "S3 不完整配置显示状态待核实并阻止自动启动");
+        var emptyOff = conflictMgr.SetEnabled(false);
+        Check(!emptyOff.Ok && conflictEnv.Shortcuts.Count == 1 && conflictEnv.Shortcuts.Values.Single() == originalLink
+              && conflictEnv.TextFiles[conflictCfgPath] == "{}",
+            "S3 配置损坏时关闭不删除入口也不覆盖配置");
+    }
+
+    // 回归 S3: 合法迁移（配置含 InstanceId/DesiredEnabled，但尚无实例标识文件）仍可识别/关闭
+    {
+        var migEnv = new FakePortableStartupEnv(@"C:\Migrate\Qisland.exe", @"C:\Migrate\PortableData", @"C:\Users\Test\Startup");
+        migEnv.Files.Add(migEnv.ExePath);
+        const string migId = "migratedinstance1";
+        var migLnk = Path.Combine(migEnv.StartupFolderPath!, PortableAutostartPolicy.ShortcutFileName(migId));
+        migEnv.Shortcuts[migLnk] = new PortableShortcutInfo(migLnk, migEnv.ExePath, "--autostart", @"C:\Migrate", PortableAutostartPolicy.MarkerFor(migId));
+        migEnv.TextFiles[Path.Combine(migEnv.DataDir, PortableAutostartPolicy.ConfigFileName)] =
+            "{\"InstanceId\":\"" + migId + "\",\"DesiredEnabled\":true}";
+        var migMgr = new PortableAutostartManager(migEnv);
+        Check(migMgr.Inspect().Status == PortableAutostartStatus.Enabled && !migMgr.ShouldSuppressAutostartLaunch(["--autostart"]),
+            "S3 合法迁移：缺实例标识文件时仍按一致配置识别为已开启");
+        Check(migMgr.SetEnabled(false).Ok && migEnv.Shortcuts.Count == 0, "S3 合法迁移后可正常关闭");
+    }
+}
+
+// ───────────── 扩大自动隐藏范围（F1–F5） ─────────────
+{
+    var def = new AutoHideSettings();
+    Check(def.Enabled && def.Mode == AutoHideMode.Compat && def.Scope == AutoHideScope.IslandScreen && def.Placement == DisplayPlacementMode.FollowForeground,
+        "F 升级默认：开启、兼容模式、仅岛所在屏、跟随前台");
+    Check(def.HideOnSplit && !def.HideOnMaximized && !def.HideOnNearFullscreen && !def.HideOnSmallWindowOcclusion,
+        "F 兼容模式默认只开分屏、不开最大化/近全屏/局部遮挡");
+    var smart = def.WithModePreset(AutoHideMode.Smart);
+    Check(smart.HideOnSplit && smart.HideOnMaximized && smart.HideOnNearFullscreen && smart.HideOnSmallWindowOcclusion,
+        "F 智能避让预设开启全部避让场景");
+    var strict = def.WithModePreset(AutoHideMode.Strict);
+
+    var monA = new MonitorSample(1, @"\\.\DISPLAY1", new Box(0, 0, 1000, 1000), new Box(0, 0, 1000, 1000), IsPrimary: true);
+    var monB = new MonitorSample(2, @"\\.\DISPLAY2", new Box(-1000, 0, 0, 1000), new Box(-1000, 0, 0, 1000), IsPrimary: false);
+    var allMons = new Dictionary<long, MonitorSample> { [1] = monA, [2] = monB };
+    var capA = new Box(400, 10, 600, 110); // 200x100 = 20,000 px
+
+    // F2: 94% vs 96% 工作区覆盖，与胶囊相交 10%（200x10=2,000 px -> 占胶囊10%）
+    var win94 = new WindowSample(10, 100, new Box(0, 100, 1000, 1000), new Box(0, 100, 1000, 1000), "App", true, false, false, false, true, false, 1);
+    // Construct exact 94% work-area with 10% capsule intersection:
+    // Cap is [400..600, 10..110]; bottom 10px of cap is [100..110], wait let's use [0..1000, 100..1000] = 900,000 (90%) -> use 60..1000!
+    // Even simpler: Box(0, 60, 1000, 1000) = 94% of 1000x1000; intersection with cap(400,10,600,110) = 200x50 = 10000 (50% of cap, test near-fs with non-occluding cap y=0..100!)
+    var capNear = new Box(400, 0, 600, 100); // top 0..100
+    var w94 = new WindowSample(11, 100, new Box(0, 60, 1000, 1000), new Box(0, 60, 1000, 1000), "App", true, false, false, false, true, false, 1);
+    var w96 = new WindowSample(12, 100, new Box(0, 40, 1000, 1000), new Box(0, 40, 1000, 1000), "App", true, false, false, false, true, false, 1);
+    var ev94 = AutoHideGeometry.EvaluateWindows(monA, capNear, w94, [], false, 0, allMons);
+    var ev96 = AutoHideGeometry.EvaluateWindows(monA, capNear, w96, [], false, 0, allMons);
+    Check(!ev94.NearFullscreenOnScreen, "F2 94% 工作区不判为近全屏");
+    Check(ev96.NearFullscreenOnScreen, "F2 96% 工作区且相交判为近全屏");
+
+    // 小窗遮挡 49% vs 51% + 200ms 持续
+    var w49 = new WindowSample(13, 100, new Box(400, 10, 498, 110), new Box(400, 10, 498, 110), "Float", true, false, false, false, true, false, 1);
+    var w51 = new WindowSample(14, 100, new Box(400, 10, 502, 110), new Box(400, 10, 502, 110), "Float", true, false, false, false, true, false, 1);
+    var ev49 = AutoHideGeometry.EvaluateWindows(monA, capA, w49, [], false, 0, allMons);
+    var ev51 = AutoHideGeometry.EvaluateWindows(monA, capA, w51, [], false, 0, allMons);
+    Check(!ev49.SmallWindowOccludesCapsule, "F2 小窗覆盖 49% 不触发");
+    Check(ev51.SmallWindowOccludesCapsule, "F2 小窗覆盖 51% 满足面积阈值");
+    var dwell = new OcclusionDwellTracker(200);
+    Check(!dwell.Update(true, 1000, out _), "F2 小窗遮挡 0ms 尚未隐藏");
+    Check(!dwell.Update(true, 1150, out _), "F2 小窗遮挡 150ms 尚未隐藏");
+    Check(dwell.Update(true, 1200, out _), "F2 小窗遮挡满 200ms 触发隐藏");
+    Check(!dwell.Update(false, 1250, out _), "F2 移开后重置计时");
+
+    // 普通最大化：兼容模式不藏，智能模式藏；独立开关可覆盖
+    var maxWin = new WindowSample(15, 100, new Box(0, 0, 1000, 1000), new Box(0, 0, 1000, 1000), "Editor", true, false, false, Zoomed: true, Captioned: true, false, 1);
+    var evMax = AutoHideGeometry.EvaluateWindows(monA, capA, maxWin, [], false, 0, allMons);
+    Check(!AutoHideDecisionEngine.Decide(def, false, false, false, 15, 0, evMax, false).ShouldHide, "F2 兼容模式普通最大化不误藏");
+    Check(AutoHideDecisionEngine.Decide(smart, false, false, false, 15, 0, evMax, false).ShouldHide, "F2 智能模式普通最大化隐藏");
+    Check(AutoHideDecisionEngine.Decide(def with { HideOnMaximized = true }, false, false, false, 15, 0, evMax, false).ShouldHide, "独立开关可单独开启最大化隐藏");
+    Check(!AutoHideDecisionEngine.Decide(smart with { HideOnSmallWindowOcclusion = false }, false, false, false, 14, 0, ev51, true).ShouldHide, "独立开关可单独关闭小窗遮挡");
+    Check(!AutoHideDecisionEngine.Decide(smart with { Enabled = false }, false, false, false, 15, 0, evMax, true).ShouldHide, "F2 关闭总开关后场景不自动隐藏");
+    Check(AutoHideDecisionEngine.Decide(smart with { Enabled = false }, false, inHideList: true, false, 15, 0, evMax, true).ShouldHide, "F2 关闭总开关后程序隐藏名单仍有效");
+
+    // 排除桌面、任务栏、菜单、提示框、最小化、不可见、遮挡和自身
+    foreach (var bad in new[]
+    {
+        new WindowSample(20, 1, new Box(0,0,1000,1000), null, "Progman", true, false, false, false, false, false, 1),
+        new WindowSample(21, 1, new Box(0,0,1000,1000), null, "WorkerW", true, false, false, false, false, false, 1),
+        new WindowSample(22, 1, new Box(0,0,1000,1000), null, "Shell_TrayWnd", true, false, false, false, false, false, 1),
+        new WindowSample(23, 1, new Box(0,0,1000,1000), null, "#32768", true, false, false, false, false, false, 1),
+        new WindowSample(24, 1, new Box(0,0,1000,1000), null, "tooltips_class32", true, false, false, false, false, false, 1),
+        new WindowSample(25, 1, new Box(0,0,1000,1000), null, "App", true, Iconic: true, false, false, true, false, 1),
+        new WindowSample(26, 1, new Box(0,0,1000,1000), null, "App", Visible: false, false, false, false, true, false, 1),
+        new WindowSample(27, 1, new Box(0,0,1000,1000), null, "App", true, false, Cloaked: true, false, true, false, 1),
+        new WindowSample(28, 1, new Box(0,0,1000,1000), null, "App", true, false, false, false, true, IsSelf: true, 1),
+    })
+    {
+        Check(AutoHideGeometry.IsExcluded(bad), $"F2 排除窗口 {bad.ClassName}#{bad.Handle}");
+    }
+
+    // F3: 固定 A 屏时 B 屏全屏不隐藏 A；切到任意屏隐藏；全局演示信号同屏需窗口证据
+    var fsB = new WindowSample(30, 200, monB.MonitorRect, monB.MonitorRect, "Game", true, false, false, false, false, false, 2);
+    var evFsB = AutoHideGeometry.EvaluateWindows(monA, capA, fsB, [], false, notifyState: 0, allMons);
+    Check(!AutoHideDecisionEngine.Decide(smart, false, false, false, 30, 0, evFsB, false).ShouldHide, "F3 仅 B 屏全屏不影响 A 屏");
+    Check(AutoHideDecisionEngine.Decide(smart with { Scope = AutoHideScope.AnyScreen }, false, false, false, 30, 0, evFsB, false).ShouldHide, "F3 任意屏模式下 B 屏全屏隐藏 A");
+    var evPresentNoA = AutoHideGeometry.EvaluateWindows(monA, capA, null, [], false, notifyState: 3, allMons);
+    Check(!AutoHideDecisionEngine.Decide(smart, false, false, false, 0, 0, evPresentNoA, false).ShouldHide, "F3 同屏模式下全局演示信号无本屏证据不误藏");
+    Check(AutoHideDecisionEngine.Decide(smart with { Scope = AutoHideScope.AnyScreen }, false, false, false, 0, 0, evPresentNoA, false).ShouldHide, "F3 任意屏模式下全局演示信号隐藏");
+    var unplugged = AutoHideGeometry.ResolveMonitor([monA, monB], DisplayPlacementMode.FixedMonitor, @"\\.\DISPLAY9", 2);
+    Eq(unplugged?.Handle, 1L, "F3 固定屏拔出时回退主屏");
+    var negCap = AutoHideGeometry.CollapsedCapsuleRectPx(monB, 1.5, false, false, 132, 34, 10);
+    Check(negCap.Left < 0 && negCap.Right > negCap.Left && negCap.Bottom > negCap.Top, "F3 负坐标 150% DPI 收起胶囊矩形正确");
+
+    // F4: 优先级链 + 名单冲突隐藏优先 + 临时呼出生命周期 + 严格模式强制禁止唤醒
+    var conflicts = AutoHideDecisionEngine.FindConflicts(["Chrome", "PotPlayer"], ["chrome", "Game"]);
+    Check(conflicts.Count == 1 && conflicts[0].Equals("Chrome", StringComparison.OrdinalIgnoreCase), "F4 检测大小写无关名单冲突");
+    var dConflict = AutoHideDecisionEngine.Decide(smart, false, inHideList: true, inShowList: true, 15, overrideHandle: 15, evMax, true);
+    Check(dConflict.ShouldHide && dConflict.Reason == HideReason.HideList, "F4 隐藏名单优先于显示名单与临时呼出");
+    var dManual = AutoHideDecisionEngine.Decide(smart, manualHide: true, false, inShowList: true, 15, overrideHandle: 15, evMax, true);
+    Check(dManual.ShouldHide && dManual.Reason == HideReason.Manual && dManual.ClearOverride, "F4 手动隐藏优先级最高");
+    var dOverride = AutoHideDecisionEngine.Decide(smart, false, false, false, 15, overrideHandle: 15, evMax, true);
+    Check(!dOverride.ShouldHide && !dOverride.ClearOverride, "F4 临时呼出有效期内显示");
+    var dOverrideLeave = AutoHideDecisionEngine.Decide(smart, false, false, false, 15, overrideHandle: 15, new SceneEvidence(false, false, false, false, false, false, 0, false), false);
+    Check(!dOverrideLeave.ShouldHide && dOverrideLeave.ClearOverride, "F4 离开隐藏场景时清除临时呼出");
+    var dOverrideSwitch = AutoHideDecisionEngine.Decide(smart, false, false, false, 16, overrideHandle: 15, evMax, true);
+    Check(dOverrideSwitch.ShouldHide && dOverrideSwitch.ClearOverride, "F4 切换窗口后清除临时呼出");
+
+    var strictWithOptOn = strict with
+    {
+        AllowVolumeOsdWhenHidden = true,
+        AllowBrightnessOsdWhenHidden = true,
+        AllowNotificationWhenHidden = true,
+        AllowEdgeHoverWhenHidden = true,
+        AllowToolTipWhenHidden = true,
+    };
+    foreach (var src in new[] { WakeSource.VolumeOsd, WakeSource.BrightnessOsd, WakeSource.LockOsd, WakeSource.Notification, WakeSource.EdgeHover, WakeSource.ToolTip })
+        Check(!AutoHideDecisionEngine.CanWake(strictWithOptOn, isHidden: true, manualHide: false, src), $"F4 严格模式强制禁止 {src}");
+    Check(AutoHideDecisionEngine.CanWake(strictWithOptOn, isHidden: true, manualHide: false, WakeSource.Hotkey), "F4 严格模式仍允许热键");
+    Check(!AutoHideDecisionEngine.CanWake(smart with { AllowVolumeOsdWhenHidden = false }, isHidden: true, manualHide: false, WakeSource.VolumeOsd), "F4 智能模式可独立关闭隐藏时音量浮窗");
+    Check(AutoHideDecisionEngine.CanWake(smart with { AllowNotificationWhenHidden = true }, isHidden: true, manualHide: false, WakeSource.Notification), "F4 智能模式可独立开启隐藏时通知唤醒");
+
+    // 回归 F2: 互斥分类 — 关闭最大化不得被近全屏/局部遮挡重新命中；关闭近全屏不得被小窗抢回
+    var evMaxOnly = AutoHideGeometry.EvaluateWindows(monA, capA, maxWin, [], false, 0, allMons);
+    Check(evMaxOnly.MaximizedOnScreen && !evMaxOnly.NearFullscreenOnScreen && !evMaxOnly.SmallWindowOccludesCapsule,
+        "F2 最大化窗口互斥分类，不重复标为近全屏/小窗遮挡");
+    Check(!AutoHideDecisionEngine.Decide(smart with { HideOnMaximized = false }, false, false, false, 15, 0, evMaxOnly, true).ShouldHide,
+        "F2 关闭最大化后不被近全屏或局部遮挡重新命中");
+    var evNearOnly = AutoHideGeometry.EvaluateWindows(monA, capA, w96, [], false, 0, allMons);
+    Check(evNearOnly.NearFullscreenOnScreen && !evNearOnly.SmallWindowOccludesCapsule,
+        "F2 近全屏窗口互斥分类，不重复标为小窗遮挡");
+    Check(!AutoHideDecisionEngine.Decide(smart with { HideOnNearFullscreen = false }, false, false, false, 12, 0, evNearOnly, true).ShouldHide,
+        "F2 关闭近全屏后不被小窗规则抢回");
+
+    // 回归 F3: 固定 A 屏兼容模式，B 全屏 + 演示信号 4，A 仅普通小窗覆盖胶囊 -> A 不误藏
+    var evPresentSmallA = AutoHideGeometry.EvaluateWindows(monA, capA, w51, [fsB], false, notifyState: 4, allMons);
+    Check(!evPresentSmallA.HasWindowEvidenceOnIslandScreen, "F3 仅小窗遮挡胶囊不算同屏全屏演示证据");
+    Check(!AutoHideDecisionEngine.Decide(def, false, false, false, 14, 0, evPresentSmallA, true).ShouldHide,
+        "F3 兼容模式 A 仅小窗+B 全屏演示信号 4 时 A 不误藏");
+
+    // 回归 F2: 桌面/菜单/切窗浮层在前台时，背景最大化/全屏窗口不触发隐藏
+    var desktopFg = new WindowSample(99, 1, monA.MonitorRect, monA.MonitorRect, "Progman", true, false, false, false, false, false, 1);
+    var evDeskBgMax = AutoHideGeometry.EvaluateWindows(monA, capA, desktopFg, [maxWin], false, 0, allMons);
+    Check(!evDeskBgMax.MaximizedOnScreen && !evDeskBgMax.FullscreenOnScreen, "F2 桌面在前台时不将背景最大化窗口误判为活动窗口");
+    var fsA = new WindowSample(21, 2, monA.MonitorRect, monA.MonitorRect, "Chrome_WidgetWin_1", true, false, false, false, false, false, 1);
+    var evFsAFg = AutoHideGeometry.EvaluateWindows(monA, capA, fsA, [], false, 0, allMons);
+    Check(evFsAFg.FullscreenOnScreen, "F2 普通全屏前台识别为同屏全屏");
+    var switcherFg = new WindowSample(98, 1, monA.MonitorRect, monA.MonitorRect, "XamlExplorerHostIslandWindow", true, false, false, false, false, false, 1);
+    var evSwitchBgFs = AutoHideGeometry.EvaluateWindows(monA, capA, switcherFg, [fsA], false, 0, allMons);
+    Check(!evSwitchBgFs.FullscreenOnScreen && !evSwitchBgFs.MaximizedOnScreen && !evSwitchBgFs.NearFullscreenOnScreen && !evSwitchBgFs.SmallWindowOccludesCapsule,
+        "F2 切窗浮层在前台时不将背景全屏/最大化窗口当作活动窗口");
+
+    // 回归 F2: 遮挡窗口直接切换为新窗口时重置 dwell 计时
+    var dwellSwitch = new OcclusionDwellTracker(200);
+    Check(!dwellSwitch.Update(true, 100, 1000, out _), "F2 窗口 100 开始遮挡");
+    Check(!dwellSwitch.Update(true, 100, 1150, out _), "F2 窗口 100 遮挡 150ms");
+    Check(!dwellSwitch.Update(true, 200, 1200, out _), "F2 切换至新窗口 200 时重置 dwell 计时");
+    Check(dwellSwitch.Update(true, 200, 1400, out _), "F2 新窗口 200 遮挡满 200ms 后触发");
+}
+
 Console.WriteLine($"{passed} 项通过，{failed} 项失败");
 if (failed > 0) return 1;
 Console.WriteLine("SELFTEST_OK");
@@ -2964,4 +3594,85 @@ sealed class StubSilentHttpHandler : HttpMessageHandler
 
     public static HttpResponseMessage Json(int status, string json) =>
         new((System.Net.HttpStatusCode)status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+}
+
+sealed class FakePortableStartupEnv(string exePath, string dataDir, string startupDir) : IPortableStartupEnv
+{
+    public string ExePath { get; } = exePath;
+    public string DataDir { get; } = dataDir;
+    public string? StartupFolderPath { get; set; } = startupDir;
+    public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> TextFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, PortableShortcutInfo> Shortcuts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, byte[]> StartupApproved { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool DenyShortcutWrite { get; set; }
+    public bool DenyShortcutRead { get; set; }
+    public bool DenyConfigRead { get; set; }
+    public bool DenyConfigWrite { get; set; }
+    public bool DenyApprovedRead { get; set; }
+    public bool IgnoreShortcutDelete { get; set; }
+    public Func<PortableShortcutInfo, PortableShortcutInfo>? OnWriteShortcut { get; set; }
+
+    public FakePortableStartupEnv WithNewLocation(string newExe, string newDataDir) => new FakePortableStartupEnv(newExe, newDataDir, StartupFolderPath!)
+    {
+        Files = { },
+    }.Also(f =>
+    {
+        foreach (var file in Files) f.Files.Add(file);
+        foreach (var kv in Shortcuts) f.Shortcuts[kv.Key] = kv.Value;
+        foreach (var kv in StartupApproved) f.StartupApproved[kv.Key] = kv.Value;
+    });
+
+    public void CopyConfigFrom(FakePortableStartupEnv other)
+    {
+        foreach (var kv in other.TextFiles)
+        {
+            if (kv.Key.StartsWith(other.DataDir, StringComparison.OrdinalIgnoreCase))
+            {
+                var rel = kv.Key[other.DataDir.Length..].TrimStart('\\', '/');
+                TextFiles[Path.Combine(DataDir, rel)] = kv.Value;
+            }
+        }
+    }
+
+    public bool FileExists(string path) => Files.Contains(path);
+    public bool DirectoryExists(string path) => true;
+    public string? ReadFile(string path)
+    {
+        if (DenyConfigRead && path.EndsWith(PortableAutostartPolicy.ConfigFileName, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("simulated config read denied");
+        return TextFiles.TryGetValue(path, out var v) ? v : null;
+    }
+    public void WriteFile(string path, string content)
+    {
+        if (DenyConfigWrite && path.EndsWith(PortableAutostartPolicy.ConfigFileName, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("simulated config write denied");
+        TextFiles[path] = content;
+    }
+    public void DeleteFile(string path)
+    {
+        TextFiles.Remove(path);
+        if (!(IgnoreShortcutDelete && Shortcuts.ContainsKey(path))) Shortcuts.Remove(path);
+    }
+    public PortableShortcutInfo? ReadShortcut(string shortcutPath)
+    {
+        if (DenyShortcutRead) throw new UnauthorizedAccessException("simulated read denied");
+        return Shortcuts.TryGetValue(shortcutPath, out var v) ? v : null;
+    }
+    public void WriteShortcut(PortableShortcutInfo info)
+    {
+        if (DenyShortcutWrite) throw new UnauthorizedAccessException("simulated write denied");
+        Shortcuts[info.ShortcutPath] = OnWriteShortcut?.Invoke(info) ?? info;
+    }
+    public bool? IsSystemDisabled(string shortcutFileName)
+    {
+        if (DenyApprovedRead) throw new UnauthorizedAccessException("simulated StartupApproved read denied");
+        return StartupApproved.TryGetValue(shortcutFileName, out var b) ? PortableAutostartPolicy.ParseStartupApproved(b) : null;
+    }
+    public void Log(string msg) { }
+}
+
+static class FakeEnvExt
+{
+    public static T Also<T>(this T obj, Action<T> action) { action(obj); return obj; }
 }

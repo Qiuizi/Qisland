@@ -20,6 +20,7 @@ public sealed partial class App : Application
     private bool _apiReady; // 只有 Start() 成功后才为 true：监听失败时绝不让宿主把 Token 发给占端口的陌生进程
     private System.Windows.Forms.NotifyIcon? _tray;
     private TrayControls? _trayControls;
+    private string? _portableAutoError;
     private FileSystemWatcher? _inboxWatcher;
     private readonly DispatcherTimer _trim = new() { Interval = TimeSpan.FromMinutes(3) }; // 收起后闲 3 分钟才压工作集，免得刚收起又展开时把页面一页页换回来（展开卡顿）
     private ToastMirror? _toasts;
@@ -103,6 +104,11 @@ public sealed partial class App : Application
 
     public static int Hz { get; private set; } = 60;
 
+    internal static bool IsPortable { get; } = true;
+
+    /// <summary>便携版专属自启管理器（设置页与托盘共用同一实例，可注入假启动目录测试）。</summary>
+    internal static PortableAutostartManager? PortableAutostart { get; set; }
+
     private string[] _args = [];
 
     private void Boot(string[] args)
@@ -145,7 +151,16 @@ public sealed partial class App : Application
         // Portable: never repair or change an installed copy.
         ReportPreviousRunAndMark();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnProcessExit();
-        // No startup, crash restart, registry or installer synchronization.
+        PortableAutostart ??= new PortableAutostartManager(new WindowsPortableStartupEnv(Environment.ProcessPath!, DataDir));
+        if (PortableAutostartPolicy.HasConflictingFlags(args))
+            Log("便携自启：同时传入了 --autostart 与 --no-autostart，按 --no-autostart 处理");
+        if (PortableAutostart.ShouldSuppressAutostartLaunch(args))
+        {
+            Log("便携自启：当前副本自启未处于有效开启状态，忽略本次 --autostart 启动");
+            Shutdown();
+            return;
+        }
+        // No crash restart, registry or installer synchronization.
         if (args.Contains("--restarted")) Log("已自动重启");
 
         // WPF 默认按 60 fps 出帧；这台屏是 120 Hz，60 帧的弹簧动画看起来就是「有点卡」。
@@ -1041,7 +1056,43 @@ public sealed partial class App : Application
         var keys = new System.Windows.Forms.ToolStripMenuItem("接管音量键") { CheckOnClick = true, Checked = !File.Exists(VolumeWatcher.OffFlag), ToolTipText = "音量键改由灵动岛显示，不再弹出系统音量浮窗" };
         keys.CheckedChanged += (_, _) => _volume?.HookKeys(keys.Checked);
         menu.Items.Add(keys);
-        // The portable mirror has no logon toggle.
+        var auto = new System.Windows.Forms.ToolStripMenuItem("登录 Windows 后启动");
+        SetVerb(auto, "开启");
+        var repairAuto = new System.Windows.Forms.ToolStripMenuItem("修复自启路径") { Visible = false };
+        SetVerb(repairAuto, "修复");
+        repairAuto.Click += (_, _) =>
+        {
+            if (PortableAutostart == null) return;
+            var res = PortableAutostart.RepairPath();
+            _portableAutoError = res.Ok ? null : res.Message;
+            _refreshTray?.Invoke();
+            UpdateStateChanged?.Invoke();
+            if (!res.Ok)
+            {
+                Log($"便携自启修复失败: {res.Message}");
+                _store.Upsert(new IslandActivity("autostart", "qisland", "没能修复自启路径",
+                    res.Message, ActivityKind.Warning, 60, DurationSeconds: 5, ResetTtl: true, Replace: true));
+            }
+        };
+        auto.Click += (_, _) =>
+        {
+            if (PortableAutostart == null) return;
+            var snap = PortableAutostart.Inspect();
+            var turnOn = snap.Status != PortableAutostartStatus.Enabled;
+            var res = PortableAutostart.SetEnabled(turnOn);
+            _portableAutoError = res.Ok ? null : res.Message;
+            _refreshTray?.Invoke();
+            UpdateStateChanged?.Invoke();
+            if (!res.Ok)
+            {
+                Log($"便携自启切换失败（目标={(turnOn ? "开" : "关")}）: {res.Message}");
+                _store.Upsert(new IslandActivity("autostart", "qisland",
+                    turnOn ? "没能开启登录自启" : "没能关闭登录自启",
+                    res.Message, ActivityKind.Warning, 60, DurationSeconds: 5, ResetTtl: true, Replace: true));
+            }
+        };
+        menu.Items.Add(auto);
+        menu.Items.Add(repairAuto);
         var editTodo = new System.Windows.Forms.ToolStripMenuItem("编辑待办");
         editTodo.Click += (_, _) => Process.Start(new ProcessStartInfo("notepad.exe", "\"" + TodoFile.PathName + "\"") { UseShellExecute = true });
         SetVerb(editTodo, "编辑");
@@ -1074,7 +1125,20 @@ public sealed partial class App : Application
         SkipMirror(safeShelf);
         menu.Items.Add(safeShelf);
 
-        _refreshTray = null;
+        void Refresh()
+        {
+            if (PortableAutostart == null) return;
+            var snap = PortableAutostart.Inspect();
+            auto.Checked = snap.Enabled;
+            auto.Text = _portableAutoError is { Length: > 0 }
+                ? $"登录 Windows 后启动（操作失败：{PortableAutostartPolicy.StatusText(snap.Status)}）"
+                : $"登录 Windows 后启动（{PortableAutostartPolicy.StatusText(snap.Status)}）";
+            auto.ToolTipText = _portableAutoError is { Length: > 0 } err ? "失败：" + err : snap.Message;
+            SetVerb(auto, snap.Enabled ? "关闭" : "开启");
+            repairAuto.Visible = snap.CanRepairPath;
+        }
+        menu.Opening += (_, _) => Refresh();
+        _refreshTray = Refresh;
         return menu;
     }
 

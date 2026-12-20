@@ -19,9 +19,11 @@ public sealed record MediaState(
 /// 进度统一走 <see cref="PlaybackClock"/>：播放器报的时间轴只在差得多时才对齐，平时按本地时钟推，歌词不抖。
 /// 网易云同时读它的日志拿 songId（歌词按 id 取，不会取到别的版本）；网易云的 SMTC 时间轴不在动时，退回日志里的进度。
 /// </summary>
-public sealed class MediaWatcher
+public sealed class MediaWatcher : IDisposable
 {
     private readonly Dispatcher _ui;
+    private volatile bool _disposed;
+    private System.Threading.CancellationTokenSource? _startCts;
     private GlobalSystemMediaTransportControlsSessionManager? _mgr;
     private GlobalSystemMediaTransportControlsSession? _session;
     private string? _pinnedId;                       // 用户手动切到的来源：候选键（MediaSources.Keys，同程序第 n 个会话是 id#n），或网易云日志伪来源
@@ -48,21 +50,27 @@ public sealed class MediaWatcher
 
     public async Task StartAsync()
     {
+        if (_disposed) return;
         _ncmTimer = new Timer(_ => NcmTick(), null, 800, 700);
+        _startCts = new System.Threading.CancellationTokenSource();
+        var ct = _startCts.Token;
         // 开机自启时系统的媒体会话服务可能还没起来：连不上就隔一会儿再连，而不是这一次开机都没有音乐
         for (var attempt = 1; !await Connect(); attempt++)
         {
+            if (_disposed || ct.IsCancellationRequested) return;
             if (attempt == 1 || attempt % 10 == 0) App.Log($"media: 第 {attempt} 次没连上系统媒体会话，稍后再试");
-            await App.Nap(TimeSpan.FromSeconds(Math.Min(60, 5 * attempt)));
+            try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * attempt)), ct); }
+            catch (OperationCanceledException) { return; }
         }
     }
 
     private async Task<bool> Connect()
     {
+        if (_disposed) return false;
         try
         {
             var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-            if (mgr == null) return false;
+            if (mgr == null || _disposed) return false;
             var old = _mgr;
             if (old != null)
             {
@@ -84,7 +92,49 @@ public sealed class MediaWatcher
     private void OnMgrSessions(GlobalSystemMediaTransportControlsSessionManager m, SessionsChangedEventArgs e) => Attach();
 
     /// <summary>睡眠唤醒后：系统媒体服务可能重启过，旧的连接不再来事件，重连一次。</summary>
-    public void Reconnect() => _ = Task.Run(async () => { await Task.Delay(3000); await Connect(); });
+    public void Reconnect() => _ = Task.Run(async () =>
+    {
+        if (_disposed) return;
+        await Task.Delay(3000);
+        if (!_disposed) await Connect();
+    });
+
+    /// <summary>停止网易云轮询定时器、取消重连等待并摘掉系统媒体会话事件；可重复调用。</summary>
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _startCts?.Cancel(); } catch { }
+        try { _startCts?.Dispose(); } catch { }
+        _startCts = null;
+        var timer = Interlocked.Exchange(ref _ncmTimer, null);
+        try { timer?.Dispose(); } catch { }
+        try
+        {
+            if (_mgr != null)
+            {
+                _mgr.CurrentSessionChanged -= OnMgrChanged;
+                _mgr.SessionsChanged -= OnMgrSessions;
+            }
+        }
+        catch { }
+        try
+        {
+            if (_session != null)
+            {
+                _session.MediaPropertiesChanged -= OnProps;
+                _session.PlaybackInfoChanged -= OnPlayback;
+                _session.TimelinePropertiesChanged -= OnTimeline;
+            }
+        }
+        catch { }
+        _session = null;
+        _mgr = null;
+        UnhookAll();
+        _art = null;
+        _ncmArt = null;
+        Current = null;
+    }
 
     private void UnhookAll()
     {
@@ -120,6 +170,7 @@ public sealed class MediaWatcher
 
     private void NcmTick()
     {
+        if (_disposed) return;
         if (Interlocked.Exchange(ref _ncmBusy, 1) == 1) return;
         try
         {
@@ -187,6 +238,7 @@ public sealed class MediaWatcher
             try
             {
                 using var doc = JsonDocument.Parse(await NcmHttp.GetStringAsync($"https://music.163.com/api/song/detail/?id={id}&ids=%5B{id}%5D"));
+                if (_disposed) return;
                 if (!doc.RootElement.TryGetProperty("songs", out var songs) || songs.GetArrayLength() == 0) return;
                 var s = songs[0];
                 var title = s.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
@@ -215,15 +267,25 @@ public sealed class MediaWatcher
         {
             try
             {
-                var bytes = await NcmHttp.GetByteArrayAsync(pic.Replace("http://", "https://") + "?param=132y132");
+                if (PerfGuard.LowMemory) return;
+                var bytes = await BoundedStreamReader.ReadHttpAsync(
+                    NcmHttp, pic.Replace("http://", "https://") + "?param=132y132", ClipImageBudget.MaxCoverBytes);
+                if (bytes == null || bytes.Length == 0)
+                {
+                    App.Log("网易云封面: 超出 8 MiB 上限或响应为空，回退默认图标");
+                    return;
+                }
+                if (_disposed) return;
+                using var ms = new MemoryStream(bytes);
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
                 bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
                 bmp.DecodePixelWidth = 132;
-                bmp.StreamSource = new MemoryStream(bytes);
+                bmp.StreamSource = ms;
                 bmp.EndInit();
                 bmp.Freeze();
+                if (_disposed) return;
                 _ncmArt = Tuple.Create(id, (BitmapSource)bmp);
                 _ncmCur = null;
             }
@@ -380,21 +442,25 @@ public sealed class MediaWatcher
     private int _refreshing;
     private async Task RefreshAsync()
     {
+        if (_disposed) return;
         if (Interlocked.Exchange(ref _refreshing, 1) == 1) { _again = true; return; }
         try
         {
             do
             {
                 _again = false;
+                if (_disposed) break;
                 var st = Choose(await Read(_session));
+                if (_disposed) break;
                 await _ui.InvokeAsync(() =>
                 {
+                    if (_disposed) return;
                     Clock(st);
                     var changed = !Same(Current, st);
                     Current = st;
                     if (changed) Changed?.Invoke();
                 });
-            } while (_again);
+            } while (_again && !_disposed);
         }
         catch (Exception ex) { App.Log($"media read: {ex.GetType().Name} {ex.HResult:X8} {ex.Message}".TrimEnd()); } // 会话刚关掉时常见，消息为空，记下类型和错误码
         finally { _refreshing = 0; }
@@ -495,22 +561,34 @@ public sealed class MediaWatcher
         {
             await Task.Delay(tries <= 1 ? 600 : 1500);
             _artRetryArmed = 0;
-            await RefreshAsync();
+            if (!_disposed) await RefreshAsync();
         });
     }
+
+    internal static Task<byte[]?> ReadCoverStreamAsync(Stream stream, long knownLength = -1, CancellationToken ct = default) =>
+        BoundedStreamReader.ReadStreamAsync(stream, ClipImageBudget.MaxCoverBytes, knownLength, ct);
 
     private static async Task<(BitmapSource bmp, ulong hash)?> LoadArt(Windows.Storage.Streams.IRandomAccessStreamReference r, string src)
     {
         try
         {
+            if (PerfGuard.LowMemory) return null;
             using var ras = await r.OpenReadAsync();
             if (ras.Size == 0) return null;   // 有的播放器先给一个空流，稍后才写进去
+            if (ras.Size > ClipImageBudget.MaxCoverBytes)
+            {
+                App.Log($"media art: {src} 封面超过 {ClipImageBudget.MaxCoverBytes / 1048576} MiB 上限，回退默认图标");
+                return null;
+            }
             using var net = ras.AsStreamForRead();
-            var ms = new MemoryStream();
-            await net.CopyToAsync(ms);
-            if (ms.Length == 0) return null;
-            var hash = Fnv(ms.GetBuffer().AsSpan(0, (int)ms.Length));
-            ms.Position = 0;
+            var bytes = await ReadCoverStreamAsync(net, (long)ras.Size);
+            if (bytes == null || bytes.Length == 0)
+            {
+                App.Log($"media art: {src} 封面读取为空或超限，回退默认图标");
+                return null;
+            }
+            var hash = Fnv(bytes);
+            using var ms = new MemoryStream(bytes);
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.CacheOption = BitmapCacheOption.OnLoad;

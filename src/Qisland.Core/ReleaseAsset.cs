@@ -14,6 +14,8 @@ public static class ReleaseAsset
     public static int Rank(string name, bool selfContained)
     {
         if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return -1;
+        // 独立便携版（便携入口 + PortableData 配置隔离）不是官方自动更新包，任何更新器都不应选中它。
+        if (name.Contains("-portable", StringComparison.OrdinalIgnoreCase)) return -1;
         var full = IsFull(name);
         // 自带运行时的安装只能用自带运行时的包覆盖（依赖运行时的包会把 runtimeconfig 换掉，没装 .NET 的电脑就起不来了）
         if (selfContained) return full ? 2 : -1;
