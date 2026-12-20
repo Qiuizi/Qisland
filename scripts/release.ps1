@@ -117,7 +117,8 @@ try {
 
     # 3. 发布（依赖框架，体积小；用户需要 .NET 8 桌面运行时。自带运行时的包在 4.5 步）。PathMap + ContinuousIntegrationBuild：源码与调试路径记成稳定虚拟根，不带本机目录或构建批次
     $out = Join-Path $buildDir "Qisland"
-    $pathMap = "$buildDir=/_/build%2C$root=/_/qisland"
+    $buildDirAbs = [IO.Path]::GetFullPath((Join-Path $root $buildDir))
+    $pathMap = "$buildDirAbs=/_/build%2C$root=/_/qisland"
     dotnet publish $csproj -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -p:ContinuousIntegrationBuild=true "-p:PathMap=$pathMap" --artifacts-path $buildArtifacts -o $out --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "发布失败" }
 
