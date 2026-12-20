@@ -110,6 +110,20 @@ function Copy-ReleaseNotices([string]$SourceRoot, [string]$Destination) {
     }
 }
 
+# 固定发布目录内文件/目录时间戳，使 Compress-Archive 与安装器源保持稳定、重复构建产出相同字节。
+function Set-ReleaseTimestamps([string]$Path, [string]$Timestamp = '2026-12-20T00:00:00Z') {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "待规范时间戳的路径不存在：$Path" }
+    $utc = [datetime]::SpecifyKind([datetime]::ParseExact($Timestamp, 'yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture), [DateTimeKind]::Utc)
+    $root = Get-Item -LiteralPath $Path
+    $items = @()
+    if ($root.PSIsContainer) { $items = @(Get-ChildItem -LiteralPath $root.FullName -Recurse -Force) + @($root) }
+    else { $items = @($root) }
+    foreach ($item in $items) {
+        try { $item.LastWriteTimeUtc = $utc } catch { }
+        try { $item.CreationTimeUtc = $utc } catch { }
+    }
+}
+
 function Get-ReleaseForbiddenMarkers([string]$SourceRoot) {
     $markers = New-Object System.Collections.Generic.List[string]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)

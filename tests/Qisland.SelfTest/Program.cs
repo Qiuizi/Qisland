@@ -1192,14 +1192,17 @@ void Eq<T>(T actual, T expected, string name)
         Check(lib.Contains("function Find-Iscc") && lib.Contains("Inno Setup 6\\ISCC.exe") && lib.Contains("function Get-SetupFileName") && lib.Contains("function Get-NumericVersion"), "release-lib.ps1：ISCC 探测与版本号工具");
         Check(buildPortable.Contains("PathMap") && buildPortable.Contains("Copy-ReleaseNotices") && buildPortable.Contains("Assert-ReleasePayloadClean"),
             "Build-Portable.ps1：PathMap 虚拟路径、随包许可和发布内容检查");
-        Check(rel.Contains("ContinuousIntegrationBuild=true") && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $out")
+        Check(rel.Contains("ContinuousIntegrationBuild=true") && rel.Contains("PathMap")
+            && rel.Contains("Set-ReleaseTimestamps -Path $out") && rel.Contains("Set-ReleaseTimestamps -Path $outFull")
+            && rel.Contains("Set-ReleaseTimestamps -Path $portableOut")
+            && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $out")
             && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $outFull")
             && rel.Contains("Copy-ReleaseNotices -SourceRoot $root -Destination $portableOut")
             && rel.Contains("Assert-ReleasePayloadClean -PayloadPath $out -SourceRoot $root")
             && rel.Contains("Assert-ReleasePayloadClean -PayloadPath $outFull -SourceRoot $root")
             && rel.Contains("Assert-ReleasePayloadClean -PayloadPath $portableOut -SourceRoot $root")
             && rel.Contains("Assert-ReleasePayloadClean -PayloadPath $stageSetupExe -SourceRoot $root"),
-            "release.ps1：常规/完整/便携/安装器构建前纳入并检查许可与路径");
+            "release.ps1：虚拟路径、固定时间戳、常规/完整/便携/安装器构建前纳入并检查许可与路径");
         var noticeFiles = new[] {
             "LICENSE", "THIRD_PARTY.md", "integrations/workbuddy-checkin/LICENSE",
             "licenses/README.md", "licenses/QRCoder-LICENSE.txt", "licenses/FluentIcons-LICENSE.txt",
@@ -1209,8 +1212,9 @@ void Eq<T>(T actual, T expected, string name)
         var missingNotices = noticeFiles.Where(f => !File.Exists(Path.Combine(root, f)) || new FileInfo(Path.Combine(root, f)).Length == 0).ToList();
         Check(missingNotices.Count == 0, "随包许可/声明/归属文件齐全且非空：" + string.Join(",", missingNotices));
         Check(lib.Contains("function Copy-ReleaseNotices") && lib.Contains("function Assert-ReleasePayloadClean")
+            && lib.Contains("function Set-ReleaseTimestamps")
             && lib.Contains("function Get-ReleaseForbiddenMarkers") && lib.Contains("function Get-ReleaseNoticeFiles")
-            && lib.Contains("UTF-16LE") && lib.Contains("OrdinalIgnoreCase"), "release-lib.ps1：许可复制与 UTF-8/UTF-16LE 路径/凭据检查函数");
+            && lib.Contains("UTF-16LE") && lib.Contains("OrdinalIgnoreCase"), "release-lib.ps1：许可复制、固定时间戳与 UTF-8/UTF-16LE 路径/凭据检查函数");
 
         // 有 PowerShell 就做真正的语法解析（PC 上一定有 powershell.exe；没有就跳过这一项，不算通过）
         var ps = new[] { "pwsh", OperatingSystem.IsWindows() ? "powershell.exe" : "" }.FirstOrDefault(n => n.Length > 0 && Which(n));
