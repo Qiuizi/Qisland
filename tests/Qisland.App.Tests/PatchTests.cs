@@ -101,30 +101,30 @@ internal static class PatchTests
         object? PickFrom(string[] names, bool full = false, bool setup = false)
         {
             var assets = names.Select(name => new { name, size = 512L, digest = "sha256:" + new string('a', 64),
-                browser_download_url = "https://github.com/Qiuizi/Qisland/releases/download/v5.3.2/" + name }).ToArray();
+                browser_download_url = "https://github.com/Qiuizi/Qisland/releases/download/v5.4.0/" + name }).ToArray();
             var api = System.Text.Json.JsonSerializer.Serialize(new[] { new
             {
-                tag_name = "v5.3.2", draft = false, prerelease = false, name = "Qisland 5.3.2",
-                html_url = "https://github.com/Qiuizi/Qisland/releases/tag/v5.3.2", assets
+                tag_name = "v5.4.0", draft = false, prerelease = false, name = "Qisland 5.4.0",
+                html_url = "https://github.com/Qiuizi/Qisland/releases/tag/v5.4.0", assets
             } });
             return pick.Invoke(null, [api, "5.3.1", false, full, setup, false, true, null]);
         }
         string? UrlOf(object? item) => item?.GetType().GetProperty("PackageUrl")?.GetValue(item) as string;
         var official = new[]
         {
-            "Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-full-x64.zip",
-            "Qisland-5.3.2-win-x64.zip", "Qisland-5.3.2-Setup.exe", "SHA256SUMS-5.3.2.txt"
+            "Qisland-5.4.0-portable-x64.zip", "Qisland-5.4.0-full-x64.zip",
+            "Qisland-5.4.0-win-x64.zip", "Qisland-5.4.0-Setup.exe", "SHA256SUMS-5.4.0.txt"
         };
-        foreach (var order in new[] { official, official.Reverse().ToArray(), ["Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-win-x64.zip"] })
+        foreach (var order in new[] { official, official.Reverse().ToArray(), ["Qisland-5.4.0-portable-x64.zip", "Qisland-5.4.0-win-x64.zip"] })
         {
             var u = UrlOf(PickFrom(order));
-            Check(u != null && u.EndsWith("/Qisland-5.3.2-win-x64.zip", StringComparison.Ordinal), "framework-dependent update picks win-x64, never portable");
+            Check(u != null && u.EndsWith("/Qisland-5.4.0-win-x64.zip", StringComparison.Ordinal), "framework-dependent update picks win-x64, never portable");
         }
         var fullUrl = UrlOf(PickFrom(official, full: true));
-        Check(fullUrl != null && fullUrl.EndsWith("/Qisland-5.3.2-full-x64.zip", StringComparison.Ordinal), "self-contained update picks full zip, never portable");
+        Check(fullUrl != null && fullUrl.EndsWith("/Qisland-5.4.0-full-x64.zip", StringComparison.Ordinal), "self-contained update picks full zip, never portable");
         var setupUrl = UrlOf(PickFrom(official, full: true, setup: true));
-        Check(setupUrl != null && setupUrl.EndsWith("/Qisland-5.3.2-Setup.exe", StringComparison.Ordinal), "setup install picks Setup.exe, never portable");
-        Check(UrlOf(PickFrom(["Qisland-5.3.2-portable-x64.zip"])) == null, "portable-only release rejected as updater package");
+        Check(setupUrl != null && setupUrl.EndsWith("/Qisland-5.4.0-Setup.exe", StringComparison.Ordinal), "setup install picks Setup.exe, never portable");
+        Check(UrlOf(PickFrom(["Qisland-5.4.0-portable-x64.zip"])) == null, "portable-only release rejected as updater package");
     }
 
     internal static void CommandSize()

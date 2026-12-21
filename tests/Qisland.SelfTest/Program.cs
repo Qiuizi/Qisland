@@ -387,10 +387,10 @@ void Eq<T>(T actual, T expected, string name)
     Eq(PickZip(true, "Qisland-4.3.0-win-x64.zip", "Qisland-4.3.0-full-x64.zip"), "Qisland-4.3.0-full-x64.zip", "自带运行时：拿 full 包");
     Check(PickZip(true, "Qisland-4.2.0-win-x64.zip") == null, "自带运行时：没有 full 包就不自动更新");
     Eq(PickZip(false, "notes.txt", "Qisland.zip"), "Qisland.zip", "旧规则：没有 win-x64 时用第一个 zip");
-    Eq(PickZip(false, "Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-win-x64.zip"), "Qisland-5.3.2-win-x64.zip", "依赖运行时：portable 在前也拿 win-x64");
-    Eq(PickZip(false, "Qisland-5.3.2-win-x64.zip", "Qisland-5.3.2-portable-x64.zip"), "Qisland-5.3.2-win-x64.zip", "依赖运行时：portable 在后也拿 win-x64");
-    Eq(PickZip(true, "Qisland-5.3.2-portable-x64.zip", "Qisland-5.3.2-full-x64.zip"), "Qisland-5.3.2-full-x64.zip", "自带运行时：portable 不顶替 full");
-    Check(PickZip(false, "Qisland-5.3.2-portable-x64.zip") == null && PickZip(true, "Qisland-5.3.2-portable-x64.zip") == null, "独立便携包不作为自动更新包");
+    Eq(PickZip(false, "Qisland-5.4.0-portable-x64.zip", "Qisland-5.4.0-win-x64.zip"), "Qisland-5.4.0-win-x64.zip", "依赖运行时：portable 在前也拿 win-x64");
+    Eq(PickZip(false, "Qisland-5.4.0-win-x64.zip", "Qisland-5.4.0-portable-x64.zip"), "Qisland-5.4.0-win-x64.zip", "依赖运行时：portable 在后也拿 win-x64");
+    Eq(PickZip(true, "Qisland-5.4.0-portable-x64.zip", "Qisland-5.4.0-full-x64.zip"), "Qisland-5.4.0-full-x64.zip", "自带运行时：portable 不顶替 full");
+    Check(PickZip(false, "Qisland-5.4.0-portable-x64.zip") == null && PickZip(true, "Qisland-5.4.0-portable-x64.zip") == null, "独立便携包不作为自动更新包");
     // 4.2.0 及以前的规则（第一个 zip 或带 win-x64 的）永远拿不到 full 包
     string? Old(params string[] names) { string? z = null; foreach (var n in names) { if (!n.EndsWith(".zip")) continue; if (z == null || n.Contains("win-x64")) z = n; } return z; }
     Eq(Old("Qisland-4.3.0-full-x64.zip", "Qisland-4.3.0-win-x64.zip"), "Qisland-4.3.0-win-x64.zip", "旧更新器不会误拿 full 包");
@@ -1100,8 +1100,8 @@ void Eq<T>(T actual, T expected, string name)
     Eq(ReleaseAsset.Rank("Qisland-5.0.0-Setup.exe", false), -1, "依赖运行时的更新器不会拿 Setup.exe");
     Eq(ReleaseAsset.Rank("SHA256SUMS-5.0.0.txt", true), -1, "校验文件不是更新包");
     Eq(ReleaseAsset.Rank("Qisland-5.0.0-full-x64.zip", true), 2, "Setup.exe 装的（有 hostfxr.dll）只用 full 包更新");
-    Eq(ReleaseAsset.Rank("Qisland-5.3.2-portable-x64.zip", false), -1, "依赖运行时更新器不选独立便携包");
-    Eq(ReleaseAsset.Rank("Qisland-5.3.2-portable-x64.zip", true), -1, "自带运行时更新器不选独立便携包");
+    Eq(ReleaseAsset.Rank("Qisland-5.4.0-portable-x64.zip", false), -1, "依赖运行时更新器不选独立便携包");
+    Eq(ReleaseAsset.Rank("Qisland-5.4.0-portable-x64.zip", true), -1, "自带运行时更新器不选独立便携包");
     Eq(SetupInfo.SetupFileName("v5.0.0"), "Qisland-5.0.0-Setup.exe", "Setup.exe 文件名");
     Check(SetupInfo.SameDir(@"C:\Users\x\AppData\Local\Programs\Qisland\", @"c:/users/x/appdata/local/programs/qisland") && !SetupInfo.SameDir(@"C:\A\Qisland", @"C:\B\Qisland") && !SetupInfo.SameDir(null, "x"), "安装目录比较（大小写 / 斜杠 / 结尾）");
 
