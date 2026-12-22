@@ -80,6 +80,7 @@ internal static class Program
         if (args is ["--edge-530"]) return IslandEdges.Run();
         if (args is ["--feedback-530"]) return IslandFeedback.Run();
         if (args is ["--island-rating"]) return IslandRating.Run();
+        if (args is ["--rating-failure-ui"]) return RatingFailureUi.Run();
         if (args is ["--rating-perf"]) return IslandRating.RunPerf();
         if (args is ["--rating-e2e", var endpoint]) return IslandRating.RunE2E(endpoint);
         if (args is ["--feedback-submit"]) return FeedbackSubmitTests.Run();
@@ -146,6 +147,8 @@ internal static class Program
         Run(nameof(VerifyCompactTitleAlignment), VerifyCompactTitleAlignment);
         Run(nameof(VerifyIdleCapsuleLayout), VerifyIdleCapsuleLayout);
         Run(nameof(VerifyDownloads), VerifyDownloads);
+        Run("Rating card failure UI & draft contract (restore/SavedLocally/key)", () =>
+            Assert(RatingFailureUi.Run() == 0, "rating failure UI / draft contract regression failed (see FAIL_CHECK lines)"));
 
         Console.WriteLine($"Qisland.App.Tests: {_passed} passed, {_failed} failed");
         if (_failed > 0) return 1;
@@ -1397,11 +1400,7 @@ internal static class Program
             CopySnapshotFixture(root, mockAppRoot);
             var mockFiles = Directory.GetFiles(mockAppRoot, "*", SearchOption.AllDirectories);
             Assert(mockFiles.Length <= 40, "mock app snapshot uses minimal whitelist (" + mockFiles.Length + " files)");
-            Assert(mockFiles.All(f => !f.Contains(Path.Combine(".local", ""), StringComparison.OrdinalIgnoreCase)
-                && !f.Contains("PortableData", StringComparison.OrdinalIgnoreCase)
-                && !f.EndsWith("workbuddy-auth.bin", StringComparison.OrdinalIgnoreCase)
-                && !f.EndsWith("approval.key", StringComparison.OrdinalIgnoreCase)
-                && !f.EndsWith("feedback.db", StringComparison.OrdinalIgnoreCase)),
+            Assert(FindSnapshotWhitelistViolation(mockAppRoot) == null,
                 "mock app snapshot contains no .local/PortableData/authorization/user data");
             var syncScriptPs = Path.Combine(mockAppRoot, "scripts", "sync-plugin-snapshot.ps1");
             var relZip = Path.Combine("releases", "my-days-countdown-diy", "1.0.0", "my-days-countdown-diy-v1.0.0.zip");
@@ -2280,6 +2279,35 @@ internal static class Program
                 CopyRel("themes/" + Path.GetFileName(f));
     }
 
+    private static string? SnapshotRelativePathViolation(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return "empty";
+        if (Path.IsPathRooted(relativePath)) return "rooted:" + relativePath;
+        var segments = relativePath.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0 || segments.Any(s => s == "..")) return "traversal:" + relativePath;
+        for (int i = 0; i < segments.Length - 1; i++)
+        {
+            if (segments[i].Equals(".local", StringComparison.OrdinalIgnoreCase)) return "component .local";
+            if (segments[i].Equals("PortableData", StringComparison.OrdinalIgnoreCase)) return "component PortableData";
+        }
+        var name = segments[^1];
+        foreach (var sensitive in new[] { "workbuddy-auth.bin", "approval.key", "feedback.db" })
+            if (name.Equals(sensitive, StringComparison.OrdinalIgnoreCase)) return "sensitive file " + sensitive;
+        return null;
+    }
+
+    private static string? FindSnapshotWhitelistViolation(string snapshotRoot)
+    {
+        var rootFull = Path.GetFullPath(snapshotRoot);
+        foreach (var f in Directory.GetFiles(rootFull, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(rootFull, Path.GetFullPath(f));
+            var v = SnapshotRelativePathViolation(rel);
+            if (v != null) return v + " at " + rel;
+        }
+        return null;
+    }
+
     /// <summary>回归测试：TEMP 位于仓库内部时测试夹具不得递归复制自身，且不得带入 .local/dist/releases/链接/敏感数据。</summary>
     private static void VerifyFixtureCopyGuard()
     {
@@ -2318,6 +2346,28 @@ internal static class Program
             Assert(!File.Exists(Path.Combine(dst, "dist", "Qisland", "PortableData", "auth.bin")), "fixture excludes PortableData");
             Assert(!Directory.Exists(Path.Combine(dst, "mock-app-snapshot")), "fixture does not recurse into destination");
             Assert(Directory.GetFiles(dst, "*", SearchOption.AllDirectories).Length <= 7, "fixture stays minimal");
+
+            Assert(FindSnapshotWhitelistViolation(dst) == null, "clean fixture passes relative whitelist check");
+            foreach (var rel in new[]
+            {
+                Path.Combine(".local", "nested", "state.json"),
+                Path.Combine("plugins", "PortableData", "user.json"),
+                Path.Combine("sub", "workbuddy-auth.bin"),
+                Path.Combine("sub", "approval.key"),
+                "feedback.db",
+            })
+            {
+                var injected = Path.Combine(dst, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(injected)!);
+                File.WriteAllText(injected, "synthetic-negative");
+                Assert(FindSnapshotWhitelistViolation(dst) != null && SnapshotRelativePathViolation(rel) != null,
+                    "whitelist guard rejects protected component/sensitive file: " + rel);
+                File.Delete(injected);
+                Assert(FindSnapshotWhitelistViolation(dst) == null, "removing negative file restores clean check: " + rel);
+            }
+            Assert(SnapshotRelativePathViolation(Path.Combine("scripts", "sync-plugin-snapshot.ps1")) == null
+                && SnapshotRelativePathViolation(".local-test/file.json") == null,
+                "whitelist check matches full component names only, not substring .local");
 
             // CopyDirectory 对目标在源内部/链接的保护
             var srcDir = Path.Combine(synthetic, "src-copy");

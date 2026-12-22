@@ -336,6 +336,52 @@ internal static class FeedbackSubmitTests
             }
             foreach (var f in FeedbackSubmit.PendingPaths(retryData)) FeedbackSubmit.DeletePending(f);
 
+            // 4b) 设置页单项重试：409 冲突 / 413 / 422 / 500 一律保留草稿且内容不被改写
+            foreach (var (code, body, err) in new[]
+            {
+                (409, "{\"ok\":false,\"saved\":false,\"error\":\"idempotency_conflict\"}", "conflict"),
+                (413, "{\"error\":\"too_large\"}", "too_large"),
+                (422, "{\"error\":\"empty_feedback\"}", "invalid"),
+                (500, "boom", "server_500"),
+            })
+            {
+                using var rs = new FakeServer();
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", rs.BaseUrl + "/v1/feedback");
+                rs.Enqueue(code, body, code == 500 ? "text/plain" : "application/json; charset=utf-8");
+                var pk = FeedbackSubmit.Create("suggestion", 3, new[] { "其他" }, "single-retry-" + code, "5.5.0", "manual", "single-key-" + code)!;
+                var pPath = FeedbackSubmit.SavePending(pk, retryData);
+                var one = FeedbackSender.RetrySingleAsync(pPath, retryData).GetAwaiter().GetResult();
+                Assert(!one.Ok && one.Error == err && one.Kept && one.SavedLocally && File.Exists(pPath)
+                    && FeedbackSubmit.TryLoadPending(pPath, out var still, out _) && still != null && still.IdempotencyKey == pk.IdempotencyKey,
+                    $"RetrySingleAsync {code} keeps draft on disk with original key");
+                Assert(FeedbackSubmit.TryDeletePending(pPath, retryData, pk), "cleanup single retry draft");
+            }
+            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+
+            // 4c) SavedLocally/PendingPath 与磁盘一致 + 同键异内容拒绝 + 编辑换键只留一份
+            using (var contractSrv = new FakeServer())
+            {
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", contractSrv.BaseUrl + "/v1/feedback");
+                var c1 = FeedbackSubmit.Create("rating", 4, new[] { "自动隐藏" }, "contract-draft", "5.5.0", "manual", "contract-key-1")!;
+                contractSrv.Enqueue(500, "boom", "text/plain");
+                var f1 = FeedbackSender.SendDetailedAsync(c1, retryData).GetAwaiter().GetResult();
+                Assert(!f1.Ok && f1.SavedLocally && f1.PendingPath != null && File.Exists(f1.PendingPath)
+                    && f1.PendingPath == FeedbackSubmit.PendingPathFor(c1, retryData), "500 SavedLocally and PendingPath match disk file");
+                var sameKeyOther = c1 with { Note = "different content with same key" };
+                bool conflictThrow = false;
+                try { FeedbackSubmit.SavePending(sameKeyOther, retryData); } catch (IOException) { conflictThrow = true; }
+                Assert(conflictThrow, "SavePending rejects different content reusing an existing key");
+                contractSrv.Enqueue(201, ReceiptJson(c1));
+                var f2 = FeedbackSender.SendDetailedAsync(c1, retryData).GetAwaiter().GetResult();
+                Assert(f2.Ok && !f2.SavedLocally && f2.PendingPath == null && FeedbackSubmit.PendingPaths(retryData).Length == 0,
+                    "unchanged retry with same key succeeds and removes draft");
+                // 编辑后未改内容 EditPending 返回同键旧文件；改内容才换键
+                var savedC = FeedbackSubmit.EditPending(
+                    FeedbackSubmit.SavePending(c1, retryData), retryData, "rating", 4, c1.Tags, c1.Note, "5.5.0", c1);
+                Assert(savedC != null && savedC.IdempotencyKey == c1.IdempotencyKey, "EditPending unchanged content keeps key");
+                foreach (var f in FeedbackSubmit.PendingPaths(retryData)) FeedbackSubmit.DeletePending(f);
+            }
+
             // 5) 取消重试保留剩余项
             var cancelData = Path.Combine(dir, "retry-cancel");
             Directory.CreateDirectory(cancelData);

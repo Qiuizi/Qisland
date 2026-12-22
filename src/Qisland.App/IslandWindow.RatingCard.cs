@@ -153,6 +153,7 @@ public sealed partial class IslandWindow
             var chip = new Border { Padding = new Thickness(10, 0, 10, 0), Height = 26, CornerRadius = new CornerRadius(9), Margin = new Thickness(0, 0, 6, 6), Child = chipLabel };
             var btn = IslandButton(chip, () =>
             {
+                if (_toolSheet != body || dismissed || submitted) return;
                 kind = kind == key ? null : key;
                 pendingKey = null;
                 invalidateDraft();
@@ -174,6 +175,7 @@ public sealed partial class IslandWindow
             var chip = new Border { Padding = new Thickness(8, 0, 8, 0), Height = 24, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 5, 5), Child = chipLabel };
             var btn = IslandButton(chip, () =>
             {
+                if (_toolSheet != body || dismissed || submitted) return;
                 if (!chosenTags.Add(key)) chosenTags.Remove(key);
                 pendingKey = null;
                 invalidateDraft();
@@ -259,7 +261,7 @@ public sealed partial class IslandWindow
         laterLabel.VerticalAlignment = VerticalAlignment.Center;
         later = IslandButton(laterChip, () =>
         {
-            if (_toolSheet != body) return;
+            if (_toolSheet != body || submitted || dismissed) return;
             if (source == "invite") { inviteState?.MarkSnoozed(); ReturnFromTools(); onDone?.Invoke(); }
             else
             {
@@ -282,7 +284,7 @@ public sealed partial class IslandWindow
             neverLabel.VerticalAlignment = VerticalAlignment.Center;
             never = IslandButton(neverChip, () =>
             {
-                if (_toolSheet != body) return;
+                if (_toolSheet != body || submitted || dismissed) return;
                 inviteState?.MarkNeverAgain();
                 ReturnFromTools(); onDone?.Invoke();
             });
@@ -326,7 +328,7 @@ public sealed partial class IslandWindow
         bool PersistEdit()
         {
             if (savedPendingPath == null) return true;
-            if (FeedbackSender.IsSending) { SetStatus("正在发送，请稍后保存修改。"); return false; }
+            if (submitted || FeedbackSender.IsSending) { SetStatus("正在发送，请稍后保存修改。"); return false; }
             try
             {
                 var updated = Qisland.Core.FeedbackSubmit.EditPending(savedPendingPath, App.DataDir,
@@ -350,38 +352,72 @@ public sealed partial class IslandWindow
             if (_toolSheet == body && !dismissed && !submitted && savedPendingPath != null) PersistEdit();
         };
 
+        void SetBusy(bool busy)
+        {
+            submitted = busy;
+            starRow.IsEnabled = !busy;
+            kindRow.IsEnabled = !busy;
+            tagRow.IsEnabled = !busy;
+            later.IsEnabled = !busy;
+            if (never != null) never.IsEnabled = !busy;
+            edit.IsReadOnly = busy;
+            submitLabel.Text = busy ? "提交中…" : "提交";
+            if (busy) submit.IsEnabled = false;
+            else PaintSubmit();
+        }
+
+        void TrackSavedDraft(SendOutcome outcome, Qisland.Core.FeedbackSubmit.Payload sent)
+        {
+            if (outcome.SavedLocally && outcome.PendingPath != null)
+            {
+                savedPendingPath = outcome.PendingPath;
+                // 以磁盘上实际草稿作为编辑基准（expected 哈希校验），保证编辑后旧文件被替换且只留一份。
+                savedPayload = Qisland.Core.FeedbackSubmit.LoadPending(savedPendingPath) ?? sent;
+                pendingKey = savedPayload.IdempotencyKey;
+            }
+            else
+            {
+                savedPendingPath = null;
+                savedPayload = null;
+                pendingKey = null;
+            }
+        }
+
         async void Submit()
         {
-            if (_toolSheet != body || submitted) return;
+            if (_toolSheet != body || dismissed || submitted) return;
+            if (FeedbackSender.IsSending) { SetStatus("有反馈正在发送，请稍候再试。"); return; }
             if (savedPendingPath != null && !PersistEdit()) return;
             pendingKey ??= Guid.NewGuid().ToString("N");
             var payload = Qisland.Core.FeedbackSubmit.Create(
                 kind ?? (stars != null ? "rating" : "suggestion"),
                 stars, chosenTags, edit.Text, Updater.Current, source, pendingKey);
             if (payload == null) { SetStatus("再选个星级或写一句吧。"); return; }
-            submitted = true;
-            starRow.IsEnabled = kindRow.IsEnabled = tagRow.IsEnabled = later.IsEnabled = false;
-            if (never != null) never.IsEnabled = false;
-            edit.IsReadOnly = true;
-            submit.IsEnabled = false;
-            submitLabel.Text = "提交中…";
+            SetBusy(true);
             SetStatus("");
             sendCts?.Cancel();
             sendCts?.Dispose();
             var cts = sendCts = new CancellationTokenSource();
-            var outcome = await FeedbackSender.SendDetailedAsync(payload, App.DataDir, cts.Token);
+            SendOutcome outcome;
+            try { outcome = await FeedbackSender.SendDetailedAsync(payload, App.DataDir, cts.Token); }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or System.IO.IOException or InvalidOperationException or TaskCanceledException)
+            {
+                var pPath = Qisland.Core.FeedbackSubmit.PendingPathFor(payload, App.DataDir);
+                var kept = Qisland.Core.FeedbackSubmit.TryLoadPending(pPath, out var dp, out _) && dp != null
+                    && Qisland.Core.FeedbackSubmit.ContentHash(dp) == Qisland.Core.FeedbackSubmit.ContentHash(payload);
+                outcome = new SendOutcome(false, cts.IsCancellationRequested ? "cancelled" : "network", kept, kept ? pPath : null);
+            }
             if (ReferenceEquals(sendCts, cts)) { sendCts = null; cts.Dispose(); }
-            submitted = false;
-            submitLabel.Text = "提交";
-            PaintSubmit();
+            if (dismissed || _toolSheet != body) { submitted = false; return; }
+            SetBusy(false);
             if (outcome.Ok)
             {
                 pendingKey = null;
                 savedPendingPath = null;
+                savedPayload = null;
                 // 任何入口确认提交成功（主动邀请/手动评分）都停止后续主动邀请。
                 RatingInvites?.MarkRated();
                 (Application.Current as App)?.MarkFeedbackSubmitted();
-                if (_toolSheet != body) { onDone?.Invoke(); return; }
                 // 服务端确认成功才提示；短暂停留让用户看到确认，再自动收起。
                 SetStatus("已收到，谢谢！");
                 _ = Dispatcher.BeginInvoke(new Action(() =>
@@ -392,41 +428,53 @@ public sealed partial class IslandWindow
             }
             else if (outcome.Error == "cancelled")
             {
-                // 用户关掉了卡片，不再更新已销毁界面
+                TrackSavedDraft(outcome, payload);
+                SetStatus(outcome.SavedLocally
+                    ? "已取消本次发送，内容已保存到本地草稿。"
+                    : "已取消本次发送。");
             }
             else if (outcome.Error == "conflict")
             {
-                pendingKey = null;
-                if (!outcome.SavedLocally) { savedPendingPath = null; savedPayload = null; }
-                SetStatus("这条内容与此前提交冲突，未保存。请修改内容后再提交。");
+                TrackSavedDraft(outcome, payload);
+                SetStatus(outcome.SavedLocally
+                    ? "这条内容与此前提交冲突，服务端未入库；本地草稿已保留，请修改内容后再提交。"
+                    : "这条内容与此前提交冲突，未保存。请修改内容后再提交。");
             }
-            else if (outcome.Error is "invalid" or "too_large"
-                || outcome.Error.StartsWith("http_", StringComparison.Ordinal)
-                || outcome.Error.StartsWith("server_", StringComparison.Ordinal))
+            else if (outcome.Error is "invalid" or "too_large")
             {
-                if (!outcome.SavedLocally) { savedPendingPath = null; savedPayload = null; }
-                SetStatus(outcome.Error == "too_large"
-                    ? "内容超过长度限制，未保存。请精简后再提交。"
-                    : "服务端未接受这条内容（" + outcome.Error + "），未保存。请修改后再提交。");
-            }
-            else if (outcome.SavedLocally)
-            {
-                savedPendingPath = outcome.PendingPath;
-                SetStatus(outcome.Error switch
-                {
-                    "unconfigured" => "在线反馈服务尚未上线。内容已保存到本地草稿，也可以点「邮件反馈」。",
-                    "offline" or "network" or "timeout" => "现在连不上网。内容已保存到本地草稿，稍后可重试，或到设置中编辑/删除。",
-                    "rate_limited" => "发送太频繁，内容已保存到本地草稿，稍后再试。",
-                    "unverified" => "未收到服务端确认，内容已保存到本地草稿，稍后可在设置中重试。",
-                    _ => "没能提交（" + outcome.Error + "）。内容已保存到本地草稿，稍后可重试或在设置中编辑/删除。",
-                });
+                TrackSavedDraft(outcome, payload);
+                if (outcome.SavedLocally)
+                    SetStatus(outcome.Error == "too_large"
+                        ? "内容超过长度限制，服务端未入库；本地草稿仍保留在本地，可修改后再试。"
+                        : "服务端未接受这条内容（" + outcome.Error + "），服务端未入库；本地草稿仍保留在本地。");
+                else
+                    SetStatus(outcome.Error == "too_large"
+                        ? "内容超过长度限制，未保存。请精简后再提交。"
+                        : "服务端未接受这条内容（" + outcome.Error + "），未保存。请修改后再提交。");
             }
             else
             {
-                savedPendingPath = null;
-                SetStatus(outcome.Error == "save_failed"
-                    ? "没能提交，而且本地草稿也保存失败，内容尚未保存。请保留文字并检查磁盘后再试。"
-                    : "没能提交（" + outcome.Error + "），未保存。");
+                TrackSavedDraft(outcome, payload);
+                if (outcome.SavedLocally)
+                {
+                    SetStatus(outcome.Error switch
+                    {
+                        "unconfigured" => source == "manual"
+                            ? "在线反馈服务尚未上线。内容已保存到本地草稿，也可以点「邮件反馈」。"
+                            : "在线反馈服务尚未上线。内容已保存到本地草稿，稍后可在设置中重试。",
+                        "offline" or "network" => "现在连不上网。内容已保存到本地草稿，稍后可重试，或到设置中编辑/删除。",
+                        "timeout" => "请求超时，服务端是否收到尚未确认。内容已保存到本地草稿，稍后可重试。",
+                        "rate_limited" => "发送太频繁，内容已保存到本地草稿，稍后再试。",
+                        "unverified" => "未收到服务端确认，内容已保存到本地草稿，稍后可在设置中重试。",
+                        _ => "没能提交（" + outcome.Error + "），内容已保存到本地草稿，稍后可重试或在设置中编辑/删除。",
+                    });
+                }
+                else
+                {
+                    SetStatus(outcome.Error == "save_failed"
+                        ? "没能提交，而且本地草稿也保存失败，内容尚未保存。请保留文字并检查磁盘后再试。"
+                        : "没能提交（" + outcome.Error + "），未保存。");
+                }
             }
         }
 
@@ -464,10 +512,10 @@ public sealed partial class IslandWindow
             int value = i + 1;
             starBtn.Click += (_, _) =>
             {
-                if (_toolSheet != body || dismissed) return;
-                invalidateDraft();
+                if (_toolSheet != body || dismissed || submitted) return;
                 stars = value;
                 pendingKey = null;
+                invalidateDraft();
                 PaintStars(null);
                 PaintChips();
                 PaintSubmit();
@@ -478,7 +526,14 @@ public sealed partial class IslandWindow
         submit.MouseEnter += (_, _) => PaintSubmit();
         submit.MouseLeave += (_, _) => PaintSubmit();
         submit.IsKeyboardFocusWithinChanged += (_, _) => PaintSubmit();
-        edit.TextChanged += (_, _) => { invalidateDraft(); pendingKey = null; PaintSubmit(); Refit(); };
+        edit.TextChanged += (_, _) =>
+        {
+            if (submitted || dismissed) return;
+            pendingKey = null;
+            invalidateDraft();
+            PaintSubmit();
+            Refit();
+        };
 
         body.PreviewKeyDown += (_, e) =>
         {
