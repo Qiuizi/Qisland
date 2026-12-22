@@ -16,8 +16,8 @@ $projectXml = [xml](Get-Content -LiteralPath (Join-Path $app 'Qisland.App.csproj
 $projectVersion = @($projectXml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0].Trim()
 if ($projectVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z\.]+)?$') { throw "Invalid project Version in Qisland.App.csproj: $projectVersion" }
 $expected = @{
-    'App.cs' = 'FA4EB3139BDBA1A99AECF19892260B2426600BBE137278688414502B5CD3A6F3'
-    'TrayControls.xaml' = '92a922bc3aa7237c92ef287078f0f6f6880204519e671cde27cb2f946031c5b5'
+    'App.cs' = 'FE08CA093FA865F5B62C913FFDF8276D72D9A65E2FB55631F052AB50F11900B0'
+    'TrayControls.xaml' = 'E992F6C69FF1E42388174FDB4BA92CFFDA9DBDC9C3B5933F6CFFFCD701FE4A8F'
 }
 # Protect against applying stale overlays. A Git checkout may use CRLF.
 foreach ($name in $expected.Keys) {
