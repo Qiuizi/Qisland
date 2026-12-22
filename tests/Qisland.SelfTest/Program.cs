@@ -1184,7 +1184,7 @@ void Eq<T>(T actual, T expected, string name)
         var buildPortable = File.ReadAllText(Path.Combine(root, "scripts", "Build-Portable.ps1"));
         Check(!buildPortable.Contains("Qisland-5.3.1") && buildPortable.Contains("Qisland-$projectVersion") && buildPortable.Contains("Qisland.App.csproj"),
             "Build-Portable.ps1：输出目录读取项目版本");
-        Check(buildPortable.Contains("'App.cs' = 'FE08CA093FA865F5B62C913FFDF8276D72D9A65E2FB55631F052AB50F11900B0'")
+        Check(buildPortable.Contains("'App.cs' = '5CAF515A3EF7508F086B4200738082C5D5201006F8ADFFAFCC6A838798E5BC98'")
             && buildPortable.Contains("'TrayControls.xaml' = 'E992F6C69FF1E42388174FDB4BA92CFFDA9DBDC9C3B5933F6CFFFCD701FE4A8F'"),
             "Build-Portable.ps1：保留便携覆盖文件哈希保护");
         Check(rel.Contains("release-stage-") && rel.Contains("[IO.Directory]::Move($stageDirAbs, $candidateDir)")
