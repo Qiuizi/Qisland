@@ -1184,8 +1184,8 @@ void Eq<T>(T actual, T expected, string name)
         var buildPortable = File.ReadAllText(Path.Combine(root, "scripts", "Build-Portable.ps1"));
         Check(!buildPortable.Contains("Qisland-5.3.1") && buildPortable.Contains("Qisland-$projectVersion") && buildPortable.Contains("Qisland.App.csproj"),
             "Build-Portable.ps1：输出目录读取项目版本");
-        Check(buildPortable.Contains("'App.cs' = 'FA4EB3139BDBA1A99AECF19892260B2426600BBE137278688414502B5CD3A6F3'")
-            && buildPortable.Contains("'TrayControls.xaml' = '92a922bc3aa7237c92ef287078f0f6f6880204519e671cde27cb2f946031c5b5'"),
+        Check(buildPortable.Contains("'App.cs' = 'FE08CA093FA865F5B62C913FFDF8276D72D9A65E2FB55631F052AB50F11900B0'")
+            && buildPortable.Contains("'TrayControls.xaml' = 'E992F6C69FF1E42388174FDB4BA92CFFDA9DBDC9C3B5933F6CFFFCD701FE4A8F'"),
             "Build-Portable.ps1：保留便携覆盖文件哈希保护");
         Check(rel.Contains("release-stage-") && rel.Contains("[IO.Directory]::Move($stageDirAbs, $candidateDir)")
             && rel.Contains("Join-Path $candidateDir $sumsName"), "release.ps1：整套生成后一次交付到新目录，保留已有候选");
