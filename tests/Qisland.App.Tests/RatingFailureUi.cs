@@ -80,6 +80,7 @@ internal static class RatingFailureUi
                 RunFailureCase(island, server, root, source, "saveFailed", CaseKind.SaveFailed);
                 RunInFlightGuard(island, server, root, source);
                 RunCloseDuringSend(island, server, root, source);
+                RunCloseDuringSendFailure(island, server, root, source);
                 RunDraftRetryFlow(island, server, root, source);
                 RunInviteActionsAfterFailure(island, server, root, source);
             }
@@ -343,7 +344,9 @@ internal static class RatingFailureUi
         App.DataDir = dir;
         Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", server.BaseUrl + "/");
         FeedbackSender.TimeoutForTest = TimeSpan.FromSeconds(8);
-        server.EnqueueDynamic(200, delayMs: 1200);
+        // Controlled arrival + response-release gate: the request must be observed at the
+        // loopback server and the client must still be sending before the original card is closed.
+        var gate = server.EnqueueGatedDynamic(200);
         try
         {
             ForceClose(island);
@@ -351,17 +354,50 @@ internal static class RatingFailureUi
             Check(island.OpenRatingCard(source) == null, label + " first card opens");
             island.FindRatingNote()!.Text = "first-card-note";
             Check(InvokeButton(island.FindRatingButton("Submit")!), label + " submit clicked");
-            PumpUntil(() => FeedbackSender.IsSending, 2000);
-            Check(InvokeButton(island.FindRatingButton("Close")!), label + " close clickable during send");
+
+            // Phase: request arrived at the loopback server AND the client is still sending.
+            bool arrivedAndSending = PumpUntil(() => gate.Arrived && FeedbackSender.IsSending, 3000);
+            Check(arrivedAndSending, label + " stage=arrival-and-sending: request arrived=" + gate.Arrived + " isSending=" + FeedbackSender.IsSending);
+            if (!arrivedAndSending)
+            {
+                Check(false, label + " stage=arrival-and-sending: abort close because request/sending state was not confirmed");
+                return;
+            }
+
+            // Only now close the original card while the request is confirmed in flight.
+            var close = island.FindRatingButton("Close");
+            Check(close != null, label + " stage=close-button-present: close button exists while sending");
+            if (close == null)
+            {
+                Check(false, label + " stage=close-button-present: abort close because Close button is missing");
+                return;
+            }
+            Check(InvokeButton(close), label + " close clickable during send");
             Check(PumpUntil(() => !island.RatingSheetOpen, 2000), label + " card closed during send");
 
             Check(island.OpenRatingCard(source == "manual" ? "invite" : "manual") == null, label + " next card opens");
             var nextNote = island.FindRatingNote()!;
             nextNote.Text = "next-card-note";
-            Pump(1300);
+            // Release the old response only after the new card is open and filled in.
+            gate.Release();
+            bool oldTaskDone = PumpUntil(() => !FeedbackSender.IsSending, 4000);
+            Check(oldTaskDone, label + " stage=old-task-completed: closed-card send settled after response release");
             Check(island.RatingSheetOpen, label + " late completion of closed card does not close next card");
             Check(nextNote.Text == "next-card-note", label + " next card text not polluted by closed card");
             Check(!island.RatingStatusText().Contains("已收到") && !island.RatingStatusText().Contains("已保存"), label + " next card status not polluted: " + island.RatingStatusText());
+
+            // Rebuild/cleanup after the closed-card send settles: closing the card cancels the
+            // in-flight send, so its draft is retained for retry while the next card stays clean.
+            var nextSubmit = island.FindRatingButton("Submit");
+            Check(nextSubmit != null && nextSubmit.IsEnabled, label + " next card submit operable after closed-card send");
+            Check(island.FindRatingButton("Later")!.IsEnabled, label + " next card later operable after closed-card send");
+            Check(!nextNote.IsReadOnly, label + " next card note editable after closed-card send");
+            var keptDrafts = FeedbackSubmit.PendingPaths(dir);
+            Check(keptDrafts.Length == 1, label + " stage=draft-cleanup: closed-card send keeps exactly one draft (got " + keptDrafts.Length + ")");
+            if (keptDrafts.Length == 1)
+            {
+                Check(FeedbackSubmit.LoadPending(keptDrafts[0])?.Note == "first-card-note", label + " stage=draft-cleanup: kept draft holds the closed-card note");
+            }
         }
         catch (Exception ex)
         {
@@ -369,6 +405,76 @@ internal static class RatingFailureUi
         }
         finally
         {
+            try { gate.Release(); } catch { }
+            ForceClose(island);
+        }
+    }
+
+    private static void RunCloseDuringSendFailure(IslandWindow island, FakeServer server, string root, string source)
+    {
+        var label = source + "/close-during-send-failure";
+        var dir = CaseDir(root, label.Replace('/', '-'));
+        App.DataDir = dir;
+        Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", server.BaseUrl + "/");
+        FeedbackSender.TimeoutForTest = TimeSpan.FromSeconds(8);
+        // Late failure receipt (500) held behind a release gate so ordering is controlled.
+        var gate = server.EnqueueGated(500, "{\"error\":\"boom\"}");
+        try
+        {
+            ForceClose(island);
+            island.RatingInvites = new FeedbackInvites(Path.Combine(root, "inv-" + label.Replace('/', '-')), "5.5.0");
+            Check(island.OpenRatingCard(source) == null, label + " first card opens");
+            island.FindRatingNote()!.Text = "first-card-note";
+            Check(InvokeButton(island.FindRatingButton("Submit")!), label + " submit clicked");
+
+            bool arrivedAndSending = PumpUntil(() => gate.Arrived && FeedbackSender.IsSending, 3000);
+            Check(arrivedAndSending, label + " stage=arrival-and-sending: request arrived=" + gate.Arrived + " isSending=" + FeedbackSender.IsSending);
+            if (!arrivedAndSending)
+            {
+                Check(false, label + " stage=arrival-and-sending: abort close because request/sending state was not confirmed");
+                return;
+            }
+
+            var close = island.FindRatingButton("Close");
+            Check(close != null, label + " stage=close-button-present: close button exists while sending");
+            if (close == null)
+            {
+                Check(false, label + " stage=close-button-present: abort close because Close button is missing");
+                return;
+            }
+            Check(InvokeButton(close), label + " close clickable during send");
+            Check(PumpUntil(() => !island.RatingSheetOpen, 2000), label + " card closed during send");
+
+            Check(island.OpenRatingCard(source == "manual" ? "invite" : "manual") == null, label + " next card opens");
+            var nextNote = island.FindRatingNote()!;
+            nextNote.Text = "next-card-note";
+            gate.Release();
+            bool oldTaskDone = PumpUntil(() => !FeedbackSender.IsSending, 4000);
+            Check(oldTaskDone, label + " stage=old-task-completed: closed-card send settled after failure release");
+            Check(island.RatingSheetOpen, label + " late failure of closed card does not close next card");
+            Check(nextNote.Text == "next-card-note", label + " next card text not polluted by closed card failure");
+            Check(!island.RatingStatusText().Contains("已收到") && !island.RatingStatusText().Contains("已保存"), label + " next card status not polluted: " + island.RatingStatusText());
+
+            // A 500 while the card was closed persists a draft; the next card must not be blocked or polluted.
+            var drafts = FeedbackSubmit.PendingPaths(dir);
+            Check(drafts.Length == 1, label + " stage=draft-cleanup: one draft kept for closed-card failure (got " + drafts.Length + ")");
+            if (drafts.Length == 1)
+            {
+                var kept = FeedbackSubmit.LoadPending(drafts[0]);
+                Check(kept?.Note == "first-card-note", label + " stage=draft-cleanup: kept draft holds closed-card note");
+            }
+            var nextSubmit = island.FindRatingButton("Submit");
+            Check(nextSubmit != null && nextSubmit.IsEnabled, label + " next card submit operable after closed-card failure");
+            Check(island.FindRatingButton("Later")!.IsEnabled, label + " next card later operable after closed-card failure");
+            Check(!nextNote.IsReadOnly, label + " next card note editable after closed-card failure");
+        }
+        catch (Exception ex)
+        {
+            Check(false, label + " threw " + ex.ToString());
+        }
+        finally
+        {
+            try { gate.Release(); } catch { }
             ForceClose(island);
         }
     }
@@ -669,10 +775,20 @@ internal static class RatingFailureUi
         return port;
     }
 
+    private sealed class ResponseGate
+    {
+        private readonly TaskCompletionSource<bool> _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Arrived => _arrived.Task.IsCompleted;
+        public Task ReleasedTask => _released.Task;
+        public void SignalArrived() => _arrived.TrySetResult(true);
+        public void Release() => _released.TrySetResult(true);
+    }
+
     private sealed class FakeServer : IDisposable
     {
         private sealed record Req(string Key, string Body, string Hash);
-        private sealed record RespSpec(int Status, string Body, int DelayMs, bool Dynamic);
+        private sealed record RespSpec(int Status, string Body, int DelayMs, bool Dynamic, ResponseGate? Gate = null);
 
         private readonly HttpListener _listener = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<RespSpec> _responses = new();
@@ -704,6 +820,22 @@ internal static class RatingFailureUi
             else Enqueue(status, "", delayMs);
         }
 
+        // Gated response: the handler signals arrival once the request body is read and
+        // then blocks until the test releases the gate, removing any reliance on a fixed delay.
+        public ResponseGate EnqueueGatedDynamic(int status)
+        {
+            var gate = new ResponseGate();
+            _responses.Enqueue(new RespSpec(status, "", 0, true, gate));
+            return gate;
+        }
+
+        public ResponseGate EnqueueGated(int status, string body)
+        {
+            var gate = new ResponseGate();
+            _responses.Enqueue(new RespSpec(status, body, 0, false, gate));
+            return gate;
+        }
+
         public IEnumerable<string> KeysForBody(string bodyPart)
             => _requests.Where(r => r.Body.Contains(bodyPart, StringComparison.Ordinal)).Select(r => r.Key);
 
@@ -730,6 +862,11 @@ internal static class RatingFailureUi
                         var req = new Req(key, bodyText, hash);
                         _requests.Enqueue(req);
                         if (!_responses.TryDequeue(out var spec)) spec = new RespSpec(500, "{}", 0, false);
+                        if (spec.Gate != null)
+                        {
+                            spec.Gate.SignalArrived();
+                            await spec.Gate.ReleasedTask.ConfigureAwait(false);
+                        }
                         if (spec.DelayMs > 0) await Task.Delay(spec.DelayMs);
                         int status = spec.Status;
                         string respBody = spec.Body;
