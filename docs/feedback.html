@@ -133,9 +133,9 @@ textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
 </footer>
 <script>
 (() => {
-  // 端点：生产服务上线并配置前保持为空，绝不向未配置的占位域名发送请求。
-  // 部署时由发布流程替换为真实 HTTPS 端点（如 https://<你的域名>/v1/feedback/web）。
-  const ENDPOINT = "";
+  // 正式问卷提交地址。
+
+  const ENDPOINT = "https://47.109.68.15:80/v1/feedback/web";
   const $ = (s) => document.querySelector(s);
   const state = $("#fbState");
   const submitBtn = $("#fbSubmit");

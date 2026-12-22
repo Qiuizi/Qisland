@@ -155,13 +155,13 @@ internal static class RatingFailureUi
             switch (kind)
             {
                 case CaseKind.Unconfigured:
-                    Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                    Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
                     break;
                 case CaseKind.Offline:
                     Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "http://127.0.0.1:" + FreeClosedPort() + "/");
                     break;
                 case CaseKind.SaveFailed:
-                    Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                    Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
                     Directory.CreateDirectory(Path.Combine(dir, "feedback"));
                     File.WriteAllText(Path.Combine(dir, "feedback", "pending"), "not-a-directory");
                     break;

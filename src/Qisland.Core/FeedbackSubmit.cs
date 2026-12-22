@@ -12,10 +12,10 @@ namespace Qisland.Core;
 public static class FeedbackSubmit
 {
     /// <summary>
-    /// 默认反馈端点。生产服务尚未部署/授权前保持为空，避免向无关或占位域名发送请求。
-    /// 测试或正式部署时通过环境变量 QISLAND_FEEDBACK_ENDPOINT 或发布配置显式注入。
+    /// 正式匿名反馈端点，仅在用户确认提交或重试时发送。
+    /// 环境变量 QISLAND_FEEDBACK_ENDPOINT 可覆盖地址，设为 off 禁用在线提交。
     /// </summary>
-    public const string DefaultEndpoint = "";
+    public const string DefaultEndpoint = "https://47.109.68.15:80/v1/feedback";
     public const int MaxNoteChars = 1000;
     internal const int MaxTagChars = 40;
     public const int MaxTags = 32;
@@ -52,12 +52,13 @@ public static class FeedbackSubmit
         return sb.ToString();
     }
 
-    /// <summary>反馈端点。默认空（未上线不发网）；仅接受 https 或本机回环 http 地址。</summary>
+    /// <summary>反馈端点。仅接受 https 或本机回环 http 地址。</summary>
     public static string Endpoint
     {
         get
         {
             var raw = Environment.GetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT");
+            if (string.Equals(raw?.Trim(), "off", StringComparison.OrdinalIgnoreCase)) return "";
             var candidate = !string.IsNullOrWhiteSpace(raw) ? raw.Trim() : DefaultEndpoint;
             if (string.IsNullOrWhiteSpace(candidate)) return "";
             if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri)) return "";

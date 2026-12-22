@@ -109,8 +109,8 @@ internal static class FeedbackSubmitTests
             Assert(pathsAfterEdit.Length == 1 && FeedbackSubmit.LoadPending(pathsAfterEdit[0])!.Note == "新内容", "edited draft persisted");
             foreach (var f in pathsAfterEdit) FeedbackSubmit.DeletePending(f);
 
-            // 默认未配置端点，绝不发往占位域名；路径穿越幂等键被清洗
-            Assert(FeedbackSubmit.DefaultEndpoint == "", "default endpoint is empty when unconfigured");
+            // 正式端点与离线覆盖分开验证；路径穿越幂等键被清洗
+            Assert(FeedbackSubmit.DefaultEndpoint == "https://47.109.68.15:80/v1/feedback", "production feedback endpoint");
             var traversal = FeedbackSubmit.Create("other", null, null, "safe", "5.5.0", "app-manual", "..\\..\\evil/key");
             Assert(traversal != null && !traversal.IdempotencyKey.Contains('.') && !traversal.IdempotencyKey.Contains('/') && !traversal.IdempotencyKey.Contains('\\'),
                 "idempotency key sanitized against path traversal");
@@ -124,6 +124,10 @@ internal static class FeedbackSubmitTests
             var oldTimeout = FeedbackSender.TimeoutForTest;
             try
             {
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", null);
+                Assert(FeedbackSubmit.Endpoint == FeedbackSubmit.DefaultEndpoint, "default endpoint active without override");
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
+                Assert(!FeedbackSubmit.IsConfigured, "explicit offline override");
                 Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "http://example.com/v1/feedback");
                 Assert(!FeedbackSubmit.IsConfigured, "non-loopback plaintext http endpoint rejected");
                 Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "http://127.0.0.1:18766/v1/feedback");
@@ -226,7 +230,7 @@ internal static class FeedbackSubmitTests
             var payload = FeedbackSubmit.Create("rating", 4, new[] { "自动隐藏" }, "回执测试", "5.5.0", "manual", "recv-1")!;
 
             // 1) 未配置端点：不发网、保存本地草稿；随后直发成功应清除同键同内容草稿
-            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
             var oUnconf = FeedbackSender.SendDetailedAsync(payload, data).GetAwaiter().GetResult();
             Assert(!oUnconf.Ok && oUnconf.Error == "unconfigured" && oUnconf.SavedLocally && FeedbackSubmit.PendingPaths(data).Length == 1,
                 "unconfigured saves pending without network");
@@ -311,7 +315,7 @@ internal static class FeedbackSubmitTests
             // 3) 写盘失败：dataDir 是文件（无法创建子目录），不得声称已保存
             var badDataFile = Path.Combine(dir, "not-a-dir.txt");
             File.WriteAllText(badDataFile, "x");
-            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
             var oSaveFail = FeedbackSender.SendDetailedAsync(payload, badDataFile).GetAwaiter().GetResult();
             Assert(!oSaveFail.Ok && oSaveFail.Error == "save_failed" && !oSaveFail.SavedLocally, "disk write failure reports not saved");
 
@@ -356,7 +360,7 @@ internal static class FeedbackSubmitTests
                     $"RetrySingleAsync {code} keeps draft on disk with original key");
                 Assert(FeedbackSubmit.TryDeletePending(pPath, retryData, pk), "cleanup single retry draft");
             }
-            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+            Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
 
             // 4c) SavedLocally/PendingPath 与磁盘一致 + 同键异内容拒绝 + 编辑换键只留一份
             using (var contractSrv = new FakeServer())

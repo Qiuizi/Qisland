@@ -303,7 +303,7 @@ internal static class IslandRating
                 Console.WriteLine("E2E step2 invite card ok"); Console.Out.Flush();
 
                 // 3) 未配置端点：本地保存草稿；编辑换用新幂等键并更新草稿内容，如实提示尚未发送
-                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
                 if (island.OpenRatingCard("manual") != null) throw new InvalidOperationException("open manual card for draft failed");
                 island.ClickRatingStar(3);
                 island.FindRatingNote()!.Text = "draft-edit-e2e";
@@ -327,7 +327,7 @@ internal static class IslandRating
                 foreach (var f in Qisland.Core.FeedbackSubmit.PendingPaths(dir)) Qisland.Core.FeedbackSubmit.TryDeletePending(f, dir);
 
                 // 4) 未配置保存后恢复服务，再次点击提交：成功并移除同键草稿
-                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "off");
                 if (island.OpenRatingCard("manual") != null) throw new InvalidOperationException("open manual card for resubmit failed");
                 island.ClickRatingStar(2);
                 island.FindRatingNote()!.Text = "draft-resubmit-e2e";
