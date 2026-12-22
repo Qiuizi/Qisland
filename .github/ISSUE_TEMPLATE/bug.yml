@@ -1,0 +1,77 @@
+name: 🐞 问题反馈
+description: 报告一个能复现的问题（崩溃、显示错误、行为不符合预期）
+title: "[问题] 一句话描述"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！填写前请先搜一下[已有 issue](https://github.com/Qiuizi/Qisland/issues?q=)，避免重复。
+        **请不要上传日志、截图里的私人内容（待办、通知、文件路径、授权文件等）**，提交前自己检查一遍。
+  - type: dropdown
+    id: version
+    attributes:
+      label: Qisland 版本
+      options:
+        - 5.4.0
+        - 更早版本（请在描述里写明）
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - 便携版（解压即用）
+        - 安装程序 Setup.exe
+        - 不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题出现在哪个功能？
+      options:
+        - 岛的显示 / 位置 / 动画
+        - 自动隐藏 / 点击穿透
+        - 剪贴板
+        - 音乐 / 歌词
+        - 天气 / 待办 / 倒计时
+        - 日历 / 课表 / 作业
+        - AI / 额度
+        - WorkBuddy
+        - 插件 / 插件市场
+        - 开机自启 / 更新
+        - 其他（请在描述里说明）
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么？
+      description: 期望的行为 + 实际的行为。能复现的话写一下步骤。
+      placeholder: "比如：全屏看视频时岛还是会弹出来，期望它自动隐藏。步骤：1. … 2. …"
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 出现频率
+      options:
+        - 每次都有
+        - 偶尔出现
+        - 只出现过一次
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本（选填）
+      placeholder: "Win11 24H2 / Win10 22H2 …"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我确认没有提交日志、授权文件、私人内容或系统路径
+          required: true

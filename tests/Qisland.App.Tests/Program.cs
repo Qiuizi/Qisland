@@ -79,6 +79,10 @@ internal static class Program
         if (args is ["--split-530"]) return SplitTests.Run();
         if (args is ["--edge-530"]) return IslandEdges.Run();
         if (args is ["--feedback-530"]) return IslandFeedback.Run();
+        if (args is ["--island-rating"]) return IslandRating.Run();
+        if (args is ["--rating-perf"]) return IslandRating.RunPerf();
+        if (args is ["--rating-e2e", var endpoint]) return IslandRating.RunE2E(endpoint);
+        if (args is ["--feedback-submit"]) return FeedbackSubmitTests.Run();
         if (args is ["--classic-530"]) return IslandTools.Run();
         if (args is ["--island-weather"])
         {

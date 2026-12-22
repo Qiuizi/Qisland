@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>反馈与建议 · Qisland</title>
+<meta name="description" content="给 Qisland 打个分、提个建议。匿名、免登录，30 秒完成。">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<style>
+/* 反馈页专用样式：复用官网色板与按钮语言 */
+.fb-form{max-width:560px;margin:0 auto;display:grid;gap:22px}
+.fb-q{background:var(--white);border:var(--bw) solid var(--ink);border-radius:18px;box-shadow:var(--shadow-stk);padding:20px}
+.fb-q legend,.fb-q .q-title{font-weight:900;font-size:18px;margin-bottom:12px;display:block}
+.fb-opts{display:grid;gap:8px}
+.fb-opt{display:flex;align-items:center;gap:10px;border:2px solid var(--ink);border-radius:12px;padding:10px 14px;background:var(--paper);cursor:pointer;font-weight:700;min-height:44px;transition:transform .14s var(--ease-out)}
+.fb-opt:active{transform:scale(.98)}
+.fb-opt input{accent-color:var(--cobalt);width:18px;height:18px}
+.fb-opt.checked{background:var(--lime)}
+.fb-stars{display:flex;gap:6px;justify-content:space-between}
+.fb-star{flex:1;aspect-ratio:1;border:2px solid var(--ink);border-radius:12px;background:var(--paper);cursor:pointer;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;min-height:48px;transition:transform .14s var(--ease-out)}
+.fb-star:active{transform:scale(.94)}
+.fb-star.on{background:var(--lime);font-weight:900}
+.fb-star-label{text-align:center;color:#555;font-size:13px;min-height:20px;margin-top:8px;font-weight:700}
+.fb-tags{display:flex;flex-wrap:wrap;gap:8px}
+.fb-tag{border:2px solid var(--ink);border-radius:var(--r-pill);padding:6px 14px;background:var(--paper);cursor:pointer;font-weight:700;min-height:40px;transition:transform .14s var(--ease-out)}
+.fb-tag:active{transform:scale(.96)}
+.fb-tag.on{background:var(--pink);color:var(--white)}
+textarea{width:100%;min-height:96px;border:2px solid var(--ink);border-radius:12px;padding:12px;font:inherit;resize:vertical;background:var(--paper)}
+textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
+.fb-note{color:#444;font-size:13px;margin-top:8px}
+.fb-actions{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.fb-state{font-weight:800;min-height:24px}
+.fb-state.err{color:#b3261e}
+.fb-state.ok{color:#1e7d3c}
+.fb-more{max-width:560px;margin:26px auto 0;display:grid;gap:10px}
+.fb-more a{display:flex;justify-content:space-between;align-items:center;border:2px solid var(--ink);border-radius:12px;padding:12px 16px;text-decoration:none;font-weight:800;background:var(--white);min-height:48px}
+.fb-hint{max-width:560px;margin:0 auto 26px;color:#444;font-size:14px}
+@media (max-width:560px){.fb-stars{gap:4px}.fb-star{font-size:18px}}
+</style>
+</head>
+<body>
+<a class="skip" href="#fb-main">跳到反馈表单</a>
+<main id="fb-main" style="padding:clamp(28px,6vw,72px) var(--pad);">
+  <div class="wrap">
+    <h1 class="lat" style="font-size:clamp(30px,6vw,52px);line-height:1.1;margin-bottom:14px;">Feedback<br>反馈与建议</h1>
+    <p class="fb-hint">不需要 GitHub 账号，也不需要留联系方式。<strong>匿名提交</strong>，不收集设备信息，30 秒完成。</p>
+    <p class="fb-hint" id="fbOfflineBanner" style="display:none;background:var(--white);border:2px solid var(--ink);border-radius:12px;padding:12px 14px;font-weight:700;">
+      在线反馈服务尚未上线，本页面当前仅用于预览问卷结构。需要反馈请使用下方 GitHub Issues、Discussions 或邮件。
+    </p>
+
+    <form class="fb-form" id="fbForm" novalidate>
+      <fieldset class="fb-q">
+        <legend>1 · 你目前还在使用 Qisland 吗？</legend>
+        <div class="fb-opts">
+          <label class="fb-opt"><input type="radio" name="usage" value="daily" required> 每天都在用</label>
+          <label class="fb-opt"><input type="radio" name="usage" value="sometimes"> 偶尔用用</label>
+          <label class="fb-opt"><input type="radio" name="usage" value="dropped"> 下载过，后来不用了</label>
+          <label class="fb-opt"><input type="radio" name="usage" value="never"> 还没有下载</label>
+        </div>
+      </fieldset>
+
+      <fieldset class="fb-q" id="ratingQ">
+        <legend>2 · 你愿意给 Qisland 打几分？（没用过可以跳过）</legend>
+        <div class="fb-stars" role="radiogroup" aria-label="星级">
+          <button type="button" class="fb-star" data-v="1" aria-label="1 星：很不满意">★</button>
+          <button type="button" class="fb-star" data-v="2" aria-label="2 星：不太满意">★</button>
+          <button type="button" class="fb-star" data-v="3" aria-label="3 星：一般">★</button>
+          <button type="button" class="fb-star" data-v="4" aria-label="4 星：比较满意">★</button>
+          <button type="button" class="fb-star" data-v="5" aria-label="5 星：非常满意">★</button>
+        </div>
+        <div class="fb-star-label" id="starLabel" aria-live="polite"></div>
+      </fieldset>
+
+      <fieldset class="fb-q">
+        <legend>3 · 你最喜欢哪个功能？（多选）</legend>
+        <div class="fb-tags" data-role="love">
+          <button type="button" class="fb-tag">灵动岛外观</button>
+          <button type="button" class="fb-tag">剪贴板</button>
+          <button type="button" class="fb-tag">音乐歌词</button>
+          <button type="button" class="fb-tag">天气</button>
+          <button type="button" class="fb-tag">日程 / 课表</button>
+          <button type="button" class="fb-tag">AI 额度</button>
+          <button type="button" class="fb-tag">WorkBuddy</button>
+          <button type="button" class="fb-tag">待办 / 倒计时</button>
+          <button type="button" class="fb-tag">插件</button>
+          <button type="button" class="fb-tag">其他</button>
+        </div>
+      </fieldset>
+
+      <fieldset class="fb-q">
+        <legend>4 · 最影响你使用体验的是什么？（多选，可选没有）</legend>
+        <div class="fb-tags" data-role="pain">
+          <button type="button" class="fb-tag">内存占用</button>
+          <button type="button" class="fb-tag">CPU 占用</button>
+          <button type="button" class="fb-tag">动画卡顿</button>
+          <button type="button" class="fb-tag">全屏遮挡</button>
+          <button type="button" class="fb-tag">自动隐藏</button>
+          <button type="button" class="fb-tag">开机自启</button>
+          <button type="button" class="fb-tag">多屏适配</button>
+          <button type="button" class="fb-tag">功能太复杂</button>
+          <button type="button" class="fb-tag">没有明显问题</button>
+          <button type="button" class="fb-tag">其他</button>
+        </div>
+      </fieldset>
+
+      <fieldset class="fb-q">
+        <legend id="noteLegend">5 · 如果只能改一个地方，你希望我改什么？（选填）</legend>
+        <textarea id="fbNote" maxlength="1000" placeholder="一句话就够。已经卸载的话，也欢迎说说为什么。"></textarea>
+        <p class="fb-note">匿名提交 · 不带日志或设备信息 · 正文最多 1000 字</p>
+      </fieldset>
+
+      <div class="fb-actions">
+        <button type="submit" class="btn btn-ink btn-lg" id="fbSubmit">提交反馈</button>
+        <span class="fb-state" id="fbState" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <nav class="fb-more" aria-label="其他反馈渠道">
+      <a href="https://github.com/Qiuizi/Qisland/issues" target="_blank" rel="noopener noreferrer">GitHub Issues<span aria-hidden="true">→</span></a>
+      <a href="https://github.com/Qiuizi/Qisland/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions<span aria-hidden="true">→</span></a>
+      <a href="mailto:quilian6609@gmail.com">邮件：quilian6609@gmail.com<span aria-hidden="true">→</span></a>
+    </nav>
+  </div>
+</main>
+<footer class="foot">
+  <img src="assets/logo-light.svg" alt="Qisland" width="135" height="30">
+  <p>该知道的，抬眼就知道。</p>
+  <p class="credit">Qisland · MIT 许可 · <a href="https://github.com/Qiuizi/Qisland">GitHub</a> · <a href="./">官网</a></p>
+</footer>
+<script>
+(() => {
+  // 端点：生产服务上线并配置前保持为空，绝不向未配置的占位域名发送请求。
+  // 部署时由发布流程替换为真实 HTTPS 端点（如 https://<你的域名>/v1/feedback/web）。
+  const ENDPOINT = "";
+  const $ = (s) => document.querySelector(s);
+  const state = $("#fbState");
+  const submitBtn = $("#fbSubmit");
+  let stars = null;
+  let draftKey = null;
+
+  const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
+  const resetKey = () => { draftKey = null; };
+
+  if (!ENDPOINT) {
+    $("#fbOfflineBanner").style.display = "block";
+    submitBtn.textContent = "服务未上线（暂不可提交）";
+  }
+
+  document.querySelectorAll(".fb-star").forEach(btn => {
+    btn.addEventListener("click", () => {
+      stars = Number(btn.dataset.v);
+      resetKey();
+      document.querySelectorAll(".fb-star").forEach(b => b.classList.toggle("on", Number(b.dataset.v) <= stars));
+      $("#starLabel").textContent = ["很不满意", "不太满意", "一般", "比较满意", "非常满意"][stars - 1];
+    });
+  });
+  document.querySelectorAll(".fb-tags").forEach(group => {
+    group.querySelectorAll(".fb-tag").forEach(tag => {
+      tag.addEventListener("click", () => {
+        resetKey();
+        // 「没有明显问题」与其余互斥
+        if (group.dataset.role === "pain" && tag.textContent === "没有明显问题" && !tag.classList.contains("on")) {
+          group.querySelectorAll(".fb-tag").forEach(t => t.classList.toggle("on", t === tag));
+          return;
+        }
+        tag.classList.toggle("on");
+        if (group.dataset.role === "pain") {
+          const none = Array.from(group.querySelectorAll(".fb-tag")).find(t => t.textContent === "没有明显问题");
+          if (none && tag !== none && tag.classList.contains("on")) none.classList.remove("on");
+        }
+      });
+    });
+  });
+  $("#fbNote").addEventListener("input", resetKey);
+  // 选择「还没有下载」时跳过星级；选择「后来不用了」时提示填写停止使用原因
+  document.querySelectorAll('input[name="usage"]').forEach(r => {
+    r.addEventListener("change", () => {
+      resetKey();
+      const skip = r.value === "never" && r.checked;
+      const dropped = r.value === "dropped" && r.checked;
+      $("#ratingQ").style.opacity = skip ? .45 : 1;
+      if (skip) { stars = null; document.querySelectorAll(".fb-star").forEach(b => b.classList.remove("on")); $("#starLabel").textContent = ""; }
+      $("#noteLegend").textContent = dropped
+        ? "5 · 方便说说为什么不再使用 Qisland 吗？（选填）"
+        : "5 · 如果只能改一个地方，你希望我改什么？（选填）";
+      $("#fbNote").placeholder = dropped
+        ? "比如：内存偏高、全屏遮挡、功能用不上、有更好的替代……"
+        : "一句话就够。已经卸载的话，也欢迎说说为什么。";
+    });
+  });
+  document.querySelectorAll(".fb-opt").forEach(label => {
+    label.querySelector("input").addEventListener("change", () => {
+      document.querySelectorAll(".fb-opt").forEach(l => l.classList.toggle("checked", l.querySelector("input").checked));
+    });
+  });
+
+  $("#fbForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!ENDPOINT) {
+      state.className = "fb-state err";
+      state.textContent = "在线反馈服务尚未上线，没有发出任何数据。请使用下方的 GitHub 或邮件渠道。";
+      return;
+    }
+    const usage = document.querySelector('input[name="usage"]:checked');
+    if (!usage) { state.className = "fb-state err"; state.textContent = "先选一下第 1 题吧。"; return; }
+    const note = $("#fbNote").value.trim();
+    const love = Array.from(document.querySelectorAll('[data-role="love"] .fb-tag.on')).map(t => t.textContent);
+    const pain = Array.from(document.querySelectorAll('[data-role="pain"] .fb-tag.on')).map(t => t.textContent);
+    if (stars == null && !note && love.length === 0 && pain.length === 0) {
+      state.className = "fb-state err"; state.textContent = "打个分或随便写一句都行，现在还是空的。"; return;
+    }
+    const usageMap = { daily: "状态：每天使用", sometimes: "状态：偶尔使用", dropped: "状态：已停用", never: "状态：未下载" };
+    const tags = [usageMap[usage.value], ...love.map(t => "喜欢：" + t), ...pain.map(t => "问题：" + t)].filter(Boolean).slice(0, 8);
+    const kindMap = { daily: "rating", sometimes: "rating", dropped: "suggestion", never: "suggestion" };
+    draftKey = draftKey || newKey();
+    const body = {
+      idempotency_key: draftKey,
+      app_version: "web",
+      kind: stars != null ? "rating" : kindMap[usage.value] || "other",
+      stars, tags, note: note || null, source: "web",
+    };
+    submitBtn.disabled = true;
+    state.className = "fb-state"; state.textContent = "提交中…";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const resp = await fetch(ENDPOINT, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal,
+      });
+      if (resp.ok || resp.status === 409) {
+        draftKey = null;
+        state.className = "fb-state ok";
+        state.textContent = "已收到，谢谢你的反馈！";
+        submitBtn.textContent = "已提交";
+        return;
+      }
+      throw new Error("HTTP " + resp.status);
+    } catch (err) {
+      submitBtn.disabled = false;
+      state.className = "fb-state err";
+      state.textContent = err && err.name === "AbortError"
+        ? "提交超时。你的内容还留在页面上，可以点按钮重试。"
+        : "没能提交（网络不通或服务暂不可用）。你的内容还留在页面上，稍后再试，或用下面的 GitHub / 邮件渠道。";
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+})();
+</script>
+</body>
+</html>

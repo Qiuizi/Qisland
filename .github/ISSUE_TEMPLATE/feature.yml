@@ -1,0 +1,37 @@
+name: 💡 功能建议
+description: 提一个新功能或改进想法
+title: "[建议] 一句话描述"
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        想法越具体越好：解决什么问题、大概想要什么交互。不一定都会做，会按投票和精力排期。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 和哪块相关？
+      options:
+        - 岛的外观 / 动效 / 自定义
+        - 显示的信息（天气、日程、待办…）
+        - 剪贴板 / 音乐歌词
+        - AI / 额度
+        - 插件 / 插件市场
+        - 性能 / 稳定性
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你的想法
+      description: 想解决什么问题？理想的使用方式是什么样？
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我确认没有提交日志、授权文件、私人内容或系统路径
+          required: true

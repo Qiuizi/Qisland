@@ -1,0 +1,493 @@
+using Qisland.App.Design;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace Qisland.App;
+
+// 灵动岛里的原生「评价与建议」卡片：星级 → 类型 → 标签 → 可选正文 → 匿名提交。
+// 视觉沿用右键便签（IslandWindow.Feedback.cs）的布局与主题刷新方式；
+// 提交走 FeedbackSender，服务端确认成功才显示「已收到」；失败时内容留在本地草稿，可重试。
+public sealed partial class IslandWindow
+{
+    private Action? _refreshRatingPalette;
+
+    /// <summary>主动邀请状态机；由 App 在启动时注入（snapshot/demo 场景为 null）。</summary>
+    internal FeedbackInvites? RatingInvites { get; set; }
+
+    private static readonly (string Key, string Label)[] RatingKinds =
+    [
+        ("rating", "使用评价"),
+        ("suggestion", "功能建议"),
+        ("bug", "遇到问题"),
+        ("performance", "性能"),
+        ("ui", "外观交互"),
+        ("plugin", "插件"),
+        ("other", "其他"),
+    ];
+
+    private static readonly (string Key, string Label)[] RatingTags =
+    [
+        ("内存占用", "内存占用"), ("CPU 占用", "CPU 占用"), ("动画流畅度", "动画流畅度"),
+        ("全屏遮挡", "全屏遮挡"), ("多屏适配", "多屏适配"), ("自动隐藏", "自动隐藏"),
+        ("开机自启", "开机自启"), ("剪贴板", "剪贴板"), ("音乐歌词", "音乐歌词"),
+        ("AI 功能", "AI 功能"), ("WorkBuddy", "WorkBuddy"), ("插件市场", "插件市场"),
+        ("自动更新", "自动更新"), ("功能过于复杂", "功能过于复杂"), ("其他", "其他"),
+    ];
+
+    private static readonly string[] StarLabels = ["很不满意", "不太满意", "一般", "比较满意", "非常满意"];
+
+    private static Geometry? _starGeometry;
+    private static Geometry StarGeometry => _starGeometry ??= Geometry.Parse(
+        "M10 1.5 L12.6 7.1 L18.7 7.9 L14.3 12.1 L15.4 18.1 L10 15.2 L4.6 18.1 L5.7 12.1 L1.3 7.9 L7.4 7.1 Z");
+
+    /// <summary>
+    /// 打开评分卡片。source: invite=主动邀请, manual=手动入口。
+    /// onDone 在卡片收起后回调（供邀请状态机记录）。
+    /// </summary>
+    internal string? OpenRatingCard(string source, Action? onDone = null, bool allowSnapshot = false)
+    {
+        if (_toolsClosed || (SnapshotMode && !allowSnapshot)) return "现在无法打开评价。";
+        if (ClickLocked) return "关闭点击穿透后，才能在岛上评价。";
+        if (_hidden) return "先让岛显示，再评价。";
+        if (Approvals?.Pending.Count > 0) return "先处理岛上待确认的操作。";
+
+        const int transitMs = 6500;
+        var inviteState = source == "invite" ? RatingInvites : null;
+        var body = NewExpandedStack();
+        KeyboardNavigation.SetTabNavigation(body, KeyboardNavigationMode.Cycle);
+
+        bool dismissed = false;
+        bool submitted = false;
+        string? pendingKey = null;
+        CancellationTokenSource? sendCts = null;
+        int? stars = null;
+        string? kind = null;
+        var chosenTags = new HashSet<string>(StringComparer.Ordinal);
+        var kindChips = new List<(Border Chip, TextBlock Label, Button Btn, string Key)>();
+        var tagChips = new List<(Border Chip, TextBlock Label, Button Btn, string Key)>();
+        Action refreshSubmit = () => { };
+
+        // ───── 标题行 ─────
+        var title = Txt(15, FontWeights.SemiBold, Theme.Primary);
+        title.Text = "Qisland 用得怎么样？";
+        title.Margin = new Thickness(6, 0, 4, 0);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var close = IslandButton(FluentIcons.Create(FluentIcon.Dismiss, 14, Theme.Secondary), () => { if (_toolSheet == body) ReturnFromTools(); });
+        close.Width = close.Height = 26;
+        close.ToolTip = "关闭 (Esc)";
+        AutomationProperties.SetAutomationId(close, "Qisland.Rating.Close");
+        AutomationProperties.SetName(close, "关闭评价卡片");
+        DockPanel.SetDock(close, System.Windows.Controls.Dock.Right);
+        header.Children.Add(close);
+        header.Children.Add(title);
+        body.Children.Add(header);
+
+        // ───── 星级行 ─────
+        var starLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
+        starLabel.Text = "选个星级（可不选）";
+        var starRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 2, 0, 0) };
+        var starPaths = new Path[5];
+        var starDesc = Txt(12, FontWeights.Normal, Theme.Secondary);
+        starDesc.Margin = new Thickness(6, 0, 0, 2);
+        starDesc.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(starDesc, "Qisland.Rating.StarDesc");
+
+        void PaintStars(int? hoverValue)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                int v = i + 1;
+                bool on = (hoverValue ?? stars ?? 0) >= v;
+                starPaths[i].Fill = on ? Theme.Blue : Theme.Secondary;
+            }
+            if (hoverValue is { } hv) starDesc.Text = $"{hv} 星 · {StarLabels[hv - 1]}";
+            else if (stars is { } s) starDesc.Text = $"{s} 星 · {StarLabels[s - 1]}";
+            else starDesc.Text = "";
+            starDesc.Visibility = (hoverValue ?? stars) != null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            int value = i + 1;
+            var path = new Path { Width = 20, Height = 20, Data = StarGeometry, Stretch = Stretch.Uniform };
+            starPaths[i] = path;
+            var btn = new Button
+            {
+                Content = path, Width = 34, Height = 30, FocusVisualStyle = null,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 2, 0),
+            };
+            AutomationProperties.SetAutomationId(btn, $"Qisland.Rating.Star{value}");
+            AutomationProperties.SetName(btn, $"{value} 星：{StarLabels[i]}");
+            btn.MouseEnter += (_, _) => PaintStars(value);
+            btn.MouseLeave += (_, _) => PaintStars(null);
+            starRow.Children.Add(btn);
+        }
+
+        var starHost = new StackPanel { Margin = new Thickness(0, 0, 0, 2) };
+        starHost.Children.Add(starLabel);
+        starHost.Children.Add(starRow);
+        starHost.Children.Add(starDesc);
+        body.Children.Add(starHost);
+        PaintStars(null);
+
+        var tagRow = new WrapPanel { Margin = new Thickness(4, 0, 0, 0), Visibility = Visibility.Collapsed };
+
+        // ───── 类型选择 ─────
+        var kindRow = new WrapPanel { Margin = new Thickness(4, 4, 0, 0) };
+        foreach (var (key, label) in RatingKinds)
+        {
+            var chipLabel = Txt(12, FontWeights.Normal, Theme.Primary);
+            chipLabel.Text = label;
+            chipLabel.VerticalAlignment = VerticalAlignment.Center;
+            var chip = new Border { Padding = new Thickness(10, 0, 10, 0), Height = 26, CornerRadius = new CornerRadius(9), Margin = new Thickness(0, 0, 6, 6), Child = chipLabel };
+            var btn = IslandButton(chip, () =>
+            {
+                kind = kind == key ? null : key;
+                pendingKey = null;
+                PaintChips();
+                refreshSubmit();
+                Refit();
+            });
+            kindChips.Add((chip, chipLabel, btn, key));
+            kindRow.Children.Add(btn);
+        }
+        body.Children.Add(kindRow);
+
+        // ───── 标签行 ─────
+        foreach (var (key, label) in RatingTags)
+        {
+            var chipLabel = Txt(11.5, FontWeights.Normal, Theme.Primary);
+            chipLabel.Text = label;
+            chipLabel.VerticalAlignment = VerticalAlignment.Center;
+            var chip = new Border { Padding = new Thickness(8, 0, 8, 0), Height = 24, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 5, 5), Child = chipLabel };
+            var btn = IslandButton(chip, () =>
+            {
+                if (!chosenTags.Add(key)) chosenTags.Remove(key);
+                pendingKey = null;
+                PaintChips();
+                refreshSubmit();
+                Refit();
+            });
+            tagChips.Add((chip, chipLabel, btn, key));
+            tagRow.Children.Add(btn);
+        }
+        body.Children.Add(tagRow);
+
+        // ───── 正文 ─────
+        var noteHost = new Border
+        {
+            Padding = new Thickness(10, 6, 10, 6), BorderThickness = new Thickness(1),
+            Background = Theme.Card, CornerRadius = new CornerRadius(Math.Min(14, Theme.CardRadius)),
+            Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Visible, Cursor = Cursors.IBeam,
+        };
+        var edit = new TextBox
+        {
+            AcceptsReturn = true, AcceptsTab = false, AllowDrop = false, TextWrapping = TextWrapping.Wrap,
+            Height = 54, MinLines = 2, MaxLines = 4, MaxLength = Qisland.Core.FeedbackSubmit.MaxNoteChars,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            FontSize = 13, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent, UndoLimit = 12,
+        };
+        AutomationProperties.SetAutomationId(edit, "Qisland.Rating.Note");
+        AutomationProperties.SetHelpText(edit, "想多写几句就写在这里，可空。");
+        var hint = Txt(13, FontWeights.Normal, Theme.Secondary);
+        hint.Text = "想说的细节（可空）";
+        hint.Margin = new Thickness(2, 0, 0, 0);
+        hint.IsHitTestVisible = false;
+        hint.VerticalAlignment = VerticalAlignment.Top;
+        var textHost = new Grid();
+        textHost.Children.Add(edit);
+        textHost.Children.Add(hint);
+        noteHost.Child = textHost;
+        body.Children.Add(noteHost);
+        edit.TextChanged += (_, _) => hint.Visibility = edit.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        noteHost.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            if (_toolSheet != body) return;
+            _editing = true;
+            Native.SetExStyle(_hwnd, Native.WS_EX_NOACTIVATE, false);
+            if (!IsActive && !Activate()) { EndEditing(); return; }
+            if (!edit.IsKeyboardFocusWithin) Keyboard.Focus(edit);
+        };
+
+        // ───── 隐私说明 ─────
+        var privacy = Txt(11.5, FontWeights.Normal, Theme.Secondary);
+        privacy.Text = "匿名提交，不带日志、截图或设备信息。";
+        privacy.TextWrapping = TextWrapping.Wrap;
+        privacy.Margin = new Thickness(6, 4, 4, 0);
+        body.Children.Add(privacy);
+
+        // ───── 状态行 + 按钮行 ─────
+        var status = Txt(11.5, FontWeights.Normal, Theme.Primary);
+        status.TextWrapping = TextWrapping.Wrap;
+        status.Margin = new Thickness(2, 5, 2, 0);
+        status.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(status, "Qisland.Rating.Status");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+
+        var submitLabel = Txt(12.5, FontWeights.Medium, Theme.Primary);
+        submitLabel.Text = "提交";
+        var submitChip = new Border { Padding = new Thickness(14, 0, 14, 0), Child = submitLabel, Height = 32, CornerRadius = new CornerRadius(10) };
+        submitLabel.VerticalAlignment = VerticalAlignment.Center;
+        Button submit = null!;
+        submit = IslandButton(submitChip, () => Submit());
+        AutomationProperties.SetAutomationId(submit, "Qisland.Rating.Submit");
+        AutomationProperties.SetName(submit, "提交反馈");
+        AutomationProperties.SetHelpText(submit, privacy.Text);
+        submit.IsEnabled = false;
+
+        var laterLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
+        laterLabel.Text = source == "invite" ? "稍后再说" : "邮件反馈";
+        var laterChip = new Border { Padding = new Thickness(10, 0, 10, 0), Child = laterLabel, Height = 32, CornerRadius = new CornerRadius(10) };
+        laterLabel.VerticalAlignment = VerticalAlignment.Center;
+        var later = IslandButton(laterChip, () =>
+        {
+            if (_toolSheet != body) return;
+            if (source == "invite") { inviteState?.MarkSnoozed(); ReturnFromTools(); onDone?.Invoke(); }
+            else
+            {
+                ReturnFromTools();
+                _ = Dispatcher.BeginInvoke(new Action(() => OpenFeedbackFromTray()), DispatcherPriority.Background);
+            }
+        });
+        AutomationProperties.SetAutomationId(later, "Qisland.Rating.Later");
+        AutomationProperties.SetName(later, laterLabel.Text);
+
+        var footer = new Grid { Margin = new Thickness(2, 6, 0, 0), MinHeight = 34 };
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new ColumnDefinition());
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Button? never = null;
+        if (source == "invite")
+        {
+            var neverLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
+            neverLabel.Text = "不再提醒";
+            var neverChip = new Border { Padding = new Thickness(10, 0, 10, 0), Child = neverLabel, Height = 32, CornerRadius = new CornerRadius(10) };
+            neverLabel.VerticalAlignment = VerticalAlignment.Center;
+            never = IslandButton(neverChip, () =>
+            {
+                if (_toolSheet != body) return;
+                inviteState?.MarkNeverAgain();
+                ReturnFromTools(); onDone?.Invoke();
+            });
+            AutomationProperties.SetAutomationId(never, "Qisland.Rating.Never");
+            AutomationProperties.SetName(never, "不再提醒主动邀请");
+            neverLabel.FontFamily = Theme.Text;
+            neverLabel.Foreground = Theme.Secondary;
+            Grid.SetColumn(never, 0);
+            footer.Children.Add(never);
+        }
+        Grid.SetColumn(later, 1); footer.Children.Add(later);
+        Grid.SetColumn(submit, 2); footer.Children.Add(submit);
+        body.Children.Add(footer);
+        body.Children.Add(status);
+
+        void Refit()
+        {
+            if (_toolSheet != body || dismissed) return;
+            // 卡片比默认展开宽度窄：按实际宽度测高，否则换行比测量时多，底部会被裁掉。
+            var measured = MeasureExpanded(body);
+            try
+            {
+                body.Measure(new Size(body.Width > 0 ? body.Width : ExpandedW, double.PositiveInfinity));
+                measured = Math.Min(MaxIslandH, Math.Ceiling(body.DesiredSize.Height));
+            }
+            catch { }
+            _expanded.Height = _expandedH = measured;
+            RetargetExpandedHeight();
+        }
+
+        void SetStatus(string text)
+        {
+            if (dismissed || status.Text == text) return;
+            status.Text = text;
+            status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Refit();
+            if (text.Length != 0)
+                UIElementAutomationPeer.FromElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+
+        async void Submit()
+        {
+            if (_toolSheet != body || submitted) return;
+            pendingKey ??= Guid.NewGuid().ToString("N");
+            var payload = Qisland.Core.FeedbackSubmit.Create(
+                kind ?? (stars != null ? "rating" : "suggestion"),
+                stars, chosenTags, edit.Text, Updater.Current, source, pendingKey);
+            if (payload == null) { SetStatus("再选个星级或写一句吧。"); return; }
+            submitted = true;
+            submit.IsEnabled = false;
+            submitLabel.Text = "提交中…";
+            SetStatus("");
+            sendCts?.Cancel();
+            sendCts?.Dispose();
+            var cts = sendCts = new CancellationTokenSource();
+            var (ok, error) = await FeedbackSender.SendAsync(payload, App.DataDir, cts.Token);
+            if (ReferenceEquals(sendCts, cts)) { sendCts = null; cts.Dispose(); }
+            submitted = false;
+            submitLabel.Text = "提交";
+            PaintSubmit();
+            if (ok)
+            {
+                pendingKey = null;
+                if (source == "invite") inviteState?.MarkRated();
+                if (_toolSheet != body) { onDone?.Invoke(); return; }
+                // 服务端确认成功才提示；短暂停留让用户看到确认，再自动收起。
+                SetStatus("已收到，谢谢！");
+                _ = Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_toolSheet == body && !dismissed) ReturnFromTools();
+                    onDone?.Invoke();
+                }), DispatcherPriority.Background);
+            }
+            else if (error == "cancelled")
+            {
+                // 用户关掉了卡片，不再更新已销毁界面
+            }
+            else if (error == "unconfigured")
+            {
+                SetStatus("在线反馈服务尚未上线。内容已暂存在本地，也可以点「邮件反馈」提交。");
+            }
+            else
+            {
+                SetStatus(error == "offline"
+                    ? "现在连不上网。内容已存好，稍后点「提交」重试。"
+                    : "没能提交（" + error + "）。内容已存好，可以稍后再试。");
+            }
+        }
+
+        void PaintChips()
+        {
+            foreach (var (chip, label, btn, key) in kindChips)
+            {
+                bool on = kind == key;
+                chip.Background = on ? Theme.Blue : (btn.IsMouseOver || btn.IsKeyboardFocusWithin ? Theme.Hover : Theme.Card);
+                label.Foreground = on ? Brushes.White : Theme.Primary;
+            }
+            foreach (var (chip, label, btn, key) in tagChips)
+            {
+                bool on = chosenTags.Contains(key);
+                chip.Background = on ? Theme.Blue : (btn.IsMouseOver || btn.IsKeyboardFocusWithin ? Theme.Hover : Theme.Card);
+                label.Foreground = on ? Brushes.White : Theme.Primary;
+            }
+            tagRow.Visibility = kind != null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void PaintSubmit()
+        {
+            bool hasContent = stars != null || kind != null || edit.Text.Trim().Length > 0 || chosenTags.Count > 0;
+            submit.IsEnabled = hasContent && !submitted;
+            submitChip.Background = !submit.IsEnabled ? Theme.Fill :
+                submit.IsPressed ? Theme.Press : submit.IsMouseOver || submit.IsKeyboardFocusWithin ? Theme.Hover : Theme.Card;
+            submitLabel.Foreground = submit.IsEnabled ? Theme.Primary : Theme.Secondary;
+        }
+        refreshSubmit = PaintSubmit;
+        PaintSubmit();
+
+        for (int i = 0; i < 5; i++)
+        {
+            var starBtn = (Button)starRow.Children[i];
+            int value = i + 1;
+            starBtn.Click += (_, _) =>
+            {
+                stars = value;
+                pendingKey = null;
+                PaintStars(null);
+                PaintChips();
+                PaintSubmit();
+                Refit();
+            };
+        }
+
+        submit.MouseEnter += (_, _) => PaintSubmit();
+        submit.MouseLeave += (_, _) => PaintSubmit();
+        submit.IsKeyboardFocusWithinChanged += (_, _) => PaintSubmit();
+        edit.TextChanged += (_, _) => { pendingKey = null; PaintSubmit(); Refit(); };
+
+        body.PreviewKeyDown += (_, e) =>
+        {
+            if (_toolSheet != body || e.Key != Key.Escape) return;
+            e.Handled = true;
+            if (_editing && edit.IsKeyboardFocusWithin) { _editing = false; EndEditing(); Keyboard.ClearFocus(); }
+            else ReturnFromTools();
+        };
+
+        void Palette()
+        {
+            noteHost.CornerRadius = new CornerRadius(Math.Min(14, Theme.CardRadius));
+            noteHost.Background = Theme.Card;
+            noteHost.BorderBrush = edit.IsKeyboardFocusWithin ? Theme.Hover : Brushes.Transparent;
+            close.Content = FluentIcons.Create(FluentIcon.Dismiss, 14, Theme.Secondary);
+            edit.FontFamily = title.FontFamily = hint.FontFamily = privacy.FontFamily = status.FontFamily =
+                submitLabel.FontFamily = laterLabel.FontFamily = Theme.Text;
+            title.Foreground = edit.Foreground = edit.CaretBrush = status.Foreground =
+                submitLabel.Foreground = laterLabel.Foreground = Theme.Primary;
+            edit.SelectionBrush = Theme.Blue;
+            hint.Foreground = privacy.Foreground = starLabel.Foreground = starDesc.Foreground = Theme.Secondary;
+            PaintStars(null);
+            PaintChips();
+            PaintSubmit();
+        }
+
+        Palette();
+        PresentSheet(ToolKind.Feedback, body, () =>
+        {
+            dismissed = true;
+            sendCts?.Cancel();
+            sendCts?.Dispose();
+            sendCts = null;
+            _refreshRatingPalette = null;
+            edit.IsUndoEnabled = false;
+            edit.Clear();
+            EndEditing();
+        }, width: 340, allowSnapshot: allowSnapshot);
+        if (_toolSheet != body) return "现在无法打开评价。";
+        _refreshFeedbackPalette = null;
+        _refreshRatingPalette = () => { Palette(); Refit(); };
+        _toolHold = Environment.TickCount64 + transitMs;
+        return null;
+    }
+
+    // ───── 演示素材辅助（--snapshot 用，正常流程不会调用）─────
+    internal TextBox? FindRatingNote() =>
+        _toolSheet is StackPanel body
+            ? LogicalTreeHelper.GetChildren(body).OfType<DependencyObject>()
+                .SelectMany(Descendants).OfType<TextBox>()
+                .FirstOrDefault(t => AutomationProperties.GetAutomationId(t) == "Qisland.Rating.Note")
+            : null;
+
+    internal void ClickRatingStar(int value)
+    {
+        if (_toolSheet is not StackPanel body) return;
+        var star = Descendants(body).OfType<Button>()
+            .FirstOrDefault(b => AutomationProperties.GetAutomationId(b) == $"Qisland.Rating.Star{value}");
+        star?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    internal void ClickRatingTag(string label)
+    {
+        if (_toolSheet is not StackPanel body) return;
+        var tag = Descendants(body).OfType<TextBlock>()
+            .FirstOrDefault(t => t.Text == label)?.Parent as Border;
+        var btn = tag?.Parent as Button;
+        btn?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            yield return child;
+            foreach (var sub in Descendants(child)) yield return sub;
+        }
+    }
+}

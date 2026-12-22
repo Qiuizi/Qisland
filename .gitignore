@@ -35,3 +35,7 @@ docs/design/
 
 # Local portable build outputs
 /.portable-*/
+
+# Python bytecode
+__pycache__/
+*.pyc

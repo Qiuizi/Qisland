@@ -1,0 +1,27 @@
+services:
+  feedback:
+    build: ./image
+    image: qisland-feedback:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HOST_PORT:-18766}:8080"
+    user: "1000:1000"
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FEEDBACK_DB: /data/feedback.db
+      FEEDBACK_ADMIN_KEY: ${FEEDBACK_ADMIN_KEY:?required}
+      FEEDBACK_HOST: "0.0.0.0"
+      FEEDBACK_PORT: "8080"
+      FEEDBACK_CORS_ORIGINS: ${FEEDBACK_CORS_ORIGINS:-https://qiuizi.github.io}
+    volumes:
+      - ./data:/data
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "3"

@@ -15,6 +15,10 @@ public sealed partial class App : Application
     public static int Port { get; private set; } = DefaultPort;
     private static App? _self;
     private readonly ActivityStore _store = new(Path.Combine(DataDir, "infostation-seen.txt"));
+    // 评价邀请状态：DataDir/feedback/invite.json，纯本地，不联网。snapshot 渲染时换干净目录。
+    private readonly FeedbackInvites _feedbackInvites =
+        new(Environment.GetCommandLineArgs().Contains("--snapshot") && Environment.GetEnvironmentVariable("QISLAND_DATA") is { Length: > 0 } d ? d : DataDir,
+            Updater.Current);
     private IslandWindow? _window;
     private ApiServer? _api;
     private bool _apiReady; // 只有 Start() 成功后才为 true：监听失败时绝不让宿主把 Token 发给占端口的陌生进程
@@ -46,6 +50,7 @@ public sealed partial class App : Application
     private VolumeWatcher? _volume;
     private SystemWatch _sys = null!;
     private readonly PerfGuard _perf = new();
+    private volatile bool _sessionLocked;
     private ImeWatch? _ime;
     private PrivacyWatcher? _privacy;
     private NetworkWatcher? _net;
@@ -182,7 +187,7 @@ public sealed partial class App : Application
             if (File.Exists(ps) && File.ReadAllText(ps).Contains("sw")) { System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly; Log("测速: 软件渲染"); }
         }
         catch { }
-        _window = new IslandWindow(_store) { Ai = _ai };
+        _window = new IslandWindow(_store) { Ai = _ai, RatingInvites = _feedbackInvites };
         _window.Show();
         StartPlugins();
 
@@ -369,11 +374,15 @@ public sealed partial class App : Application
             _window?.OnResume();
             _workBuddy?.OnWake();
         });
-        // 解锁 / 远程桌面连回来：重新摆位置、确认置顶
+        // 锁定 / 解锁 / 远程桌面连回来：记录锁屏状态，解锁时重新摆位置、确认置顶
         Microsoft.Win32.SystemEvents.SessionSwitch += (_, e) =>
         {
-            if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect or Microsoft.Win32.SessionSwitchReason.RemoteConnect)
+            if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionLock) _sessionLocked = true;
+            else if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect or Microsoft.Win32.SessionSwitchReason.RemoteConnect)
+            {
+                _sessionLocked = false;
                 Dispatcher.BeginInvoke(() => { _window?.OnResume(); _workBuddy?.OnWake(); });
+            }
         };
     }
 
@@ -509,9 +518,28 @@ public sealed partial class App : Application
             if (_tickN % 60 == 13) { try { _bt?.Tick(); } catch (Exception ex) { Log("蓝牙: " + ex.Message); } }
             if (_tickN % 60 == 17) { try { _workBuddy?.Tick(); } catch (Exception ex) { Log("WorkBuddy 签到: " + ex.Message); } }
             if (_tickN % 10 == 9 && FocusMode.Poll()) _window.OnFocusModeChanged();
+            // 主动评价邀请：低频检查（每 2 分钟一次），不打断正在进行的交互
+            if (_tickN % 120 == 45 && !_args.Contains("--snapshot") && !_args.Contains("--demo")) { try { MaybeInviteRating(); } catch (Exception ex) { Log("评价邀请: " + ex.Message); } }
         };
         _tick.Start();
         Log("providers started");
+    }
+
+    /// <summary>主动评价邀请：确认当前没有打扰场景（锁屏/全屏/专注/隐藏/点击穿透/岛在动画）后才在岛上展开卡片。</summary>
+    private void MaybeInviteRating()
+    {
+        if (!_feedbackInvites.ShouldInviteNow()) return;
+        if (_sessionLocked || FocusMode.Active) return;
+        if (_window == null || _window.SnapshotMode || _window.IsHiddenForInvite || _window.ClickLockedForInvite) return;
+        if (Native.GetForegroundWindow() == IntPtr.Zero) return;
+        if (Native.ForegroundIsFullscreen()) return;
+        if (_window.OpenRatingCard("invite") is { } reason)
+        {
+            Log("评价邀请：跳过（" + reason + "）");
+            return;
+        }
+        _feedbackInvites.MarkInvited();
+        Log("评价邀请：展示评分卡片");
     }
 
     // ───────────── 从 Mac / iOS 灵动岛补来的：隐私指示、日历、通话、专注、蓝牙、网络、锁定键 ─────────────

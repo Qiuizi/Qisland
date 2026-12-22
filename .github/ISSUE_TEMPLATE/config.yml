@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 使用交流 / 讨论
+    url: https://github.com/Qiuizi/Qisland/discussions
+    about: 不确定是不是 bug？想聊聊用法？去 Discussions。
+  - name: 📝 匿名反馈问卷
+    url: https://qiuizi.github.io/Qisland/feedback.html
+    about: 不想登录 GitHub 也可以匿名提交反馈。

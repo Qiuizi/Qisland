@@ -220,9 +220,9 @@ public sealed partial class IslandWindow
         }
     }
 
-    private void PresentSheet(ToolKind kind, StackPanel body, Action? cleanup = null, double width = ExpandedW)
+    private void PresentSheet(ToolKind kind, StackPanel body, Action? cleanup = null, double width = ExpandedW, bool allowSnapshot = false)
     {
-        if (_toolsClosed || SnapshotMode) return;
+        if (_toolsClosed || (SnapshotMode && !allowSnapshot)) return;
         DiscardSheet();
         EndEditing();
         _pendingPageFlip = null;

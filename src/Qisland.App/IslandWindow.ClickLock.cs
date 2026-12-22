@@ -21,6 +21,10 @@ public sealed partial class IslandWindow
     public bool ClickLockHotkeyActive { get; private set; }
     public event Action? ClickLockChanged;
 
+    /// <summary>主动邀请用的只读快照：岛当前是否隐藏 / 是否点击穿透（供 App 判断能不能展示邀请）。</summary>
+    internal bool IsHiddenForInvite => _hidden;
+    internal bool ClickLockedForInvite => ClickLocked;
+
     private void SetupClickLock()
     {
         if (SnapshotMode) return;

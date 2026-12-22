@@ -1,0 +1,41 @@
+name: 📉 性能问题
+description: 内存、CPU、动画流畅度相关的反馈
+title: "[性能] 一句话描述"
+labels: ["performance"]
+body:
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: 症状
+      options:
+        - 内存占用高
+        - CPU 占用高（风扇响）
+        - 动画掉帧 / 卡顿
+        - 开机或启动慢
+        - 长时间使用后变慢
+        - 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: version
+    attributes:
+      label: Qisland 版本
+      options:
+        - 5.4.0
+        - 更早版本（请在描述里写明）
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: 具体情况
+      description: 什么时候出现？任务管理器里大概是什么数字？开了哪些功能（AI 额度、WorkBuddy、蓝牙…）？不需要上传日志。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我确认没有提交日志、授权文件、私人内容或系统路径
+          required: true

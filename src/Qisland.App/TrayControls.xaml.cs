@@ -145,6 +145,7 @@ internal partial class TrayControls : Window
         AppearanceIcon.Content = FluentIcons.Create(FluentIcon.PaintBrush, size, DialogKit.Sub);
         AppearanceChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
         FeedbackChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
+        RatingChevron.Content = FluentIcons.Create(FluentIcon.ChevronRight, 14, DialogKit.Sub);
         BackIcon.Content = FluentIcons.Create(FluentIcon.ChevronRight, size, DialogKit.Sub);
         BackIcon.FlowDirection = FlowDirection.RightToLeft;
         LayoutIcon.Content = FluentIcons.Create(FluentIcon.PuzzlePiece, size, DialogKit.Sub);
@@ -412,6 +413,21 @@ internal partial class TrayControls : Window
         {
             FeedbackAvailability.Text = warning;
             FeedbackAvailability.Visibility = Visibility.Visible;
+            FitHeight();
+            return;
+        }
+        Close();
+    }
+
+    // 评分卡片入口（匿名提交）：设置页、主动邀请、托盘「评价 Qisland」都走这里。
+    private void OfferRating(object sender, RoutedEventArgs e)
+    {
+        var island = _app.Island;
+        if (island == null) return;
+        if (island.OpenRatingCard("manual") is { } warning)
+        {
+            RatingAvailability.Text = warning;
+            RatingAvailability.Visibility = Visibility.Visible;
             FitHeight();
             return;
         }

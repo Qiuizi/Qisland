@@ -1,0 +1,31 @@
+name: 🖥️ 适配问题
+description: 多屏、缩放、分辨率、停靠位置相关的显示问题
+title: "[适配] 一句话描述"
+labels: ["compat"]
+body:
+  - type: dropdown
+    id: scenario
+    attributes:
+      label: 场景
+      options:
+        - 多显示器
+        - 缩放（DPI）/ 高分屏
+        - 岛的位置 / 停靠
+        - 任务栏 / 桌面遮挡
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: 具体情况
+      description: 屏幕分辨率、缩放比例、岛在哪个位置、期望 vs 实际。
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我确认截图里没有私人内容
+          required: true

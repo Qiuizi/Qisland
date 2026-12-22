@@ -127,6 +127,25 @@ public sealed partial class IslandWindow
         await Shot(dir, "20-devices", Mode.Expanded);
         _widgetList = null;
         await SnapshotDiy(dir);
+        // 评分卡片素材：手动入口打开，选中 4 星与一个标签（放在最后，此时审批演示已清空）
+        SetPage(Page.Home);
+        var ratingWarn = OpenRatingCard("manual", allowSnapshot: true);
+        App.Log("snapshot 评分卡片: " + (ratingWarn ?? "打开成功"));
+        if (ratingWarn == null)
+        {
+            try
+            {
+                var note = FindRatingNote();
+                if (note != null) note.Text = "希望天气卡片能显示湿度";
+                ClickRatingStar(4);
+                ClickRatingTag("性能");
+                ClickRatingTag("自动隐藏");
+            }
+            catch { }
+            _expDirty = true;
+            await Shot(dir, "21-rating", Mode.Expanded);
+            if (_toolSheet != null) { ReturnFromTools(); _expDirty = true; }
+        }
         SetPage(Page.Home);
         App.Log("snapshot 完成: " + dir);
     }

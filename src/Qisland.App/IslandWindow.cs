@@ -773,6 +773,7 @@ public sealed partial class IslandWindow : Window
         RebuildBubble(_store.Pill());
         RebuildExpanded();
         _refreshFeedbackPalette?.Invoke();
+        _refreshRatingPalette?.Invoke();
         ApplyFrame();
         Theme.NotifyThemeChanged();
     }

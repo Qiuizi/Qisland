@@ -234,6 +234,25 @@
                     <TextBlock x:Name="FeedbackAvailability" Visibility="Collapsed"
                                Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="8,0,8,2"
                                AutomationProperties.LiveSetting="Polite"/>
+                    <!-- 评分卡片：匿名星级 + 建议，与设置页/主动邀请同一入口。 -->
+                    <Button x:Name="RatingLink" Style="{StaticResource TextButton}" Height="38" Click="OfferRating"
+                            HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="Qisland.Rating"
+                            AutomationProperties.Name="评价 Qisland" ToolTip="打个分，提个建议">
+                        <DockPanel Margin="12,0">
+                            <Viewbox Width="16" Height="16" Margin="0,0,8,0" IsHitTestVisible="False">
+                                <Canvas Width="16" Height="16">
+                                    <Path Data="M8,1.5 L10.1,5.7 L14.8,6.4 L11.4,9.7 L12.2,14.3 L8,12.1 L3.8,14.3 L4.6,9.7 L1.2,6.4 L5.9,5.7 Z"
+                                          Stroke="{DynamicResource Hint}" StrokeThickness="1" Fill="{DynamicResource Hint}"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                            <ContentControl x:Name="RatingChevron" DockPanel.Dock="Right" Width="14" Height="14"/>
+                            <TextBlock Text="评价 Qisland" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Button>
+                    <TextBlock x:Name="RatingAvailability" Visibility="Collapsed"
+                               Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="8,0,8,2"
+                               AutomationProperties.LiveSetting="Polite"/>
                     <!-- 1px 分隔线，上下各留 8。 -->
                     <design:Hairline Divider="True" Margin="0,8,0,0" Background="{DynamicResource Divider}"/>
                     <!-- 有新版本时先多出一枚「跳过 vX」 -->

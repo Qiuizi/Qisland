@@ -2,6 +2,13 @@
 
 每个版本的完整说明见 `docs/release-notes-*.md` 和 [Releases](https://github.com/Qiuizi/Qisland/releases)。
 
+## [5.5.0] - 2026-12-22（本地候选，未正式发布）
+
+- **用户反馈体系（客户端）**：新增原生 WPF 评价与反馈卡片（托盘「评价 Qisland」与设置 → 关于与联系入口；保留原有「反馈建议」邮件便签兼容流程）、低打扰主动邀请状态机（3 个不同自然日、按次版本最多 2 次、7 天稍后冷静期且不重复计次、不再提醒跨版本持久化）、可靠提交与本地待重发队列（默认端点为空、仅接受 HTTPS 或回环 HTTP、幂等键清洗防路径穿越、无假成功、关闭即取消请求、主题实时刷新）。
+- **反馈服务端与管理页（`feedback-server/`）**：Python 3 标准库 + SQLite WAL，分离 `/v1/*` 与 Bearer 鉴权 `/admin/*`，线程安全限流、CORS 预检、CSP/安全响应头、管理页防存储型 XSS、CSV 防公式注入（含制表/回车/前导空白）、容器编排与备份恢复验证。未授权前不部署生产环境。
+- **官网问卷与社区模板**：新增 `docs/feedback.html` 匿名 5 题问卷（默认未配置端点，仅预览不发网）、官网导航/页脚反馈入口、`.github/ISSUE_TEMPLATE/` 模板与 `docs/COMMUNITY.md` Discussions 草稿。
+- **项目清理机制**：新增 `scripts/Clean-Project.ps1` 与 8 项合成目录回归测试 `scripts/Test-CleanProject.ps1`，严格保护 `dist/`、`PortableData`、`.no-clean`、符号链接/联接点、未知文件与兄弟前缀目录。
+
 ## [5.4.0] - 2026-12-21
 
 上一候选 5.3.2 未正式发布，其全部修复与验收成果包含在本版本内（按 5.3.1 → 5.4.0 升级）。

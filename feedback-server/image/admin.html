@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Qisland 反馈后台</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1a1a1a; --sub: #6b7280;
+    --line: #e5e7eb; --accent: #0a84ff; --danger: #ff453a; --ok: #34c759;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-wrap: wrap; gap: 10px; }
+  h1 { font-size: 20px; font-weight: 600; }
+  .login-card, .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
+  input, select, button { font: inherit; }
+  input[type=password], input[type=text], input[type=search], select {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff; outline: none; min-width: 0;
+  }
+  input:focus { border-color: var(--accent); }
+  button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .stat .num { font-size: 26px; font-weight: 700; }
+  .stat .lbl { color: var(--sub); font-size: 12px; margin-top: 4px; }
+  .stars-dist { display: flex; gap: 6px; align-items: flex-end; height: 70px; margin: 8px 0 2px; }
+  .stars-dist .bar { flex: 1; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 2px; position: relative; }
+  .stars-dist .bar span { position: absolute; top: -18px; left: 0; right: 0; text-align: center; font-size: 11px; color: var(--sub); }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .toolbar select, .toolbar input { flex: 0 1 auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 13px; }
+  th { color: var(--sub); font-weight: 500; white-space: nowrap; }
+  td.note { max-width: 320px; white-space: pre-wrap; word-break: break-word; }
+  .tagchip { display: inline-block; background: #eef4ff; color: #2456c4; border-radius: 6px; padding: 1px 7px; font-size: 12px; margin: 1px 3px 1px 0; }
+  .st { border-radius: 6px; padding: 1px 8px; font-size: 12px; white-space: nowrap; }
+  .st-pending { background: #fff4e5; color: #a05a00; }
+  .st-confirmed { background: #e8f1ff; color: #1c5bb8; }
+  .st-planned { background: #ece7ff; color: #5b3fb8; }
+  .st-developing { background: #e5f6ff; color: #0a6e8a; }
+  .st-resolved { background: #e6f8ec; color: #1e7d3c; }
+  .st-rejected { background: #feecec; color: #b3261e; }
+  .st-duplicate { background: #f0f0f0; color: #666; }
+  .rowdetail { background: #fafbfc; }
+  .rowdetail textarea, .rowdetail input { width: 100%; margin-top: 4px; }
+  .hint { color: var(--sub); font-size: 12px; }
+  .empty { color: var(--sub); text-align: center; padding: 40px 0; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; border-radius: 8px; padding: 10px 18px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .pager { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
+  @media (max-width: 640px) { td.note { max-width: 180px; } th:nth-child(3), td:nth-child(3) { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Qisland 反馈后台</h1>
+    <span class="hint" id="connState"></span>
+  </header>
+
+  <div class="login-card" id="loginCard">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <input type="password" id="keyInput" placeholder="管理密钥（Bearer Token）" style="flex:1; min-width:220px;">
+      <button class="primary" id="loginBtn">进入</button>
+    </div>
+    <div class="hint" style="margin-top:8px;">密钥只在当前页面内存里使用，不会保存；管理接口全部走服务端校验。</div>
+  </div>
+
+  <div id="app" style="display:none;">
+    <div class="stats-grid" id="statsGrid"></div>
+    <div class="card" id="distCard">
+      <div style="display:flex; justify-content:space-between; align-items:baseline;">
+        <strong>星级分布</strong><span class="hint" id="avgLabel"></span>
+      </div>
+      <div class="stars-dist" id="starDist"></div>
+      <div class="hint" style="display:flex; justify-content:space-between;"><span>1 ★</span><span>5 ★</span></div>
+      <div class="hint" id="tagTop" style="margin-top:10px;"></div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <select id="fStatus">
+          <option value="">全部状态</option>
+          <option value="pending">待处理</option><option value="confirmed">已确认</option>
+          <option value="planned">计划中</option><option value="developing">开发中</option>
+          <option value="resolved">已解决</option><option value="rejected">暂不采纳</option>
+          <option value="duplicate">重复反馈</option>
+        </select>
+        <select id="fKind">
+          <option value="">全部类型</option>
+          <option value="rating">评价</option><option value="suggestion">功能建议</option>
+          <option value="bug">问题</option><option value="performance">性能</option>
+          <option value="ui">外观交互</option><option value="plugin">插件</option>
+          <option value="other">其他</option>
+        </select>
+        <input type="search" id="fQ" placeholder="搜正文 / 标签 / 备注" style="flex:1;">
+        <select id="fVersion" style="max-width:120px;"><option value="">全部版本</option></select>
+        <button id="refreshBtn">刷新</button>
+        <button id="exportBtn">导出 CSV</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>#</th><th>时间</th><th>版本</th><th>类型</th><th>星级</th><th>标签</th><th>正文</th><th>来源</th><th>状态</th></tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="emptyState" style="display:none;">还没有收到反馈。真实空状态：上架后这里会显示用户提交的第一条反馈。</div>
+      <div class="pager">
+        <button id="prevBtn">上一页</button>
+        <span class="hint" id="pageInfo"></span>
+        <button id="nextBtn">下一页</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let key = "";
+  let page = 1, perPage = 50, total = 0;
+
+  const toast = (msg) => { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 1800); };
+
+  async function api(path, opts = {}) {
+    const resp = await fetch(path, { ...opts, headers: { "Authorization": "Bearer " + key, ...(opts.body ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) } });
+    if (resp.status === 401) { logout(); throw new Error("unauthorized"); }
+    const ct = resp.headers.get("Content-Type") || "";
+    return ct.includes("json") ? { code: resp.status, data: await resp.json() } : { code: resp.status, text: await resp.text() };
+  }
+
+  function logout() { key = ""; $("app").style.display = "none"; $("loginCard").style.display = ""; $("connState").textContent = ""; }
+
+  function starStr(s) { return s ? "★".repeat(s) + "☆".repeat(5 - s) : "—"; }
+  const STATUS_ZH = { pending: "待处理", confirmed: "已确认", planned: "计划中", developing: "开发中", resolved: "已解决", rejected: "暂不采纳", duplicate: "重复反馈" };
+  const KIND_ZH = { rating: "评价", suggestion: "功能建议", bug: "问题", performance: "性能", ui: "外观交互", plugin: "插件", other: "其他" };
+  const SOURCE_ZH = { "app-invite": "主动邀请", "app-manual": "软件内", web: "官网", survey: "问卷" };
+
+  function fmtTime(s) { return s ? s.replace("T", " ").slice(0, 16) : ""; }
+
+  async function loadStats() {
+    const { data } = await api("/admin/stats");
+    const g = $("statsGrid");
+    g.innerHTML = "";
+    const items = [
+      ["累计反馈", data.total], ["最近 7 天", data.last7days], ["最近 30 天", data.last30days],
+      ["评分人数", data.ratedCount], ["平均分", data.averageStars ?? "—"],
+    ];
+    for (const [lbl, num] of items) {
+      const d = document.createElement("div"); d.className = "stat";
+      d.innerHTML = `<div class="num">${num}</div><div class="lbl">${lbl}</div>`;
+      g.appendChild(d);
+    }
+    // 版本对比
+    const allVers = Object.entries(data.byVersion || {}).sort((a, b) => b[1] - a[1]);
+    const vers = allVers.slice(0, 5);
+    $("avgLabel").textContent = vers.length ? "版本分布： " + vers.map(([v, c]) => `${v} ×${c}`).join("， ") : "";
+    // 星级分布柱状
+    const dist = data.starDistribution || {};
+    const max = Math.max(1, ...Object.values(dist).map(Number));
+    const sd = $("starDist"); sd.innerHTML = "";
+    for (let i = 1; i <= 5; i++) {
+      const c = Number(dist[String(i)] || 0);
+      const bar = document.createElement("div"); bar.className = "bar";
+      bar.style.height = Math.round(c / max * 100) + "%";
+      bar.innerHTML = `<span>${c}</span>`;
+      sd.appendChild(bar);
+    }
+    // 高频标签
+    const tags = (data.topTags || []).map(t => `<span class="tagchip">${escapeHtml(String(t.tag))} ×${Number(t.count) || 0}</span>`).join("");
+    $("tagTop").innerHTML = tags ? "高频问题： " + tags : "还没有标签数据。";
+    // 版本下拉
+    const sel = $("fVersion");
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">全部版本</option>' + allVers.map(([v]) => `<option value="${escapeHtml(String(v))}">${escapeHtml(String(v))}</option>`).join("");
+    sel.value = cur;
+    $("connState").textContent = "已连接";
+  }
+
+  function renderRows(items) {
+    const tb = $("tbody"); tb.innerHTML = "";
+    for (const it of items) {
+      const safeStatus = Object.prototype.hasOwnProperty.call(STATUS_ZH, it.status) ? it.status : "pending";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${Number(it.id) || 0}</td><td>${escapeHtml(fmtTime(it.created_at))}</td><td>${escapeHtml(String(it.app_version || ""))}</td>
+        <td>${escapeHtml(KIND_ZH[it.kind] || String(it.kind || ""))}</td><td>${starStr(it.stars)}</td>
+        <td>${(it.tags || "").split(",").filter(Boolean).map(t => `<span class="tagchip">${escapeHtml(t)}</span>`).join("")}</td>
+        <td class="note">${escapeHtml(String(it.note || ""))}</td>
+        <td>${escapeHtml(SOURCE_ZH[it.source] || String(it.source || ""))}</td>
+        <td><span class="st st-${safeStatus}">${escapeHtml(STATUS_ZH[safeStatus] || safeStatus)}</span></td>`;
+      tr.addEventListener("click", () => toggleDetail(tr, it));
+      tb.appendChild(tr);
+    }
+    $("emptyState").style.display = items.length ? "none" : "";
+  }
+
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+  function toggleDetail(tr, it) {
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains("rowdetail")) { next.remove(); return; }
+    document.querySelectorAll(".rowdetail").forEach(e => e.remove());
+    const d = document.createElement("tr"); d.className = "rowdetail";
+    d.innerHTML = `<td colspan="9">
+      <label>状态 <select id="e-st">${Object.entries(STATUS_ZH).map(([k, v]) => `<option value="${k}" ${k === it.status ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label style="margin-left:12px;">关联版本 <input id="e-ver" value="${escapeHtml(it.linked_version || "")}" style="width:110px;"></label>
+      <div style="margin-top:8px;">内部备注<textarea id="e-note" rows="2">${escapeHtml(it.admin_note || "")}</textarea></div>
+      <div style="margin-top:8px;"><button class="primary" id="e-save">保存</button> <span class="hint">仅自己可见，不会公开展示用户反馈正文。</span></div>
+    </td>`;
+    d.querySelector("#e-save").addEventListener("click", async () => {
+      try {
+        await api("/admin/status?id=" + it.id, { method: "PATCH", body: JSON.stringify({
+          status: d.querySelector("#e-st").value,
+          adminNote: d.querySelector("#e-note").value,
+          linkedVersion: d.querySelector("#e-ver").value,
+        }) });
+        toast("已保存");
+        await loadList();
+      } catch (e) { toast("保存失败： " + e.message); }
+    });
+    tr.after(d);
+  }
+
+  async function loadList() {
+    const qs = new URLSearchParams({ page, perPage });
+    if ($("fStatus").value) qs.set("status", $("fStatus").value);
+    if ($("fKind").value) qs.set("kind", $("fKind").value);
+    if ($("fVersion").value) qs.set("version", $("fVersion").value);
+    if ($("fQ").value.trim()) qs.set("q", $("fQ").value.trim());
+    const { data } = await api("/admin/list?" + qs);
+    total = data.total;
+    renderRows(data.items || []);
+    $("pageInfo").textContent = total ? `第 ${page} / ${Math.max(1, Math.ceil(total / perPage))} 页， 共 ${total} 条` : "";
+    $("prevBtn").disabled = page <= 1;
+    $("nextBtn").disabled = page >= Math.ceil(total / perPage);
+  }
+
+  $("loginBtn").addEventListener("click", async () => {
+    key = $("keyInput").value.trim();
+    if (!key) return;
+    try {
+      await api("/admin/stats");
+      $("loginCard").style.display = "none";
+      $("app").style.display = "";
+      page = 1;
+      await Promise.all([loadStats(), loadList()]);
+    } catch (e) { toast(e.message === "unauthorized" ? "密钥不对" : "连接失败"); logout(); }
+  });
+  $("keyInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+  $("refreshBtn").addEventListener("click", () => { page = 1; loadStats(); loadList(); });
+  $("prevBtn").addEventListener("click", () => { page--; loadList(); });
+  $("nextBtn").addEventListener("click", () => { page++; loadList(); });
+  for (const id of ["fStatus", "fKind", "fVersion"]) $(id).addEventListener("change", () => { page = 1; loadList(); });
+  let searchTimer;
+  $("fQ").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { page = 1; loadList(); }, 300); });
+  $("exportBtn").addEventListener("click", async () => {
+    try {
+      const { text } = await api("/admin/export");
+      const bomText = text.startsWith("\uFEFF") ? text : "\uFEFF" + text;
+      const blob = new Blob([bomText], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "qisland-feedback-" + new Date().toISOString().slice(0, 10) + ".csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { toast("导出失败"); }
+  });
+})();
+</script>
+</body>
+</html>
