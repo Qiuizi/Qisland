@@ -112,6 +112,27 @@ internal static class IslandRating
                 try { Directory.Delete(inviteDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
 
+            // 手动评分成功后也应停止主动邀请（RatingInvites.MarkRated）；设置页补发成功走 App.MarkFeedbackSubmitted()
+            var markDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "qisland-rating-mark-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(markDir);
+            try
+            {
+                app.MarkFeedbackSubmitted();
+                var invitesField = typeof(App).GetField("_feedbackInvites", flags)!.GetValue(app) as FeedbackInvites;
+                Assert(invitesField != null && invitesField.Snapshot.Rated, "App.MarkFeedbackSubmitted marks invite state rated (retry/settings path)");
+                var manualInvites = new FeedbackInvites(markDir, "5.5.0", () => new DateTime(2026, 12, 3));
+                island.RatingInvites = manualInvites;
+                Put("_hidden", false);
+                Assert(island.OpenRatingCard("manual") == null, "manual card opens for mark test");
+                manualInvites.MarkRated();
+                Assert(!manualInvites.ShouldInviteNow(), "manual rating marks rated and stops invites");
+                island.FindRatingButton("Close")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            finally
+            {
+                try { Directory.Delete(markDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+
             // 隐藏的岛给出解释而不是硬开卡片
             Put("_hidden", true);
             Assert(island.OpenRatingCard("manual") is { Length: > 0 }, "hidden island explains instead of opening");
@@ -220,34 +241,142 @@ internal static class IslandRating
         }
     }
 
-    /// <summary>真实本机回环端到端测试：用 FeedbackSender 向指定回环端点提交并验证幂等与队列清空。</summary>
+    /// <summary>真实本机回环端到端测试：卡片 UI/FeedbackSender → 回环服务端，验证来源、回执、冲突与草稿队列。</summary>
     internal static int RunE2E(string endpoint)
     {
         var oldEp = Environment.GetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT");
         var dir = Path.Combine(Path.GetTempPath(), "qisland-fb-e2e-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
+        var oldDataDir = App.DataDir;
+        var originalLook = Theme.Current;
+        var oldSync = System.Threading.SynchronizationContext.Current;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         try
         {
+            App.DataDir = dir;
+            // 真实 WPF 应用中 await 会回到 Dispatcher；测试手动泵 Dispatcher 前先安装对应同步上下文。
+            System.Threading.SynchronizationContext.SetSynchronizationContext(
+                new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
             Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", endpoint);
             if (!Qisland.Core.FeedbackSubmit.IsConfigured)
                 throw new InvalidOperationException("endpoint rejected: " + endpoint);
-            var key = "e2e-" + Guid.NewGuid().ToString("N")[..16];
-            var p = Qisland.Core.FeedbackSubmit.Create("performance", 4, new[] { "自动隐藏", "开机自启" }, "端到端联调测试", "5.5.0", "app-manual", key)!;
-            var (ok1, err1) = FeedbackSender.SendAsync(p, dir).GetAwaiter().GetResult();
-            if (!ok1) throw new InvalidOperationException("first send failed: " + err1);
-            var (ok2, err2) = FeedbackSender.SendAsync(p, dir).GetAwaiter().GetResult();
-            if (!ok2) throw new InvalidOperationException("idempotent resend failed: " + err2);
-            var key2 = "e2e-retry-" + Guid.NewGuid().ToString("N")[..12];
-            var p2 = Qisland.Core.FeedbackSubmit.Create("suggestion", null, new[] { "其他" }, "待重发队列联调", "5.5.0", "app-invite", key2)!;
-            Qisland.Core.FeedbackSubmit.SavePending(p2, dir);
-            var (sent, left) = FeedbackSender.RetryPendingAsync(dir).GetAwaiter().GetResult();
-            if (sent != 1 || left != 0) throw new InvalidOperationException($"retry mismatch: sent={sent} left={left}");
-            Console.WriteLine($"PASS rating-e2e: key={key} retryKey={key2}");
-            return 0;
+            var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var island = new IslandWindow(new ActivityStore(), warmIcons: false);
+            try
+            {
+                typeof(App).GetField("_window", flags)!.SetValue(app, island);
+                typeof(IslandWindow).GetField("_hidden", flags)!.SetValue(island, false);
+                var invites = new FeedbackInvites(dir, "5.5.0");
+                island.RatingInvites = invites;
+
+                void PumpUntil(Func<bool> cond, string what, int timeoutMs = 8000)
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (!cond() && sw.ElapsedMilliseconds < timeoutMs)
+                    {
+                        var frame = new System.Windows.Threading.DispatcherFrame();
+                        System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                            System.Windows.Threading.DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                        System.Windows.Threading.Dispatcher.PushFrame(frame);
+                        if (!cond()) System.Threading.Thread.Sleep(15);
+                    }
+                    if (!cond()) throw new InvalidOperationException("timeout waiting for " + what + " status=" + island.RatingStatusText());
+                }
+
+                // 1) 手动评分卡片真实提交 → app-manual；成功后标记已评价（停止主动邀请）
+                if (island.OpenRatingCard("manual") != null) throw new InvalidOperationException("open manual card failed");
+                island.ClickRatingStar(4);
+                island.ClickRatingTag("性能");
+                island.FindRatingNote()!.Text = "卡片手动端到端";
+                if (!island.ClickRatingSubmit()) throw new InvalidOperationException("manual submit not enabled");
+                PumpUntil(() => !island.RatingSheetOpen, "manual card close after success");
+                if (!invites.Snapshot.Rated) throw new InvalidOperationException("manual rating did not mark Rated");
+                Console.WriteLine("E2E step1 manual card ok"); Console.Out.Flush();
+
+                // 2) 主动邀请卡片真实提交 → app-invite
+                if (island.OpenRatingCard("invite") != null) throw new InvalidOperationException("open invite card failed");
+                island.ClickRatingStar(5);
+                island.ClickRatingTag("自动隐藏");
+                island.FindRatingNote()!.Text = "卡片邀请端到端";
+                if (!island.ClickRatingSubmit()) throw new InvalidOperationException("invite submit not enabled");
+                PumpUntil(() => !island.RatingSheetOpen, "invite card close after success");
+                Console.WriteLine("E2E step2 invite card ok"); Console.Out.Flush();
+
+                // 3) 未配置端点：本地保存草稿；编辑换用新幂等键并更新草稿内容，如实提示尚未发送
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                if (island.OpenRatingCard("manual") != null) throw new InvalidOperationException("open manual card for draft failed");
+                island.ClickRatingStar(3);
+                island.FindRatingNote()!.Text = "draft-edit-e2e";
+                if (!island.ClickRatingSubmit()) throw new InvalidOperationException("draft submit not enabled");
+                PumpUntil(() => island.RatingStatusText().Contains("已保存到本地草稿"), "unconfigured draft saved status");
+                var draftBeforeEdit = Qisland.Core.FeedbackSubmit.LoadPending(Qisland.Core.FeedbackSubmit.PendingPaths(dir)[0]);
+                if (draftBeforeEdit == null || Qisland.Core.FeedbackSubmit.PendingPaths(dir).Length != 1)
+                    throw new InvalidOperationException("draft not saved");
+                var originalKey = draftBeforeEdit.IdempotencyKey;
+                island.FindRatingNote()!.Text = "draft-edited-e2e";
+                PumpUntil(() => island.RatingStatusText().Contains("尚未发送"), "edited draft status");
+                if (Qisland.Core.FeedbackSubmit.PendingPaths(dir).Length != 1)
+                    throw new InvalidOperationException($"edited draft should stay as exactly one rotated file, got {Qisland.Core.FeedbackSubmit.PendingPaths(dir).Length}");
+                var draftAfterEdit = Qisland.Core.FeedbackSubmit.LoadPending(Qisland.Core.FeedbackSubmit.PendingPaths(dir)[0]);
+                if (draftAfterEdit == null || draftAfterEdit.Note != "draft-edited-e2e" || draftAfterEdit.IdempotencyKey == originalKey)
+                    throw new InvalidOperationException("edited draft content/key not rotated correctly");
+                island.FindRatingButton("Close")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Console.WriteLine("E2E step3 draft edit ok"); Console.Out.Flush();
+
+                // 新契约下编辑草稿会合法留存；清空队列，隔离步骤 4 的计数断言。
+                foreach (var f in Qisland.Core.FeedbackSubmit.PendingPaths(dir)) Qisland.Core.FeedbackSubmit.TryDeletePending(f, dir);
+
+                // 4) 未配置保存后恢复服务，再次点击提交：成功并移除同键草稿
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", "");
+                if (island.OpenRatingCard("manual") != null) throw new InvalidOperationException("open manual card for resubmit failed");
+                island.ClickRatingStar(2);
+                island.FindRatingNote()!.Text = "draft-resubmit-e2e";
+                if (!island.ClickRatingSubmit()) throw new InvalidOperationException("resubmit not enabled");
+                PumpUntil(() => island.RatingStatusText().Contains("已保存到本地草稿"), "resubmit draft saved");
+                if (Qisland.Core.FeedbackSubmit.PendingPaths(dir).Length != 1) throw new InvalidOperationException("resubmit draft missing");
+                Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", endpoint);
+                if (!island.ClickRatingSubmit()) throw new InvalidOperationException("resubmit second click not enabled");
+                PumpUntil(() => !island.RatingSheetOpen, "resubmit close after success");
+                if (Qisland.Core.FeedbackSubmit.PendingPaths(dir).Length != 0)
+                    throw new InvalidOperationException("successful direct submit left stale pending draft");
+                Console.WriteLine("E2E step4 resubmit ok"); Console.Out.Flush();
+
+                // 5) 同一幂等键同内容重放成功且只入库一次；同键改内容返回冲突且不显示成功
+                var key = "e2e-" + Guid.NewGuid().ToString("N")[..16];
+                var p = Qisland.Core.FeedbackSubmit.Create("performance", 4, new[] { "自动隐藏", "开机自启" }, "端到端联调测试", "5.5.0", "performance", key)!;
+                var o1 = FeedbackSender.SendDetailedAsync(p, dir).GetAwaiter().GetResult();
+                if (!o1.Ok) throw new InvalidOperationException("first send failed: " + o1.Error);
+                var o2 = FeedbackSender.SendDetailedAsync(p, dir).GetAwaiter().GetResult();
+                if (!o2.Ok) throw new InvalidOperationException("exact replay failed: " + o2.Error);
+                var pChanged = p with { Note = "端到端联调测试-改内容" };
+                var o3 = FeedbackSender.SendDetailedAsync(pChanged, dir).GetAwaiter().GetResult();
+                if (o3.Ok || !o3.Conflict || o3.Error != "conflict")
+                    throw new InvalidOperationException($"changed content same key was not rejected as conflict: ok={o3.Ok} err={o3.Error}");
+
+                // 6) 待重发队列重试成功只删对应项
+                var key2 = "e2e-retry-" + Guid.NewGuid().ToString("N")[..12];
+                var p2 = Qisland.Core.FeedbackSubmit.Create("suggestion", null, new[] { "其他" }, "待重发队列联调", "5.5.0", "invite", key2)!;
+                Qisland.Core.FeedbackSubmit.SavePending(p2, dir);
+                var report = FeedbackSender.RetryPendingDetailedAsync(dir).GetAwaiter().GetResult();
+                if (report.Sent != 1 || report.Left != 0) throw new InvalidOperationException($"retry mismatch: sent={report.Sent} left={report.Left}");
+                app.MarkFeedbackSubmitted();
+                Console.WriteLine($"PASS rating-e2e: cardManual+cardInvite+draftEdit+resubmit+conflict+retry key={key} retryKey={key2}");
+                Console.Out.Flush();
+                return 0;
+            }
+            finally
+            {
+                Console.WriteLine("E2E closing island..."); Console.Out.Flush();
+                island.Close();
+                Console.WriteLine("E2E closed island"); Console.Out.Flush();
+            }
         }
         finally
         {
             Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", oldEp);
+            App.DataDir = oldDataDir;
+            Theme.Apply(originalLook);
+            System.Threading.SynchronizationContext.SetSynchronizationContext(oldSync);
             try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }

@@ -18,6 +18,7 @@ services:
       FEEDBACK_HOST: "0.0.0.0"
       FEEDBACK_PORT: "8080"
       FEEDBACK_CORS_ORIGINS: ${FEEDBACK_CORS_ORIGINS:-https://qiuizi.github.io}
+      FEEDBACK_TRUSTED_PROXIES: ${FEEDBACK_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
     volumes:
       - ./data:/data
     logging:

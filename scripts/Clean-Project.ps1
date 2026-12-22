@@ -1,174 +1,249 @@
-﻿# 构建/中间产物安全清理脚本（默认预览，-Execute 才真正删除）
-# 范围：仅本项目（仓库根目录）。绝不触碰 dist、PortableData、用户数据、备份、验收证据。
-# 用法：
-#   pwsh scripts/Clean-Project.ps1              # 预览可清理项
-#   pwsh scripts/Clean-Project.ps1 -Execute     # 执行清理
-#   pwsh scripts/Clean-Project.ps1 -Execute -KeepLogs   # 顺带清 logs（默认保留）
-# 规则（与 AGENTS.md 对齐）：
-#   - 不凭目录名或 .gitignore 状态判定可删；只处理下方白名单里明确可重建的目标；
-#   - 命中 .no-clean / PortableData / 未识别文件的目录整体跳过；
-#   - 跳过任何链接（reparse point / symlink），拒绝跨链接删除；
-#   - 删除前检查文件占用（运行中的 Qisland.exe / dotnet 持有的目录跳过）；
-#   - 输出清单与实际释放空间。
+﻿# Manifest-only cleanup. Preview by default; execution requires explicit paths and hashes.
 [CmdletBinding()]
 param(
+    [string]$Manifest = "",
     [switch]$Execute,
-    [switch]$KeepLogs,
-    [switch]$IncludeBuildCache,   # 额外清理 obj/bin（会拖慢下次构建）
-    [string]$ProjectRoot = ""     # 仅供合成目录回归测试使用；正常调用留空
+    [string]$ProjectRoot = "",   # For isolated synthetic regression tests only.
+    [switch]$FailOnSkip
 )
 
 $ErrorActionPreference = "Stop"
-$root = if ($ProjectRoot) { (Resolve-Path -LiteralPath $ProjectRoot).Path } else { (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path }
-$rootWithSep = if ($root.EndsWith([IO.Path]::DirectorySeparatorChar)) { $root } else { $root + [IO.Path]::DirectorySeparatorChar }
-Push-Location -LiteralPath $root
-try {
+$comparison = [StringComparison]::OrdinalIgnoreCase
+$markers = @(".no-clean", "PortableData")
+$protectedNames = @("dist", "releases", ".local", "backups", ".git") + $markers
 
-$protectedNames = @(".no-clean", "PortableData")
-$freed = 0L
-$plan = @()   # @{ Path; Size; Kind }
-$skipped = @()
-
-function Get-DirSize([string]$p) {
-    $s = 0L
-    Get-ChildItem -LiteralPath $p -Recurse -Force -File -ErrorAction SilentlyContinue | ForEach-Object { $s += $_.Length }
-    return $s
+function Is-Within([string]$path, [string]$parent) {
+    return $path.Equals($parent, $comparison) -or $path.StartsWith($parent.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar, $comparison)
 }
 
-function Test-HasProtected([string]$p) {
-    foreach ($n in $protectedNames) {
-        if (Test-Path -LiteralPath (Join-Path $p $n)) { return $n }
+function Trim-DirSep([string]$p) {
+    # Compatible replacement for Path.TrimEndingDirectorySeparator, which is missing on Windows PowerShell 5.1.
+    if (-not $p) { return $p }
+    $trimmed = $p.TrimEnd('\', '/')
+    if ($trimmed.Length -eq 2 -and $trimmed[1] -eq ':') { return $p }
+    if ($trimmed.Length -eq 0) { return $p.Substring(0, 1) }
+    return $trimmed
+}
+
+function Get-FullPathUnder([string]$path, [string]$base) {
+    # Compatible replacement for the 2-argument Path.GetFullPath, which is missing on Windows PowerShell 5.1.
+    # Non-rooted paths resolve against $base; rooted paths are normalized as-is. Paths outside the
+    # project root are rejected later by Is-Within, so resolution quirks cannot widen the allowed set.
+    if ([IO.Path]::IsPathRooted($path)) { return [IO.Path]::GetFullPath($path) }
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($base, $path))
+}
+
+function Get-RelPath([string]$base, [string]$full) {
+    # Compatible replacement for Path.GetRelativePath, which is missing on Windows PowerShell 5.1.
+    $b = Trim-DirSep $base
+    if ($full.Equals($b, $comparison)) { return "" }
+    if ($full.StartsWith($b + '\', $comparison)) { return $full.Substring($b.Length + 1) }
+    if ($full.StartsWith($b + '/', $comparison)) { return $full.Substring($b.Length + 1) }
+    throw "path outside base"
+}
+
+function Get-ExclusiveSha256([string]$path) {
+    # Exclusive read/write handle checks both readability and occupancy before hashing.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "") } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
+function Is-Link($item) {
+    return [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or [bool]$item.LinkType
+}
+
+function Assert-PlainPath([string]$path) {
+    # Inspect from the filesystem root first, before accessing any child of a link.
+    $parts = [Collections.Generic.Stack[string]]::new()
+    for ($p = $path; $p; $p = [IO.Path]::GetDirectoryName($p)) { $parts.Push($p) }
+    while ($parts.Count) {
+        $item = Get-Item -LiteralPath ($parts.Pop()) -Force -ErrorAction Stop
+        if (Is-Link $item) { throw "link($($item.FullName))" }
     }
-    # 递归检查子目录内是否隐藏了受保护项（例如嵌套 PortableData / .no-clean）
-    $nested = Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue |
-        Where-Object { $protectedNames -contains $_.Name } |
-        Select-Object -First 1
-    if ($nested) { return $nested.Name }
-    return $null
 }
 
-function Test-IsLink([string]$p) {
-    $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
-    if (-not $item) { return $true }
-    if ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
-    # 拒绝包含任何符号链接/联接点的目录树
-    $childLink = Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.LinkType -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-        Select-Object -First 1
-    if ($childLink) { return $true }
+if (-not $Manifest) {
+    if ($Execute) {
+        Write-Host "Refusing to execute cleanup without an explicit -Manifest." -ForegroundColor Red
+        exit 2
+    }
+    Write-Host "No -Manifest provided; nothing selected and nothing deleted."
+    exit 0
+}
+
+try {
+    $root = Trim-DirSep ([IO.Path]::GetFullPath($(if ($ProjectRoot) { $ProjectRoot } else { Split-Path -Parent $PSScriptRoot })))
+    $manifestFull = [IO.Path]::GetFullPath($Manifest)
+    Assert-PlainPath $root
+    Assert-PlainPath $manifestFull
+    $manifestObj = Get-Content -LiteralPath $manifestFull -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifestObj.schema -ne 1 -or $manifestObj.entries -isnot [array]) { throw "Invalid manifest schema (expected schema=1 and entries array)." }
+    $manifestRoot = ""
+    if ($manifestObj.root) { $manifestRoot = Trim-DirSep ([IO.Path]::GetFullPath([string]$manifestObj.root)) }
+    if ($manifestRoot -and -not $manifestRoot.Equals($root, $comparison)) { throw "Manifest root mismatch." }
+    $entries = @()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($raw in $manifestObj.entries) {
+        if ($raw.path -isnot [string] -or -not $raw.path.Trim()) { throw "Manifest entry missing path." }
+        $full = Trim-DirSep (Get-FullPathUnder ([string]$raw.path) $root)
+        if (-not $seen.Add($full)) { throw "Duplicate manifest entry: $full" }
+        $entries += [pscustomobject]@{
+            Full = $full
+            Rebuildable = ($raw.rebuildable -is [bool] -and $raw.rebuildable)
+            Sha256 = [string]$raw.sha256
+            Kind = [string]$raw.kind
+        }
+    }
+    $hasGitRepo = @(Get-ChildItem -LiteralPath $root -Force | Where-Object Name -eq '.git').Count -gt 0
+} catch {
+    Write-Host "Invalid manifest or project root: $($_.Exception.Message)" -ForegroundColor Red
+    exit 2
+}
+
+function Inspect-Location($entry) {
+    $full = $entry.Full
+    if (-not $entry.Rebuildable) { throw "not-marked-rebuildable" }
+    if ($full.Equals($root, $comparison) -or -not (Is-Within $full $root)) { throw "outside-project-root or project-root" }
+    if (Is-Within $manifestFull $full) { throw "contains-manifest" }
+    $parts = @((Get-RelPath $root $full) -split '[\\/]')
+    if (@($parts | Where-Object { $protectedNames -contains $_ }).Count) { throw "protected-location" }
+    Assert-PlainPath $root
+    $cur = $root
+    foreach ($part in $parts) {
+        # Enumerating the parent distinguishes a missing entry from an unreadable one.
+        $children = @(Get-ChildItem -LiteralPath $cur -Force -ErrorAction Stop)
+        foreach ($child in $children) {
+            if ($markers -contains $child.Name -or ($cur -ne $root -and $child.Name -eq '.git')) { throw "ancestor-marker($($child.FullName))" }
+        }
+        $match = @($children | Where-Object Name -eq $part)
+        if ($match.Count -eq 0) { return $null }
+        if ($match.Count -ne 1 -or (Is-Link $match[0])) { throw "link or ambiguous path($cur/$part)" }
+        $item = $match[0]
+        $cur = $item.FullName
+    }
+    return $item
+}
+
+function Assert-GitUntracked([string]$full) {
+    if (-not $hasGitRepo) { return }
+    $rel = (Get-RelPath $root $full).Replace('\', '/')
+    $tracked = & git -C $root --literal-pathspecs ls-files -- $rel 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "git-check-failed(ls-files)" }
+    if ($tracked) { throw "git-tracked" }
+    $status = & git -C $root --literal-pathspecs status --porcelain -- $rel 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "git-check-failed(status)" }
+    foreach ($line in $status) {
+        if (-not ([string]$line).StartsWith('??')) { throw "git-modified($line)" }
+    }
+}
+
+function Assert-NotInUse([string]$full) {
+    foreach ($proc in (Get-Process -ErrorAction Stop)) {
+        $procPath = $proc.Path
+        if ($procPath -and (Is-Within $procPath $full)) { throw "process-in-use($($proc.Id))" }
+    }
+}
+
+# Validate files first, then directories from deepest to shallowest. All entries
+# in a candidate directory must belong to the manifest and pass validation.
+$verified = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+function Validate-Entry($entry, [bool]$requireEmptyDir = $false) {
+    $item = Inspect-Location $entry
+    if ($null -eq $item) { return $null }
+    Assert-GitUntracked $entry.Full
+    Assert-NotInUse $entry.Full
+    if ($item.PSIsContainer) {
+        $children = @(Get-ChildItem -LiteralPath $entry.Full -Force -ErrorAction Stop)
+        if ($requireEmptyDir -and $children.Count) { throw "dir-not-empty" }
+        foreach ($child in $children) {
+            if ((Is-Link $child) -or $protectedNames -contains $child.Name -or -not $verified.Contains($child.FullName)) {
+                throw "unlisted-or-rejected-child($($child.FullName))"
+            }
+        }
+        return [pscustomobject]@{ Entry = $entry; IsDir = $true; Size = 0L }
+    }
+    if ($entry.Sha256 -notmatch '\A[0-9a-fA-F]{64}\z') { throw "missing or invalid file sha256" }
+    $hash = Get-ExclusiveSha256 $item.FullName
+    if (-not $hash.Equals($entry.Sha256, $comparison)) { throw "sha256-mismatch" }
+    return [pscustomobject]@{ Entry = $entry; IsDir = $false; Size = $item.Length }
+}
+
+$rejected = [Collections.Generic.List[string]]::new()
+function Reject-Entry($entry, [string]$reason) {
+    $rejected.Add($entry.Full)
+    Write-Host "Skipped: $reason - $($entry.Full)" -ForegroundColor Yellow
+}
+
+function Has-RejectedTree([string]$full) {
+    foreach ($bad in $rejected) {
+        if ((Is-Within $full $bad) -or (Is-Within $bad $full)) { return $true }
+    }
     return $false
 }
 
-function Test-InUse([string]$p) {
-    $pWithSep = if ($p.EndsWith([IO.Path]::DirectorySeparatorChar)) { $p } else { $p + [IO.Path]::DirectorySeparatorChar }
-    $procs = Get-Process -Name "Qisland", "dotnet", "VBCSCompiler" -ErrorAction SilentlyContinue
-    foreach ($proc in $procs) {
-        try {
-            $procPath = $proc.Path
-            if (-not $procPath) { continue }
-            $procDir = Split-Path -Parent $procPath
-            if ($procPath.StartsWith($pWithSep, [System.StringComparison]::OrdinalIgnoreCase) -or
-                $procDir.Equals($p, [System.StringComparison]::OrdinalIgnoreCase)) { return $proc.Id }
-        } catch {}
-    }
-    return $null
+$plan = @()
+$absent = 0
+foreach ($entry in ($entries | Sort-Object @{ Expression = { $_.Full.Length }; Descending = $true })) {
+    try {
+        $v = Validate-Entry $entry
+        if ($null -eq $v) { $absent++; continue }
+        $plan += $v
+        [void]$verified.Add($entry.Full)
+    } catch { Reject-Entry $entry $_.Exception.Message }
 }
-
-# ---- 白名单：明确可安全重建的目标 ----
-# Kind: cache=编译缓存, artifacts=构建输出, temp=临时目录
-$targets = @()
-
-# 1) NuGet/编译器缓存（项目内嵌的 cache 目录，历史 rN 测试用过；现在主要在 .local）
-foreach ($p in @(".local/release-540/tmp", ".local/backups/tmp-build")) {
-    if (Test-Path $p) { $targets += ,@($p, "temp") }
+# A rejected parent or child invalidates the entire selected tree, including
+# individually valid siblings below a rejected directory.
+foreach ($p in $plan | Where-Object IsDir) {
+    if (Has-RejectedTree $p.Entry.Full) { Reject-Entry $p.Entry "rejected-tree" }
 }
-
-# 2) tests 的 obj（上次测试构建的中间产物；bin 只在 -IncludeBuildCache 时清）
-foreach ($proj in (Get-ChildItem tests -Directory -ErrorAction SilentlyContinue)) {
-    $obj = Join-Path $proj.FullName "obj"
-    if (Test-Path $obj) { $targets += ,@($obj, "cache") }
-    if ($IncludeBuildCache) {
-        $bin = Join-Path $proj.FullName "bin"
-        if (Test-Path $bin) { $targets += ,@($bin, "artifacts") }
-    }
-}
-foreach ($proj in (Get-ChildItem src -Directory -ErrorAction SilentlyContinue)) {
-    $obj = Join-Path $proj.FullName "obj"
-    if (Test-Path $obj) { $targets += ,@($obj, "cache") }
-    if ($IncludeBuildCache) {
-        $bin = Join-Path $proj.FullName "bin"
-        if (Test-Path $bin) { $targets += ,@($bin, "artifacts") }
-    }
-}
-
-# 3) 一次性构建暂存：Qisland\.build-tmp（Build-Portable 的中间输出）
-if (Test-Path ".build-tmp") { $targets += ,@(".build-tmp", "artifacts") }
-
-# 4) publish（发布暂存目录，构建后可重建）
-if (Test-Path "publish") {
-    $items = Get-ChildItem publish -Force -ErrorAction SilentlyContinue
-    if (-not $items) { $targets += ,@("publish", "temp") }   # 只清空目录本身；有内容时逐项判定
-    else {
-        foreach ($it in $items) {
-            if ($it.PSIsContainer) {
-                $targets += ,@($it.FullName, "artifacts")
-            } else {
-                $skipped += "未识别文件跳过: $($it.FullName)"
-            }
-        }
-    }
-}
-
-# ---- 校验并生成计划 ----
-foreach ($t in $targets) {
-    $candidate = if ([IO.Path]::IsPathRooted($t[0])) { $t[0] } else { Join-Path $root $t[0] }
-    $kind = $t[1]
-    if (-not (Test-Path -LiteralPath $candidate)) { continue }
-    $resolved = (Resolve-Path -LiteralPath $candidate).Path
-    # 绝对路径守卫：必须仍在仓库根内（带分隔符避免前缀碰撞如 Qisland-other）
-    if (-not $resolved.StartsWith($rootWithSep, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $skipped += "越界跳过: $resolved"; continue
-    }
-    if (Test-IsLink $resolved) { $skipped += "链接跳过: $resolved"; continue }
-    $prot = Test-HasProtected $resolved
-    if ($prot) { $skipped += "含保护项($prot)跳过: $resolved"; continue }
-    # 未识别内容检查：除已知编译产物类型外出现其它文件类型则跳过
-    $knownExt = @(".dll", ".pdb", ".exe", ".json", ".cache", ".bin", ".deps.json", ".assets.json", ".cs", ".pip", ".txt", ".log", ".targets", ".props", ".sourcelink.json", ".g.cs", ".assemblyinfo.cs", ".pak", ".dat", ".idlocate", ".seq", ".cache.items", ".binlog", ".resources", ".baml", ".xaml", ".lref", ".up2date", ".editorconfig", ".rsp", ".xml")
-    $unknown = Get-ChildItem -LiteralPath $resolved -Recurse -Force -File -ErrorAction SilentlyContinue |
-        Where-Object { $knownExt -notcontains $_.Extension.ToLowerInvariant() -and $_.Name -notmatch '\.(deps|runtimeconfig|assets|sourcelink|cache)$' } |
-        Select-Object -First 1
-    if ($unknown) { $skipped += "未识别内容($($unknown.Name))跳过: $resolved"; continue }
-    if (Test-InUse $resolved) { $skipped += "进程占用跳过: $resolved"; continue }
-    $size = Get-DirSize $resolved
-    $plan += ,@($resolved, $size, $kind)
-}
-
-Write-Host "== 清理计划 ($((Get-Date).ToString('yyyy-MM-dd HH:mm'))) ==" -ForegroundColor Cyan
-$total = 0L
-foreach ($t in $plan) {
-    Write-Host ("  [{0}] {1}  ({2:N1} MB)" -f $t[2], $t[0], ($t[1] / 1MB))
-    $total += $t[1]
-}
-Write-Host ("预计释放: {0:N1} MB" -f ($total / 1MB))
-if ($skipped) { Write-Host "跳过项:" -ForegroundColor Yellow; $skipped | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow } }
+$plan = @($plan | Where-Object { -not (Has-RejectedTree $_.Entry.Full) })
+Write-Host "== Clean Plan ==" -ForegroundColor Cyan
+foreach ($p in $plan) { Write-Host "  [$($p.Entry.Kind)] $($p.Entry.Full)" }
+$total = ($plan | Measure-Object -Property Size -Sum).Sum
+Write-Host ("Estimated: {0:N1} MB; already absent: {1}" -f ($total / 1MB), $absent)
 
 if (-not $Execute) {
-    Write-Host "`n预览模式（未删除任何文件）。加 -Execute 执行。" -ForegroundColor Green
+    Write-Host "Preview only (nothing deleted)."
+    if ($FailOnSkip -and $rejected.Count) { exit 1 }
     exit 0
 }
 
 $freed = 0L
-foreach ($t in $plan) {
+foreach ($p in $plan) {
+    if (Has-RejectedTree $p.Entry.Full) { continue }
     try {
-        Remove-Item -LiteralPath $t[0] -Recurse -Force -ErrorAction Stop
-        $freed += $t[1]
-        Write-Host "已删除: $($t[0])  ($(('{0:N1}' -f ($t[1] / 1MB))) MB)" -ForegroundColor Green
+        # Recheck the entire selected tree before deleting any member. New
+        # unknown children or changed/locked siblings must block the tree.
+        $tree = $p.Entry.Full
+        foreach ($dir in $plan | Where-Object IsDir) {
+            if (Is-Within $tree $dir.Entry.Full) { $tree = $dir.Entry.Full }
+        }
+        foreach ($member in $plan) {
+            if (Is-Within $member.Entry.Full $tree) {
+                try {
+                    $current = Validate-Entry $member.Entry
+                    if ($current -and $current.IsDir -ne $member.IsDir) { throw "entry-type-changed" }
+                } catch {
+                    Reject-Entry $member.Entry $_.Exception.Message
+                    throw "tree recheck failed ($tree)"
+                }
+            }
+        }
+        $current = Validate-Entry $p.Entry $p.IsDir
+        if ($null -eq $current) { continue }
+        if ($current.IsDir -ne $p.IsDir) { throw "entry-type-changed" }
+        if ($p.IsDir) { [IO.Directory]::Delete($p.Entry.Full, $false) }
+        else { [IO.File]::Delete($p.Entry.Full) }
+        $freed += $p.Size
+        Write-Host "Deleted: $($p.Entry.Full)" -ForegroundColor Green
     } catch {
-        Write-Host "删除失败: $($t[0]) — $($_.Exception.Message)" -ForegroundColor Red
+        Reject-Entry $p.Entry $_.Exception.Message
+        if (-not $tree.Equals($p.Entry.Full, $comparison)) { Reject-Entry @{ Full = $tree } "rejected-tree" }
     }
 }
-Write-Host ("`n实际释放: {0:N1} MB" -f ($freed / 1MB))
-if ($KeepLogs -eq $false) { Write-Host "日志目录未清理（默认保留诊断信息）。" }
-} finally {
-    Pop-Location
-}
+Write-Host ("Freed: {0:N1} MB" -f ($freed / 1MB))
+if ($rejected.Count) { exit 1 }
+exit 0

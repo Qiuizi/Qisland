@@ -2,18 +2,46 @@ using System.IO;
 
 namespace Qisland.App;
 
+/// <summary>主动邀请前的纯门禁判断（便于单测覆盖锁屏/专注/全屏/交互打断/未配置服务等场景）。</summary>
+public static class FeedbackInviteGate
+{
+    public static bool CanInvite(
+        bool serviceConfigured,
+        bool stateAllows,
+        bool sessionLocked,
+        bool focusModeActive,
+        bool foregroundFullscreen,
+        bool foregroundPresent,
+        bool islandHidden,
+        bool clickLocked,
+        bool snapshotMode,
+        bool interacting)
+    {
+        if (!serviceConfigured) return false;      // 未上线/未配置端点时不主动邀请
+        if (!stateAllows) return false;
+        if (sessionLocked || focusModeActive || foregroundFullscreen) return false;
+        if (!foregroundPresent) return false;
+        if (islandHidden || clickLocked || snapshotMode) return false;
+        if (interacting) return false;             // 正在展开工具/编辑/拖动/动画/有待确认操作
+        return true;
+    }
+}
+
 /// <summary>
 /// 主动评价邀请的状态机。原则：
-/// - 至少 3 个不同自然日、非首日、不在恢复期才可能邀请；
-/// - 每个大版本最多主动邀请 2 次：第一次被「稍后」后，7 天冷静期内不再问，7 天后同一个版本最多再问一次；
-/// - 「不再」→ 永久（跨版本）；提交过评价 → 不再问；手动入口永远可用，不受状态影响。
+/// - 至少 3 个不同自然日，且累计有效使用时长达到 MinActiveSeconds，非首日；
+/// - 同一版本桶（Major.Minor）默认最多主动邀请 1 次；
+/// - 只有用户明确点「稍后再说」才在至少 7 天后允许再问一次（总计最多 2 次）；普通关闭不会重问；
+/// - 「不再」→ 永久（跨版本）；提交过评价/手动评分/补发成功 → 不再问；手动入口永远可用。
 /// 状态存 DataDir/feedback/invite.json，纯本地，不联网，不含任何身份信息。
 /// </summary>
 public sealed class FeedbackInvites
 {
     internal const int MinActiveDays = 3;
     internal const int SnoozeDays = 7;
-    internal const int MaxAsksPerVersion = 2;
+    internal const int MaxAsksPerVersion = 2;      // 默认 1 次 + 明确「稍后再说」后最多 1 次补问
+    internal const int DefaultAsksPerVersion = 1;
+    internal const int MinActiveSeconds = 10 * 60; // 累计有效使用 10 分钟门槛
 
     internal sealed record State(
         string FirstDay,        // 首次启动日期 yyyy-MM-dd
@@ -23,7 +51,10 @@ public sealed class FeedbackInvites
         string? AskedDay,       // 最近一次主动邀请日期
         int AsksInVersion,      // 当前版本内已主动邀请次数
         bool NeverAgain,        // 用户选了「不再提醒」
-        bool Rated);            // 用户提交过评价
+        bool Rated,             // 用户提交过评价 / 手动评价 / 补发成功
+        int ActiveSeconds,      // 累计有效使用秒数
+        string? SnoozeDay,      // 「稍后再说」所在日期
+        int SnoozeCount);       // 当前版本内已使用「稍后再说」次数（最多 1）
 
     private readonly string _path;
     private State _state;
@@ -36,18 +67,32 @@ public sealed class FeedbackInvites
         _now = now ?? (() => DateTime.Today);
         _version = appVersion;
         _state = Load(_path);
-        Touch();
+        TouchDate(_now());
+        Save();
     }
 
     internal State Snapshot => _state;
 
-    private void Touch()
+    private static DateTime DayOnly(DateTime d) => d.Date;
+
+    private void TouchDate(DateTime when)
     {
-        var today = _now().ToString("yyyy-MM-dd");
+        var today = DayOnly(when).ToString("yyyy-MM-dd");
         if (_state.LastDay == today) return;
-        // 活跃日按「日历日」计：当天有任意一次启动就算。重启不重复计。
-        var days = string.IsNullOrEmpty(_state.LastDay) ? 1 : (_state.FirstDay == today ? _state.ActiveDays : _state.ActiveDays + 1);
+        // 活跃日按「日历日」计：跨午夜后会记到新的一天；同一天重启不重复计。
+        var days = string.IsNullOrEmpty(_state.LastDay) ? 1 : _state.ActiveDays + 1;
         _state = _state with { FirstDay = string.IsNullOrEmpty(_state.FirstDay) ? today : _state.FirstDay, LastDay = today, ActiveDays = days };
+        Save();
+    }
+
+    /// <summary>累计有效使用时长（仅有效活跃时调用；单次上限 5 分钟防止休眠恢复误计）。</summary>
+    public void RecordUsage(DateTime now, TimeSpan elapsed)
+    {
+        if (elapsed <= TimeSpan.Zero) return;
+        var add = (int)Math.Min(Math.Min(elapsed.TotalSeconds, 300.0), int.MaxValue - _state.ActiveSeconds);
+        if (add <= 0) return;
+        _state = _state with { ActiveSeconds = _state.ActiveSeconds + add };
+        TouchDate(now);
         Save();
     }
 
@@ -57,38 +102,58 @@ public sealed class FeedbackInvites
         return parts.Length >= 2 ? $"{parts[0]}.{parts[1]}" : v;
     }
 
-    /// <summary>当前是否适合主动邀请。调用方还需自行确认：非启动恢复期、岛可见、非全屏/专注、无进行中的交互。</summary>
+    /// <summary>当前是否适合主动邀请。调用方还需通过 FeedbackInviteGate 检查锁屏/全屏/专注/交互等。</summary>
     public bool ShouldInviteNow()
     {
         if (_state.NeverAgain || _state.Rated) return false;
         if (_state.ActiveDays < MinActiveDays) return false;
-        if (_state.AskedVersion is null || VersionBucket(_state.AskedVersion) != VersionBucket(_version)) return true; // 新主/次版本重新获得资格
-        if (_state.AsksInVersion >= MaxAsksPerVersion) return false; // 本版本已问满
-        // 「稍后」冷静期：同版本上次邀请后 7 天内不再问
-        if (_state.AskedDay is { } day && (_now() - ParseDay(day)).TotalDays < SnoozeDays) return false;
+        if (_state.ActiveSeconds < MinActiveSeconds) return false;
+        if (_state.AskedVersion is null || VersionBucket(_state.AskedVersion) != VersionBucket(_version)) return true; // 新版本重新获得资格
+        if (_state.AsksInVersion >= MaxAsksPerVersion) return false; // 已问满（默认 1 次 + 最多 1 次稍后补问）
+        if (_state.AsksInVersion >= DefaultAsksPerVersion)
+        {
+            // 普通邀请/普通关闭不重问；只有明确「稍后再说」且满 7 天才允许再问一次。
+            if (_state.SnoozeCount != 1 || _state.SnoozeDay is null) return false;
+            if ((_now().Date - ParseDay(_state.SnoozeDay)).TotalDays < SnoozeDays) return false;
+        }
         return true;
     }
 
     public void MarkInvited()
     {
         var sameVersion = _state.AskedVersion is not null && VersionBucket(_state.AskedVersion) == VersionBucket(_version);
-        _state = _state with
-        {
-            AskedVersion = _version,
-            AskedDay = _now().ToString("yyyy-MM-dd"),
-            AsksInVersion = sameVersion ? _state.AsksInVersion + 1 : 1,
-        };
+        _state = sameVersion
+            ? _state with
+            {
+                AskedVersion = _version,
+                AskedDay = _now().ToString("yyyy-MM-dd"),
+                AsksInVersion = _state.AsksInVersion + 1,
+                SnoozeDay = null,
+            }
+            : _state with
+            {
+                AskedVersion = _version,
+                AskedDay = _now().ToString("yyyy-MM-dd"),
+                AsksInVersion = 1,
+                SnoozeDay = null,
+                SnoozeCount = 0,
+            };
         Save();
     }
 
-    /// <summary>用户点了「稍后再说」：刷新冷静期起点，不重复计次。</summary>
+    /// <summary>用户明确点了「稍后再说」：记录冷静期起点，不重复计次；同一版本最多允许一次稍后补问。</summary>
     public void MarkSnoozed()
     {
+        var sameVersion = _state.AskedVersion is not null && VersionBucket(_state.AskedVersion) == VersionBucket(_version);
+        if (!sameVersion || _state.AsksInVersion < 1) return;
+        if (_state.SnoozeCount >= 1) return;
         _state = _state with
         {
             AskedVersion = _version,
             AskedDay = _now().ToString("yyyy-MM-dd"),
             AsksInVersion = Math.Max(1, _state.AsksInVersion),
+            SnoozeDay = _now().ToString("yyyy-MM-dd"),
+            SnoozeCount = 1,
         };
         Save();
     }
@@ -101,27 +166,33 @@ public sealed class FeedbackInvites
 
     public void MarkRated()
     {
+        if (_state.Rated) return;
         _state = _state with { Rated = true };
         Save();
     }
 
-    private static DateTime ParseDay(string day) => DateTime.TryParse(day, out var d) ? d : DateTime.MinValue;
+    private static DateTime ParseDay(string day) => DateTime.TryParse(day, out var d) ? d.Date : DateTime.MinValue;
 
     internal static State Load(string path)
     {
+        var empty = new State("", 0, "", null, null, 0, false, false, 0, null, 0);
         try
         {
-            if (!File.Exists(path)) return new State(null!, 0, null!, null, null, 0, false, false);
+            if (!File.Exists(path)) return empty;
             using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
             var r = doc.RootElement;
+            if (r.ValueKind != System.Text.Json.JsonValueKind.Object) return empty;
             string? S(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
             bool B(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
             int I(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Number && v.TryGetInt32(out var i) ? i : 0;
-            return new State(S("firstDay") ?? "", I("activeDays"), S("lastDay") ?? "", S("askedVersion"), S("askedDay"), I("asksInVersion"), B("neverAgain"), B("rated"));
+            return new State(
+                S("firstDay") ?? "", Math.Max(0, I("activeDays")), S("lastDay") ?? "",
+                S("askedVersion"), S("askedDay"), Math.Max(0, I("asksInVersion")), B("neverAgain"), B("rated"),
+                Math.Max(0, I("activeSeconds")), S("snoozeDay"), Math.Max(0, I("snoozeCount")));
         }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException or ArgumentException)
         {
-            return new State(null!, 0, null!, null, null, 0, false, false);
+            return empty;
         }
     }
 
@@ -140,8 +211,13 @@ public sealed class FeedbackInvites
                 asksInVersion = _state.AsksInVersion,
                 neverAgain = _state.NeverAgain,
                 rated = _state.Rated,
+                activeSeconds = _state.ActiveSeconds,
+                snoozeDay = _state.SnoozeDay,
+                snoozeCount = _state.SnoozeCount,
             });
-            File.WriteAllText(_path, json, new System.Text.UTF8Encoding(false));
+            var tmp = _path + ".tmp";
+            File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
+            File.Move(tmp, _path, overwrite: true);
         }
         catch (Exception ex) { App.Log($"feedback-invite 保存: {ex.Message}"); }
     }

@@ -120,6 +120,7 @@ internal static class Program
         Console.WriteLine($"[Qisland.App.Tests] PluginsRepo = {pluginsRepo ?? "(standalone main-only mode)"}");
 
         Run("Real WPF UI: Settings / Workshop No-Overwrite Export / Anti-Spoofing / Theme", () => VerifyRealWpfWindows(root));
+        Run("Snapshot fixture copy guard (minimal whitelist, TEMP inside repo)", VerifyFixtureCopyGuard);
         if (args.Contains("--skip-plugin-e2e"))
             Console.WriteLine("SKIP  跨仓插件工作流 E2E（包含 git commit/push）");
         else
@@ -1393,7 +1394,15 @@ internal static class Program
             var mockPluginsWithOfficial = Path.Combine(tmp, "mock-plugins-with-comm");
             var mockAppRoot = Path.Combine(tmp, "mock-app-snapshot");
             CopyDirectory(pluginsRepo, mockPluginsWithOfficial, excludeNames: [".git", "__pycache__", "submissions"]);
-            CopyDirectory(root, mockAppRoot, excludeNames: [".git", "bin", "obj", ".vs", "TestResults"]);
+            CopySnapshotFixture(root, mockAppRoot);
+            var mockFiles = Directory.GetFiles(mockAppRoot, "*", SearchOption.AllDirectories);
+            Assert(mockFiles.Length <= 40, "mock app snapshot uses minimal whitelist (" + mockFiles.Length + " files)");
+            Assert(mockFiles.All(f => !f.Contains(Path.Combine(".local", ""), StringComparison.OrdinalIgnoreCase)
+                && !f.Contains("PortableData", StringComparison.OrdinalIgnoreCase)
+                && !f.EndsWith("workbuddy-auth.bin", StringComparison.OrdinalIgnoreCase)
+                && !f.EndsWith("approval.key", StringComparison.OrdinalIgnoreCase)
+                && !f.EndsWith("feedback.db", StringComparison.OrdinalIgnoreCase)),
+                "mock app snapshot contains no .local/PortableData/authorization/user data");
             var syncScriptPs = Path.Combine(mockAppRoot, "scripts", "sync-plugin-snapshot.ps1");
             var relZip = Path.Combine("releases", "my-days-countdown-diy", "1.0.0", "my-days-countdown-diy-v1.0.0.zip");
             Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(mockPluginsWithOfficial, relZip))!);
@@ -2196,14 +2205,133 @@ internal static class Program
 
     private static void CopyDirectory(string src, string dst, string[] excludeNames)
     {
+        var srcFull = Path.GetFullPath(src);
+        var dstFull = Path.GetFullPath(dst);
+        if (string.Equals(srcFull.TrimEnd('\\', '/'), dstFull.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("CopyDirectory source and destination are the same: " + srcFull);
+        CopyDirectoryCore(srcFull, dstFull, dstFull, excludeNames, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static void CopyDirectoryCore(string src, string dst, string rootDst, string[] excludeNames, HashSet<string> visited)
+    {
         Directory.CreateDirectory(dst);
-        foreach (var f in Directory.EnumerateFiles(src))
-            File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), overwrite: true);
-        foreach (var d in Directory.EnumerateDirectories(src))
+        var srcReal = Path.GetFullPath(src);
+        if (!visited.Add(srcReal)) return;   // symlink / junction loop guard
+        foreach (var f in Directory.EnumerateFiles(srcReal))
+        {
+            var name = Path.GetFileName(f);
+            if (excludeNames.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+            // Never copy our own destination tree or anything under it.
+            if (f.StartsWith(rootDst, StringComparison.OrdinalIgnoreCase) || rootDst.StartsWith(f + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            var attr = File.GetAttributes(f);
+            if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+            File.Copy(f, Path.Combine(dst, name), overwrite: true);
+        }
+        foreach (var d in Directory.EnumerateDirectories(srcReal))
         {
             var name = Path.GetFileName(d);
             if (excludeNames.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
-            CopyDirectory(d, Path.Combine(dst, name), excludeNames);
+            var full = Path.GetFullPath(d);
+            // Skip links / junctions and anything that contains or is inside the destination tree.
+            if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) continue;
+            if (full.StartsWith(rootDst, StringComparison.OrdinalIgnoreCase) || rootDst.StartsWith(full + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(name, ".local", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "dist", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "releases", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "backups", StringComparison.OrdinalIgnoreCase)) continue;
+            CopyDirectoryCore(full, Path.Combine(dst, name), rootDst, excludeNames, visited);
+        }
+    }
+
+    /// <summary>最小输入白名单：只复制 sync-plugin-snapshot.ps1 需要的快照文件，绝不整仓递归复制。</summary>
+    internal static void CopySnapshotFixture(string srcRoot, string dstRoot)
+    {
+        var src = Path.GetFullPath(srcRoot);
+        var dst = Path.GetFullPath(dstRoot);
+        Directory.CreateDirectory(dst);
+        void CopyRel(string rel)
+        {
+            var from = Path.Combine(src, rel.Replace('/', Path.DirectorySeparatorChar));
+            var to = Path.Combine(dst, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (!File.Exists(from)) return;
+            var attr = File.GetAttributes(from);
+            if ((attr & FileAttributes.ReparsePoint) != 0) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(from, to, overwrite: true);
+        }
+        CopyRel("scripts/sync-plugin-snapshot.ps1");
+        foreach (var f in new[] { "registry.json", "registry.json.sig", "revoked.json", "revoked.json.sig" })
+            CopyRel("plugins/snapshot/" + f);
+        foreach (var dir in new[] { "plugins/official", "plugins/starter" })
+        {
+            var baseDir = Path.Combine(src, dir.Replace('/', Path.DirectorySeparatorChar));
+            if (!Directory.Exists(baseDir)) continue;
+            foreach (var sub in Directory.EnumerateDirectories(baseDir))
+            {
+                var name = Path.GetFileName(sub);
+                if (!Directory.EnumerateFiles(sub, "*.json").Any()) continue;
+                CopyRel($"{dir}/{name}/plugin.json");
+            }
+        }
+        CopyRel("plugins/starter/registry.json");
+        var themesDir = Path.Combine(src, "themes");
+        if (Directory.Exists(themesDir))
+            foreach (var f in Directory.EnumerateFiles(themesDir, "*.json"))
+                CopyRel("themes/" + Path.GetFileName(f));
+    }
+
+    /// <summary>回归测试：TEMP 位于仓库内部时测试夹具不得递归复制自身，且不得带入 .local/dist/releases/链接/敏感数据。</summary>
+    private static void VerifyFixtureCopyGuard()
+    {
+        var synthetic = Path.Combine(Path.GetTempPath(), "qisland-copyguard-" + Guid.NewGuid().ToString("N")[..8]);
+        var outside = Path.Combine(Path.GetTempPath(), "qisland-copyguard-out-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(synthetic, "scripts"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "plugins", "snapshot"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "plugins", "official", "demo"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "plugins", "starter", "demo2"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "themes"));
+            Directory.CreateDirectory(Path.Combine(synthetic, ".local", "temp", "case"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "dist", "Qisland", "PortableData"));
+            Directory.CreateDirectory(Path.Combine(synthetic, "releases", "5.4.0"));
+            Directory.CreateDirectory(outside);
+            File.WriteAllText(Path.Combine(synthetic, "scripts", "sync-plugin-snapshot.ps1"), "# script");
+            File.WriteAllText(Path.Combine(synthetic, "scripts", "other.ps1"), "secret");
+            File.WriteAllText(Path.Combine(synthetic, "plugins", "snapshot", "registry.json"), "{}");
+            File.WriteAllText(Path.Combine(synthetic, "plugins", "official", "demo", "plugin.json"), "{}");
+            File.WriteAllText(Path.Combine(synthetic, "plugins", "starter", "demo2", "plugin.json"), "{}");
+            File.WriteAllText(Path.Combine(synthetic, "plugins", "starter", "registry.json"), "{}");
+            File.WriteAllText(Path.Combine(synthetic, "themes", "demo.json"), "{}");
+            File.WriteAllText(Path.Combine(synthetic, ".local", "temp", "case", "huge.bin"), new string('x', 1024));
+            File.WriteAllText(Path.Combine(synthetic, "dist", "Qisland", "PortableData", "auth.bin"), "secret");
+            File.WriteAllText(Path.Combine(synthetic, "releases", "5.4.0", "keep.zip"), "zip");
+            File.WriteAllText(Path.Combine(outside, "outside.txt"), "outside");
+
+            // TEMP 在仓库内部时的目标目录
+            var dst = Path.Combine(synthetic, ".local", "temp", "case", "mock-app-snapshot");
+            CopySnapshotFixture(synthetic, dst);
+            Assert(File.Exists(Path.Combine(dst, "scripts", "sync-plugin-snapshot.ps1")), "fixture copies snapshot script");
+            Assert(!File.Exists(Path.Combine(dst, "scripts", "other.ps1")), "fixture excludes unlisted source file");
+            Assert(!Directory.Exists(Path.Combine(dst, ".local")) && !Directory.Exists(Path.Combine(dst, "dist"))
+                && !Directory.Exists(Path.Combine(dst, "releases")), "fixture excludes .local/dist/releases");
+            Assert(!File.Exists(Path.Combine(dst, "dist", "Qisland", "PortableData", "auth.bin")), "fixture excludes PortableData");
+            Assert(!Directory.Exists(Path.Combine(dst, "mock-app-snapshot")), "fixture does not recurse into destination");
+            Assert(Directory.GetFiles(dst, "*", SearchOption.AllDirectories).Length <= 7, "fixture stays minimal");
+
+            // CopyDirectory 对目标在源内部/链接的保护
+            var srcDir = Path.Combine(synthetic, "src-copy");
+            Directory.CreateDirectory(Path.Combine(srcDir, "sub"));
+            File.WriteAllText(Path.Combine(srcDir, "a.txt"), "a");
+            var innerDst = Path.Combine(srcDir, "sub", "dest");
+            CopyDirectory(srcDir, innerDst, [".git"]);
+            Assert(File.Exists(Path.Combine(innerDst, "a.txt")), "CopyDirectory copies normal file");
+            Assert(!Directory.Exists(Path.Combine(innerDst, "sub", "dest", "sub")), "CopyDirectory skips its own destination subtree");
+        }
+        finally
+        {
+            try { Directory.Delete(synthetic, true); } catch { }
+            try { Directory.Delete(outside, true); } catch { }
         }
     }
 

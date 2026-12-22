@@ -24,6 +24,8 @@ public sealed partial class IslandWindow
     /// <summary>主动邀请用的只读快照：岛当前是否隐藏 / 是否点击穿透（供 App 判断能不能展示邀请）。</summary>
     internal bool IsHiddenForInvite => _hidden;
     internal bool ClickLockedForInvite => ClickLocked;
+    /// <summary>是否有进行中的工具/编辑/拖动/滑动/动画/待确认操作，用于避免主动邀请打断交互。</summary>
+    internal bool IsInteractingForInvite => _toolSheet != null || _editing || _dragging || _swiping || _animating || (Approvals?.Pending.Count ?? 0) > 0;
 
     private void SetupClickLock()
     {

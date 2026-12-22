@@ -21,6 +21,9 @@
 .fb-star{flex:1;aspect-ratio:1;border:2px solid var(--ink);border-radius:12px;background:var(--paper);cursor:pointer;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center;min-height:48px;transition:transform .14s var(--ease-out)}
 .fb-star:active{transform:scale(.94)}
 .fb-star.on{background:var(--lime);font-weight:900}
+.fb-star:disabled{opacity:.45;cursor:not-allowed}
+.fb-q:disabled{background:var(--paper);cursor:not-allowed}
+.fb-q:disabled *{cursor:not-allowed}
 .fb-star-label{text-align:center;color:#555;font-size:13px;min-height:20px;margin-top:8px;font-weight:700}
 .fb-tags{display:flex;flex-wrap:wrap;gap:8px}
 .fb-tag{border:2px solid var(--ink);border-radius:var(--r-pill);padding:6px 14px;background:var(--paper);cursor:pointer;font-weight:700;min-height:40px;transition:transform .14s var(--ease-out)}
@@ -138,6 +141,7 @@ textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
   const submitBtn = $("#fbSubmit");
   let stars = null;
   let draftKey = null;
+  let ratingsDisabled = false;
 
   const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
   const resetKey = () => { draftKey = null; };
@@ -149,6 +153,7 @@ textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
 
   document.querySelectorAll(".fb-star").forEach(btn => {
     btn.addEventListener("click", () => {
+      if (ratingsDisabled) return;
       stars = Number(btn.dataset.v);
       resetKey();
       document.querySelectorAll(".fb-star").forEach(b => b.classList.toggle("on", Number(b.dataset.v) <= stars));
@@ -173,14 +178,25 @@ textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
     });
   });
   $("#fbNote").addEventListener("input", resetKey);
-  // 选择「还没有下载」时跳过星级；选择「后来不用了」时提示填写停止使用原因
+  // 选择「还没有下载」时真正禁用并清空星级（不只是降低透明度）；选择「后来不用了」时提示填写停止使用原因
   document.querySelectorAll('input[name="usage"]').forEach(r => {
     r.addEventListener("change", () => {
       resetKey();
       const skip = r.value === "never" && r.checked;
       const dropped = r.value === "dropped" && r.checked;
-      $("#ratingQ").style.opacity = skip ? .45 : 1;
-      if (skip) { stars = null; document.querySelectorAll(".fb-star").forEach(b => b.classList.remove("on")); $("#starLabel").textContent = ""; }
+      ratingsDisabled = skip;
+      const ratingQ = $("#ratingQ");
+      ratingQ.disabled = skip;
+      ratingQ.style.opacity = skip ? .45 : 1;
+      ratingQ.setAttribute("aria-disabled", skip ? "true" : "false");
+      if (skip) {
+        stars = null;
+        document.querySelectorAll(".fb-star").forEach(b => { b.classList.remove("on"); b.disabled = true; b.setAttribute("aria-disabled", "true"); });
+        $("#starLabel").textContent = "还没有下载过，已跳过评分";
+      } else {
+        document.querySelectorAll(".fb-star").forEach(b => { b.disabled = false; b.removeAttribute("aria-disabled"); });
+        if ($("#starLabel").textContent === "还没有下载过，已跳过评分") $("#starLabel").textContent = "";
+      }
       $("#noteLegend").textContent = dropped
         ? "5 · 方便说说为什么不再使用 Qisland 吗？（选填）"
         : "5 · 如果只能改一个地方，你希望我改什么？（选填）";
@@ -207,35 +223,74 @@ textarea:focus-visible{outline:3px solid var(--cobalt);outline-offset:2px}
     const note = $("#fbNote").value.trim();
     const love = Array.from(document.querySelectorAll('[data-role="love"] .fb-tag.on')).map(t => t.textContent);
     const pain = Array.from(document.querySelectorAll('[data-role="pain"] .fb-tag.on')).map(t => t.textContent);
-    if (stars == null && !note && love.length === 0 && pain.length === 0) {
-      state.className = "fb-state err"; state.textContent = "打个分或随便写一句都行，现在还是空的。"; return;
+    if ((usage.value === "never" ? null : stars) == null && !note && love.length === 0 && pain.length === 0) {
+      state.className = "fb-state err"; state.textContent = "打个分、选个标签或随便写一句都行，现在还是空的。"; return;
     }
     const usageMap = { daily: "状态：每天使用", sometimes: "状态：偶尔使用", dropped: "状态：已停用", never: "状态：未下载" };
-    const tags = [usageMap[usage.value], ...love.map(t => "喜欢：" + t), ...pain.map(t => "问题：" + t)].filter(Boolean).slice(0, 8);
+    const tags = [usageMap[usage.value], ...love.map(t => "喜欢：" + t), ...pain.map(t => "问题：" + t)].filter(Boolean);
+    if (tags.length > 32) {
+      state.className = "fb-state err"; state.textContent = "选择的标签太多（最多 32 个），请精简后再提交。"; return;
+    }
     const kindMap = { daily: "rating", sometimes: "rating", dropped: "suggestion", never: "suggestion" };
     draftKey = draftKey || newKey();
+    const effectiveStars = usage.value === "never" ? null : stars;
+    const kind = effectiveStars != null ? "rating" : kindMap[usage.value] || "other";
     const body = {
       idempotency_key: draftKey,
       app_version: "web",
-      kind: stars != null ? "rating" : kindMap[usage.value] || "other",
-      stars, tags, note: note || null, source: "web",
+      kind,
+      stars: effectiveStars, tags, note: note || null, source: "web",
+    };
+    // 回执的 content_hash 是服务端对原始请求字节的 SHA-256；
+    // 这里必须对实际发送的 JSON 文本求哈希，才能与回执一一对应。
+    const bodyText = JSON.stringify(body);
+    const sha256Hex = async (text) => {
+      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
     };
     submitBtn.disabled = true;
     state.className = "fb-state"; state.textContent = "提交中…";
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
+      const expectedHash = await sha256Hex(bodyText);
       const resp = await fetch(ENDPOINT, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText, signal: ctrl.signal,
       });
-      if (resp.ok || resp.status === 409) {
-        draftKey = null;
-        state.className = "fb-state ok";
-        state.textContent = "已收到，谢谢你的反馈！";
-        submitBtn.textContent = "已提交";
+      const mediaType = (resp.headers.get("Content-Type") || "").toLowerCase();
+      const rawText = await resp.text();
+      const fail = (msg) => { submitBtn.disabled = false; state.className = "fb-state err"; state.textContent = msg; };
+      if (!mediaType.includes("json") || !rawText.trim()) {
+        fail("未收到有效的服务端回执，反馈没有确认保存。你的内容还留在页面上，可以重试。");
         return;
       }
-      throw new Error("HTTP " + resp.status);
+      let receipt;
+      try { receipt = JSON.parse(rawText); }
+      catch (_) { fail("服务端回执无法解析，反馈没有确认保存。你的内容还留在页面上，可以重试。"); return; }
+      const confirmed = receipt && receipt.ok === true && receipt.saved === true
+        && receipt.idempotency_key === body.idempotency_key
+        && typeof receipt.content_hash === "string" && receipt.content_hash.toLowerCase() === expectedHash;
+      if (resp.status === 201 && confirmed && receipt.duplicate !== true) {
+        draftKey = null;
+        state.className = "fb-state ok"; state.textContent = "已收到，谢谢你的反馈！";
+        submitBtn.textContent = "已提交"; submitBtn.disabled = true;
+        return;
+      }
+      if (resp.status === 409 && confirmed && receipt.duplicate === true) {
+        draftKey = null;
+        state.className = "fb-state ok"; state.textContent = "这条反馈此前已收到，无需重复提交。";
+        submitBtn.textContent = "已提交"; submitBtn.disabled = true;
+        return;
+      }
+      if (resp.status === 409 && receipt && receipt.error === "idempotency_conflict") {
+        draftKey = null;
+        fail("提交内容与之前某次提交冲突，未保存。请修改内容后再提交。");
+        return;
+      }
+      if (resp.status === 422) { fail("内容未通过服务端校验，未保存。请检查后修改再提交。"); return; }
+      if (resp.status === 413) { fail("内容超过长度限制，未保存。请精简后再提交。"); return; }
+      if (resp.status === 429) { fail("提交太频繁，未保存。你的内容还留在页面上，请稍后再试。"); return; }
+      fail("服务端暂不可用（HTTP " + resp.status + "），反馈没有确认保存。你的内容还留在页面上，可以重试。");
     } catch (err) {
       submitBtn.disabled = false;
       state.className = "fb-state err";

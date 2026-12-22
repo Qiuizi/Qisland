@@ -518,6 +518,12 @@ public sealed partial class App : Application
             if (_tickN % 60 == 13) { try { _bt?.Tick(); } catch (Exception ex) { Log("蓝牙: " + ex.Message); } }
             if (_tickN % 60 == 17) { try { _workBuddy?.Tick(); } catch (Exception ex) { Log("WorkBuddy 签到: " + ex.Message); } }
             if (_tickN % 10 == 9 && FocusMode.Poll()) _window.OnFocusModeChanged();
+            // 记录有效使用时长（仅正常运行且未锁屏、未隐藏；snapshot/demo 不计）
+            if (_tickN % 5 == 0 && !_args.Contains("--snapshot") && !_args.Contains("--demo") && !_sessionLocked
+                && _window != null && !_window.SnapshotMode && !_window.IsHiddenForInvite)
+            {
+                try { _feedbackInvites.RecordUsage(DateTime.Now, TimeSpan.FromSeconds(5)); } catch (Exception ex) { Log("评价使用时长: " + ex.Message); }
+            }
             // 主动评价邀请：低频检查（每 2 分钟一次），不打断正在进行的交互
             if (_tickN % 120 == 45 && !_args.Contains("--snapshot") && !_args.Contains("--demo")) { try { MaybeInviteRating(); } catch (Exception ex) { Log("评价邀请: " + ex.Message); } }
         };
@@ -525,14 +531,29 @@ public sealed partial class App : Application
         Log("providers started");
     }
 
-    /// <summary>主动评价邀请：确认当前没有打扰场景（锁屏/全屏/专注/隐藏/点击穿透/岛在动画）后才在岛上展开卡片。</summary>
+    /// <summary>任何渠道确认反馈成功后调用：停止后续主动邀请（跨版本保留）。</summary>
+    internal void MarkFeedbackSubmitted()
+    {
+        try { _feedbackInvites.MarkRated(); } catch (Exception ex) { Log("评价邀请状态: " + ex.Message); }
+    }
+
+    /// <summary>主动评价邀请：确认服务已配置且没有打扰场景（锁屏/专注/全屏/交互/隐藏/点击穿透）后才在岛上展开卡片。</summary>
     private void MaybeInviteRating()
     {
-        if (!_feedbackInvites.ShouldInviteNow()) return;
-        if (_sessionLocked || FocusMode.Active) return;
-        if (_window == null || _window.SnapshotMode || _window.IsHiddenForInvite || _window.ClickLockedForInvite) return;
-        if (Native.GetForegroundWindow() == IntPtr.Zero) return;
-        if (Native.ForegroundIsFullscreen()) return;
+        if (_window == null) return;
+        var fg = Native.GetForegroundWindow();
+        bool can = FeedbackInviteGate.CanInvite(
+            serviceConfigured: Qisland.Core.FeedbackSubmit.IsConfigured,
+            stateAllows: _feedbackInvites.ShouldInviteNow(),
+            sessionLocked: _sessionLocked,
+            focusModeActive: FocusMode.Active,
+            foregroundFullscreen: fg != IntPtr.Zero && Native.ForegroundIsFullscreen(),
+            foregroundPresent: fg != IntPtr.Zero,
+            islandHidden: _window.IsHiddenForInvite,
+            clickLocked: _window.ClickLockedForInvite,
+            snapshotMode: _window.SnapshotMode,
+            interacting: _window.IsInteractingForInvite);
+        if (!can) return;
         if (_window.OpenRatingCard("invite") is { } reason)
         {
             Log("评价邀请：跳过（" + reason + "）");

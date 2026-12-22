@@ -82,6 +82,9 @@
       <div class="stars-dist" id="starDist"></div>
       <div class="hint" style="display:flex; justify-content:space-between;"><span>1 ★</span><span>5 ★</span></div>
       <div class="hint" id="tagTop" style="margin-top:10px;"></div>
+      <div class="hint" id="lovedTop" style="margin-top:6px;"></div>
+      <div class="hint" id="usageTop" style="margin-top:6px;"></div>
+      <div class="hint" id="ratingNote" style="margin-top:6px;"></div>
     </div>
     <div class="card">
       <div class="toolbar">
@@ -150,7 +153,7 @@
     g.innerHTML = "";
     const items = [
       ["累计反馈", data.total], ["最近 7 天", data.last7days], ["最近 30 天", data.last30days],
-      ["评分人数", data.ratedCount], ["平均分", data.averageStars ?? "—"],
+      ["评分条数（匿名）", data.ratingCount ?? data.ratedCount], ["平均分", data.averageStars ?? "—"],
     ];
     for (const [lbl, num] of items) {
       const d = document.createElement("div"); d.className = "stat";
@@ -172,9 +175,15 @@
       bar.innerHTML = `<span>${c}</span>`;
       sd.appendChild(bar);
     }
-    // 高频标签
-    const tags = (data.topTags || []).map(t => `<span class="tagchip">${escapeHtml(String(t.tag))} ×${Number(t.count) || 0}</span>`).join("");
-    $("tagTop").innerHTML = tags ? "高频问题： " + tags : "还没有标签数据。";
+    // 高频问题（不含使用状态与最喜欢功能）
+    const chipHtml = (list) => (list || []).map(t => `<span class="tagchip">${escapeHtml(String(t.tag))} ×${Number(t.count) || 0}</span>`).join("");
+    const tags = chipHtml(data.topProblems || data.topTags);
+    $("tagTop").innerHTML = tags ? "高频问题： " + tags : "还没有问题标签数据。";
+    const loved = chipHtml(data.topLoved);
+    $("lovedTop").innerHTML = loved ? "最喜欢功能排行： " + loved : "还没有功能喜爱数据。";
+    const usage = Object.entries(data.usageDistribution || {}).map(([k, v]) => `<span class="tagchip">${escapeHtml(k)} ×${Number(v) || 0}</span>`).join("");
+    $("usageTop").innerHTML = usage ? "使用状态分布（不计入问题排行）： " + usage : "还没有使用状态数据。";
+    $("ratingNote").textContent = data.ratingCountNote || "匿名反馈不收集用户身份，仅统计评分条数，不按人去重。";
     // 版本下拉
     const sel = $("fVersion");
     const cur = sel.value;

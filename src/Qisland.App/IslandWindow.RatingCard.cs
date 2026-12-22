@@ -65,6 +65,8 @@ public sealed partial class IslandWindow
         bool dismissed = false;
         bool submitted = false;
         string? pendingKey = null;
+        string? savedPendingPath = null;
+        Qisland.Core.FeedbackSubmit.Payload? savedPayload = null;
         CancellationTokenSource? sendCts = null;
         int? stars = null;
         string? kind = null;
@@ -72,6 +74,7 @@ public sealed partial class IslandWindow
         var kindChips = new List<(Border Chip, TextBlock Label, Button Btn, string Key)>();
         var tagChips = new List<(Border Chip, TextBlock Label, Button Btn, string Key)>();
         Action refreshSubmit = () => { };
+        Action invalidateDraft = () => { };
 
         // ───── 标题行 ─────
         var title = Txt(15, FontWeights.SemiBold, Theme.Primary);
@@ -152,6 +155,7 @@ public sealed partial class IslandWindow
             {
                 kind = kind == key ? null : key;
                 pendingKey = null;
+                invalidateDraft();
                 PaintChips();
                 refreshSubmit();
                 Refit();
@@ -172,6 +176,7 @@ public sealed partial class IslandWindow
             {
                 if (!chosenTags.Add(key)) chosenTags.Remove(key);
                 pendingKey = null;
+                invalidateDraft();
                 PaintChips();
                 refreshSubmit();
                 Refit();
@@ -238,7 +243,10 @@ public sealed partial class IslandWindow
         submitLabel.Text = "提交";
         var submitChip = new Border { Padding = new Thickness(14, 0, 14, 0), Child = submitLabel, Height = 32, CornerRadius = new CornerRadius(10) };
         submitLabel.VerticalAlignment = VerticalAlignment.Center;
+        // later/never 先声明再赋值：Submit 局部函数会用到，且在 submit 的 lambda 转换点必须已确定赋值。
         Button submit = null!;
+        Button later = null!;
+        Button? never = null;
         submit = IslandButton(submitChip, () => Submit());
         AutomationProperties.SetAutomationId(submit, "Qisland.Rating.Submit");
         AutomationProperties.SetName(submit, "提交反馈");
@@ -249,7 +257,7 @@ public sealed partial class IslandWindow
         laterLabel.Text = source == "invite" ? "稍后再说" : "邮件反馈";
         var laterChip = new Border { Padding = new Thickness(10, 0, 10, 0), Child = laterLabel, Height = 32, CornerRadius = new CornerRadius(10) };
         laterLabel.VerticalAlignment = VerticalAlignment.Center;
-        var later = IslandButton(laterChip, () =>
+        later = IslandButton(laterChip, () =>
         {
             if (_toolSheet != body) return;
             if (source == "invite") { inviteState?.MarkSnoozed(); ReturnFromTools(); onDone?.Invoke(); }
@@ -266,7 +274,6 @@ public sealed partial class IslandWindow
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new ColumnDefinition());
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Button? never = null;
         if (source == "invite")
         {
             var neverLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
@@ -316,30 +323,64 @@ public sealed partial class IslandWindow
                 UIElementAutomationPeer.FromElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
 
+        bool PersistEdit()
+        {
+            if (savedPendingPath == null) return true;
+            if (FeedbackSender.IsSending) { SetStatus("正在发送，请稍后保存修改。"); return false; }
+            try
+            {
+                var updated = Qisland.Core.FeedbackSubmit.EditPending(savedPendingPath, App.DataDir,
+                    kind ?? (stars != null ? "rating" : "suggestion"), stars, chosenTags, edit.Text, Updater.Current, savedPayload);
+                if (updated != null)
+                {
+                    savedPayload = updated;
+                    // 编辑换用新幂等键写新文件，必须同步跟随，否则后续保存/重试指向已删除的旧文件。
+                    savedPendingPath = Qisland.Core.FeedbackSubmit.PendingPathFor(updated, App.DataDir);
+                    pendingKey = updated.IdempotencyKey;
+                    SetStatus("修改已保存到本地草稿，尚未发送。");
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
+            SetStatus("修改尚未保存，原草稿已保留。请检查内容或到设置中管理草稿。");
+            return false;
+        }
+        invalidateDraft = () =>
+        {
+            if (_toolSheet == body && !dismissed && !submitted && savedPendingPath != null) PersistEdit();
+        };
+
         async void Submit()
         {
             if (_toolSheet != body || submitted) return;
+            if (savedPendingPath != null && !PersistEdit()) return;
             pendingKey ??= Guid.NewGuid().ToString("N");
             var payload = Qisland.Core.FeedbackSubmit.Create(
                 kind ?? (stars != null ? "rating" : "suggestion"),
                 stars, chosenTags, edit.Text, Updater.Current, source, pendingKey);
             if (payload == null) { SetStatus("再选个星级或写一句吧。"); return; }
             submitted = true;
+            starRow.IsEnabled = kindRow.IsEnabled = tagRow.IsEnabled = later.IsEnabled = false;
+            if (never != null) never.IsEnabled = false;
+            edit.IsReadOnly = true;
             submit.IsEnabled = false;
             submitLabel.Text = "提交中…";
             SetStatus("");
             sendCts?.Cancel();
             sendCts?.Dispose();
             var cts = sendCts = new CancellationTokenSource();
-            var (ok, error) = await FeedbackSender.SendAsync(payload, App.DataDir, cts.Token);
+            var outcome = await FeedbackSender.SendDetailedAsync(payload, App.DataDir, cts.Token);
             if (ReferenceEquals(sendCts, cts)) { sendCts = null; cts.Dispose(); }
             submitted = false;
             submitLabel.Text = "提交";
             PaintSubmit();
-            if (ok)
+            if (outcome.Ok)
             {
                 pendingKey = null;
-                if (source == "invite") inviteState?.MarkRated();
+                savedPendingPath = null;
+                // 任何入口确认提交成功（主动邀请/手动评分）都停止后续主动邀请。
+                RatingInvites?.MarkRated();
+                (Application.Current as App)?.MarkFeedbackSubmitted();
                 if (_toolSheet != body) { onDone?.Invoke(); return; }
                 // 服务端确认成功才提示；短暂停留让用户看到确认，再自动收起。
                 SetStatus("已收到，谢谢！");
@@ -349,19 +390,43 @@ public sealed partial class IslandWindow
                     onDone?.Invoke();
                 }), DispatcherPriority.Background);
             }
-            else if (error == "cancelled")
+            else if (outcome.Error == "cancelled")
             {
                 // 用户关掉了卡片，不再更新已销毁界面
             }
-            else if (error == "unconfigured")
+            else if (outcome.Error == "conflict")
             {
-                SetStatus("在线反馈服务尚未上线。内容已暂存在本地，也可以点「邮件反馈」提交。");
+                pendingKey = null;
+                if (!outcome.SavedLocally) { savedPendingPath = null; savedPayload = null; }
+                SetStatus("这条内容与此前提交冲突，未保存。请修改内容后再提交。");
+            }
+            else if (outcome.Error is "invalid" or "too_large"
+                || outcome.Error.StartsWith("http_", StringComparison.Ordinal)
+                || outcome.Error.StartsWith("server_", StringComparison.Ordinal))
+            {
+                if (!outcome.SavedLocally) { savedPendingPath = null; savedPayload = null; }
+                SetStatus(outcome.Error == "too_large"
+                    ? "内容超过长度限制，未保存。请精简后再提交。"
+                    : "服务端未接受这条内容（" + outcome.Error + "），未保存。请修改后再提交。");
+            }
+            else if (outcome.SavedLocally)
+            {
+                savedPendingPath = outcome.PendingPath;
+                SetStatus(outcome.Error switch
+                {
+                    "unconfigured" => "在线反馈服务尚未上线。内容已保存到本地草稿，也可以点「邮件反馈」。",
+                    "offline" or "network" or "timeout" => "现在连不上网。内容已保存到本地草稿，稍后可重试，或到设置中编辑/删除。",
+                    "rate_limited" => "发送太频繁，内容已保存到本地草稿，稍后再试。",
+                    "unverified" => "未收到服务端确认，内容已保存到本地草稿，稍后可在设置中重试。",
+                    _ => "没能提交（" + outcome.Error + "）。内容已保存到本地草稿，稍后可重试或在设置中编辑/删除。",
+                });
             }
             else
             {
-                SetStatus(error == "offline"
-                    ? "现在连不上网。内容已存好，稍后点「提交」重试。"
-                    : "没能提交（" + error + "）。内容已存好，可以稍后再试。");
+                savedPendingPath = null;
+                SetStatus(outcome.Error == "save_failed"
+                    ? "没能提交，而且本地草稿也保存失败，内容尚未保存。请保留文字并检查磁盘后再试。"
+                    : "没能提交（" + outcome.Error + "），未保存。");
             }
         }
 
@@ -399,6 +464,8 @@ public sealed partial class IslandWindow
             int value = i + 1;
             starBtn.Click += (_, _) =>
             {
+                if (_toolSheet != body || dismissed) return;
+                invalidateDraft();
                 stars = value;
                 pendingKey = null;
                 PaintStars(null);
@@ -411,7 +478,7 @@ public sealed partial class IslandWindow
         submit.MouseEnter += (_, _) => PaintSubmit();
         submit.MouseLeave += (_, _) => PaintSubmit();
         submit.IsKeyboardFocusWithinChanged += (_, _) => PaintSubmit();
-        edit.TextChanged += (_, _) => { pendingKey = null; PaintSubmit(); Refit(); };
+        edit.TextChanged += (_, _) => { invalidateDraft(); pendingKey = null; PaintSubmit(); Refit(); };
 
         body.PreviewKeyDown += (_, e) =>
         {
@@ -481,6 +548,30 @@ public sealed partial class IslandWindow
         var btn = tag?.Parent as Button;
         btn?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
+
+    internal Button? FindRatingButton(string id) =>
+        _toolSheet is StackPanel body
+            ? Descendants(body).OfType<Button>()
+                .FirstOrDefault(b => AutomationProperties.GetAutomationId(b) == "Qisland.Rating." + id)
+            : null;
+
+    internal bool ClickRatingSubmit()
+    {
+        var b = FindRatingButton("Submit");
+        if (b == null || !b.IsEnabled) return false;
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        return true;
+    }
+
+    internal void ClickRatingLater() => FindRatingButton("Later")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    internal string RatingStatusText() =>
+        _toolSheet is StackPanel body
+            ? Descendants(body).OfType<TextBlock>()
+                .FirstOrDefault(t => AutomationProperties.GetAutomationId(t) == "Qisland.Rating.Status")?.Text ?? ""
+            : "";
+
+    internal bool RatingSheetOpen => _toolSheet != null;
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
