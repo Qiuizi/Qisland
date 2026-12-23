@@ -180,6 +180,13 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)] private struct WinCompAttr { public int Attr; public IntPtr Data; public int Size; }
     [DllImport("user32.dll")] private static extern int SetWindowCompositionAttribute(IntPtr h, ref WinCompAttr d);
 
+    [StructLayout(LayoutKind.Sequential)] public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; public IntPtr dwExtraInfo; }
+    public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? lpModuleName);
+
     /// <summary>ACCENT_ENABLE_ACRYLICBLURBEHIND：窗口背后的内容做高斯模糊+噪点，颜色由我们自己的半透明底色决定。</summary>
     public static void SetAccent(IntPtr hwnd, bool on)
     {

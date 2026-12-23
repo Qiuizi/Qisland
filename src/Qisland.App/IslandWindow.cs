@@ -246,6 +246,7 @@ public sealed partial class IslandWindow : Window
             _storeRefresh?.Abort();
             _poll.Stop();
             _hitSync.Stop();
+            RemoveHitMouseHook();
             _fitShrinkTimer?.Stop();
             _tick.Stop();
             _dpiTimer.Stop();

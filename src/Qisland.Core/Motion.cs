@@ -147,4 +147,12 @@ public static class IslandMotion
     /// <summary>翻页：旧页 0.16 s 内淡出并往反方向挪 18 px；新页 0.03–0.28 s 淡入（岛仔 page_e 的时序）。</summary>
     public static (double oldAlpha, double oldDx, double newAlpha) PageCross(double elapsed, int dir) =>
         (1 - MotionMath.Smoothstep(0, 0.16, elapsed), -dir * 18 * MotionMath.EaseOutCubic(elapsed / 0.3), MotionMath.Smoothstep(0.03, 0.28, elapsed));
+
+    /// <summary>
+    /// 收起态 Idle / Compact 两层交接的闸门：outgoing 是正在淡出的那一层的当前透明度。
+    /// 旧层还看得出字时（≥ 0.04）闸门为 0，新层完全不显示；旧层淡到几乎看不见后新层才淡入，
+    /// 避免时间/星期与「点击穿透 / 已锁定」等新旧文字在同一位置叠在一起。
+    /// 只约束层透明度，形体弹簧、玻璃和几何命中都不受影响。
+    /// </summary>
+    public static double RestHandoffGate(double outgoing) => MotionMath.Smoothstep(0.04, 0.0, outgoing);
 }

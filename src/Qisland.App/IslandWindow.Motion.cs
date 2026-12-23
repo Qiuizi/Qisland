@@ -156,10 +156,14 @@ public sealed partial class IslandWindow
     /// <summary>三层内容的透明度和缩放：展开时小岛内容放大淡出（像穿过去），展开内容在形体走到一半后才浮现，带一点模糊和缩放。</summary>
     private void ApplyLayers(double h)
     {
+        // 收起态 Idle / Compact 接替时先让旧层淡到几乎不可见，再放出新层：两层文字同位置叠字会让
+        // 时间/星期与「点击穿透 / 已锁定 / 已解除」互相干扰。只串行化这两层的透明度，形体弹簧照常跑。
+        var idleOp = _idleOp.Value * (_mode == Mode.Idle ? IslandMotion.RestHandoffGate(_compactOp.Value) : 1);
+        var compactOp = _compactOp.Value * (_mode == Mode.Compact ? IslandMotion.RestHandoffGate(_idleOp.Value) : 1);
         if (!_morphing)
         {
-            Fade(IdleLayer, _idleOp.Value);
-            Fade(CompactLayer, _compactOp.Value);
+            Fade(IdleLayer, idleOp);
+            Fade(CompactLayer, compactOp);
             Fade(_expanded, _expOp.Value);
             return;
         }
@@ -169,8 +173,8 @@ public sealed partial class IslandWindow
         // 停靠内容：展开时形体走到 38% 前就放大淡出（像穿过去）；收起时形体缩回 40% 以内才出来
         var restVis = opening ? 1 - MotionMath.Smoothstep(0.06, 0.38, p) : 1 - MotionMath.Smoothstep(0.08, 0.4, p);
         var zoom = 1 + 0.10 * MotionMath.Smoothstep(0, 0.5, p);
-        FadeScaled(IdleLayer, Math.Min(_idleOp.Value, restVis), zoom);
-        FadeScaled(CompactLayer, Math.Min(_compactOp.Value, restVis), zoom);
+        FadeScaled(IdleLayer, Math.Min(idleOp, restVis), zoom);
+        FadeScaled(CompactLayer, Math.Min(compactOp, restVis), zoom);
         var reveal = IslandMotion.Reveal(p, opening);
         var e = Math.Clamp(Math.Min(_expOp.Value, reveal), 0, 1);
         FadeScaled(_expanded, e, 0.955 + 0.045 * e);

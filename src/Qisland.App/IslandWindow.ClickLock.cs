@@ -18,6 +18,9 @@ public sealed partial class IslandWindow
 {
     private const int ClickLockHotkeyId = 0x5152;
     public const string ClickLockHotkeyText = "Ctrl+Alt+Shift+Q";
+    private Native.LowLevelMouseProc? _hitMouseHookProc;
+    private IntPtr _hitMouseHook;
+    private int _hitMouseHookErrors;
     public bool ClickLocked { get; private set; }
     public bool ClickLockHotkeyActive { get; private set; }
     public event Action? ClickLockChanged;
@@ -28,9 +31,48 @@ public sealed partial class IslandWindow
     /// <summary>是否有进行中的工具/编辑/拖动/滑动/动画/待确认操作，用于避免主动邀请打断交互。</summary>
     internal bool IsInteractingForInvite => _toolSheet != null || _editing || _dragging || _swiping || _animating || (Approvals?.Pending.Count ?? 0) > 0;
 
+    /// <summary>
+    /// 低层鼠标「移动」钩子：物理鼠标移动时用事件自带的新坐标立刻同步穿透位，不等 16ms 定时器。
+    /// 只处理 WM_MOUSEMOVE，不处理按键消息，也不改「主窗常驻分层 + WS_EX_TRANSPARENT + 真实圆角几何」方案；
+    /// 用 lParam 里的目标点（此时系统光标还没移动），避免 GetCursorPos 拿到旧位置。
+    /// </summary>
+    private void InstallHitMouseHook()
+    {
+        if (SnapshotMode || _hitMouseHook != IntPtr.Zero) return;
+        _hitMouseHookProc = HitMouseHook;
+        _hitMouseHook = Native.SetWindowsHookEx(14 /*WH_MOUSE_LL*/, _hitMouseHookProc, Native.GetModuleHandle(null), 0);
+        if (_hitMouseHook == IntPtr.Zero) App.Log($"低层鼠标移动钩子安装失败：{Marshal.GetLastWin32Error()}，穿透同步仍由定时器维护");
+    }
+
+    private void RemoveHitMouseHook()
+    {
+        if (_hitMouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_hitMouseHook);
+        _hitMouseHook = IntPtr.Zero;
+        _hitMouseHookProc = null;
+    }
+
+    private IntPtr HitMouseHook(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && !_windowClosed && _hwnd != IntPtr.Zero && wParam.ToInt32() == 0x0200 /*WM_MOUSEMOVE*/)
+        {
+            try
+            {
+                var info = Marshal.PtrToStructure<Native.MSLLHOOKSTRUCT>(lParam);
+                var dpi = VisualTreeHelper.GetDpi(this);
+                SyncClickThrough((info.pt.X / dpi.DpiScaleX) - Left, (info.pt.Y / dpi.DpiScaleY) - Top);
+            }
+            catch (Exception ex)
+            {
+                if (Interlocked.Increment(ref _hitMouseHookErrors) == 1) App.Log("低层鼠标移动钩子同步失败：" + ex.Message);
+            }
+        }
+        return Native.CallNextHookEx(_hitMouseHook, nCode, wParam, lParam);
+    }
+
     private void SetupClickLock()
     {
         if (SnapshotMode) return;
+        InstallHitMouseHook();
         ApplyClickLockHotkey();
         ApplyCaptureHide();
         void LockOptionsChanged(string k)
