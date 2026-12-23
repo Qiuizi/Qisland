@@ -868,8 +868,9 @@ public sealed partial class IslandWindow : Window
                 ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
         // 动画中同样逐帧收紧到「胶囊 + 软影包络」：整窗矩形会让透明角落挡住下层窗口的鼠标。
-        // 旧轮廓弧线的根因是几何原地改 Rect（见 _pillGeo 注释）与独立阴影分层窗口，已分别修掉；
-        // 逐帧换新几何并逐帧设置精确区域后，录像逐帧确认没有上一帧轮廓残留。
+        // 旧轮廓弧线的另一个来源是逐帧 SetWindowRgn 时只重画新暴露的边缘：窗口变大时
+        // WPF/DWM 会保留两帧前较小的旧胶囊和旧描边在内侧。几何换新实例只能清旧外沿，
+        // 这里必须让系统在区域变化后重画整个窗口，当前视觉才会覆盖到完整的胶囊内部。
         var key = tight;
         if (visible && !Side) FitHeight(Math.Max(tight.Body.Bottom, tight.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
         if (key != _lastRgn)
@@ -879,7 +880,7 @@ public sealed partial class IslandWindow : Window
             var region = key.Body.CreateRegion(key.Bubble);
             if (region != IntPtr.Zero)
             {
-                if (Native.SetWindowRgn(_hwnd, region, false) != 0) _lastRgn = key;
+                if (Native.SetWindowRgn(_hwnd, region, true) != 0) _lastRgn = key;
                 else Native.DeleteObject(region);
             }
         }

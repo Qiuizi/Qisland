@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Windows.UI.Composition;
@@ -65,6 +66,7 @@ internal sealed class SystemGlass : IDisposable
     private (float x, float y, float w, float h, float r, float o, float sx, float sy) _want;
     private bool _wantAnim;
     private bool _pending;
+    private long _reqGen, _doneGen;
     public bool Ok { get; private set; }
 
     public SystemGlass(IntPtr island) => _island = island;
@@ -221,14 +223,24 @@ internal sealed class SystemGlass : IDisposable
         var k = ((float)x, (float)y, (float)w, (float)h, (float)r, (float)Math.Round(opacity, 3), (float)shiftX, (float)shiftY);
         if (k == _last && animating == _wantAnim) return;
         _last = k;
+        // 同步等到合成线程把这一帧的形状提交完再回到 WPF 渲染：底板与主窗同一帧进 DWM，
+        // 否则（只投递不等待）动画中底板会落后 1–2 帧，帧里能看到上一帧的旧轮廓。
+        // 最多等 8ms，合成线程偶发卡顿也不会把 UI 线程拖死；下一帧会继续补最新形状。
         lock (_gate)
         {
             _want = k;
             _wantAnim = animating;
-            if (_pending) return; // 合成线程还没取走上一份：只换成最新的，不再投递
-            _pending = true;
+            var gen = ++_reqGen;
+            if (!_pending && _queue != null && _queue.TryEnqueue(Apply)) _pending = true;
+            var sw = Stopwatch.StartNew();
+            while (_doneGen < gen)
+            {
+                if (!_pending && _queue != null && _queue.TryEnqueue(Apply)) _pending = true;
+                var left = 8 - (int)sw.ElapsedMilliseconds;
+                if (left <= 0 || !_pending) break;
+                Monitor.Wait(_gate, Math.Max(1, left));
+            }
         }
-        _queue?.TryEnqueue(Apply);
     }
 
     /// <summary>合成线程：取最新形状写进视觉（同一批里提交给 DWM）。</summary>
@@ -236,8 +248,13 @@ internal sealed class SystemGlass : IDisposable
     {
         (float x, float y, float w, float h, float r, float o, float sx, float sy) k;
         bool anim;
-        lock (_gate) { k = _want; anim = _wantAnim; _pending = false; }
-        if (_geo == null || _pill == null || _motion == null || _root == null) return;
+        long gen;
+        lock (_gate) { k = _want; anim = _wantAnim; _pending = false; gen = _reqGen; }
+        if (_geo == null || _pill == null || _motion == null || _root == null)
+        {
+            lock (_gate) { if (_doneGen < gen) _doneGen = gen; Monitor.PulseAll(_gate); }
+            return;
+        }
         _applied = k;
         ApplyGeom(k);
         if (anim)
@@ -250,6 +267,7 @@ internal sealed class SystemGlass : IDisposable
             PlaceBands(k);
             UpdateBandVisibility();
         }
+        lock (_gate) { if (_doneGen < gen) _doneGen = gen; Monitor.PulseAll(_gate); }
     }
 
     /// <summary>把最新形状写进视觉：几何只改局部 Size/CornerRadius，位移交给 _motion 容器。</summary>
