@@ -56,6 +56,13 @@ internal static class IslandRating
 
             var submit = Control<Button>("Submit");
             var later = Control<Button>("Later");
+            var title = Nodes(Body()).OfType<TextBlock>().FirstOrDefault(t => t.Text == "意见反馈");
+            Assert(title != null, "manual entry title is unified as 意见反馈");
+            Assert(Nodes(Body()).OfType<TextBlock>().Any(t => t.Text.Contains("选填")), "star label marks optional");
+            Assert(later.Content is TextBlock, "manual mail fallback is a plain text link, not a peer chip");
+            var laterLink = (TextBlock)later.Content;
+            Assert(laterLink.Text == "邮件反馈" && laterLink.FontSize <= 12 && laterLink.Foreground == Theme.Secondary &&
+                laterLink.TextDecorations.Count > 0, "manual mail fallback stays visibly low-priority");
             Assert(!submit.IsEnabled, "submit disabled when empty");
             // 仅选星级就能启用提交
             var star3 = Control<Button>("Star3");
@@ -64,6 +71,13 @@ internal static class IslandRating
             Assert(submit.IsEnabled, "stars alone enable submit");
             var desc = Control<TextBlock>("StarDesc");
             Assert(desc.Visibility == Visibility.Visible && desc.Text.Contains("3 星"), "star description shown");
+            // 同星再点一次取消评分：清空描述，没有其他内容时不能提交
+            star3.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!submit.IsEnabled, "same star clicked twice cancels rating and disables empty submit");
+            Assert(desc.Visibility == Visibility.Collapsed && desc.Text.Length == 0, "cancel clears star description");
+            // 取消评分后保留分类/标签/正文，并可继续提交
+            star3.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(desc.Text.Contains("3 星"), "cancelled star can be picked again");
             // later 按钮的 Content 是 TextBlock（IslandButton 把 chip Border 拆开），直接按文案断言
             var laterText = Nodes(Body()).OfType<TextBlock>().Any(t => t.Text == "邮件反馈");
             Assert(laterText, "manual entry shows mail fallback");
@@ -84,12 +98,32 @@ internal static class IslandRating
             var note = Control<TextBox>("Note");
             note.Text = "希望天气卡片能显示湿度";
             Assert(submit.IsEnabled, "note keeps submit enabled");
+            // 取消已选星级：清空描述，但保留分类/标签/正文，提交仍可用
+            var star2 = Control<Button>("Star2");
+            star2.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(desc.Visibility == Visibility.Visible && desc.Text.Contains("2 星"), "star2 selected with content");
+            star2.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(desc.Visibility == Visibility.Collapsed && desc.Text.Length == 0, "second star2 click cancels and clears description");
+            Assert(kindText.Foreground == System.Windows.Media.Brushes.White, "kind stays selected after star cancel");
+            Assert(note.Text == "希望天气卡片能显示湿度", "note stays intact after star cancel");
+            Assert(submit.IsEnabled, "note keeps submit enabled after star cancel");
 
             // 关闭后清空
             var close = Control<Button>("Close");
             close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(Get("_toolSheet") == null, "close dismisses the card");
             note = null;
+
+            // 仅分类不算内容：没有星级/标签/正文时不能提交
+            Assert(island.OpenRatingCard("manual") == null, "manual card reopens for kind-only check");
+            var kindOnlyText = Nodes(Body()).OfType<TextBlock>().Single(t => t.Text == "性能");
+            var kindOnlyBtn = (kindOnlyText.Parent as Border)?.Parent as Button;
+            kindOnlyBtn!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!Control<Button>("Submit").IsEnabled, "kind alone does not enable submit (matches server empty-feedback rule)");
+            island.ClickRatingTag("自动隐藏");
+            Assert(Control<Button>("Submit").IsEnabled, "tag alone enables submit without stars");
+            Control<Button>("Close").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(Get("_toolSheet") == null, "kind-only card closes");
 
             // 邀请入口带「不再提醒」；被拒状态写进状态机
             var inviteDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "qisland-rating-invite-" + Guid.NewGuid().ToString("N")[..8]);

@@ -84,6 +84,7 @@ internal static class RatingFailureUi
                 RunDraftRetryFlow(island, server, root, source);
                 RunInviteActionsAfterFailure(island, server, root, source);
             }
+            RunCancelDraftFlow(island, server, root);
             RunSettingsRetryAndDedupe(server, root);
         }
         catch (Exception ex)
@@ -622,6 +623,105 @@ internal static class RatingFailureUi
         }
     }
 
+    private static void RunCancelDraftFlow(IslandWindow island, FakeServer server, string root)
+    {
+        var label = "manual/cancel-star-draft";
+        var dir = CaseDir(root, "case-cancel-star-draft");
+        App.DataDir = dir;
+        Environment.SetEnvironmentVariable("QISLAND_FEEDBACK_ENDPOINT", server.BaseUrl + "/");
+        FeedbackSender.TimeoutForTest = TimeSpan.FromSeconds(8);
+        try
+        {
+            ForceClose(island);
+            island.RatingInvites = new FeedbackInvites(Path.Combine(root, "inv-cancel-star-draft"), "5.5.0");
+            server.Enqueue(500, "fail-cancel");
+            Check(island.OpenRatingCard("manual") == null, label + " card opens");
+            var sheet = SheetRoot(island) as DependencyObject;
+            Check(sheet != null && Descendants(sheet).OfType<TextBlock>().Any(t => t.Text == "意见反馈"),
+                label + " manual title is 意见反馈");
+            var later = island.FindRatingButton("Later")!;
+            Check(later.Content is TextBlock { FontSize: <= 12 } mailLink && mailLink.Text == "邮件反馈",
+                label + " mail fallback is rendered as a low-priority text link");
+
+            Check(TypeRealText(island.FindRatingNote()!, "cancel-draft-note"), label + " note typed");
+            Check(InvokeChip(island, "性能"), label + " kind selected");
+            Check(InvokeChip(island, "内存占用"), label + " tag selected");
+            Check(InvokeStar(island, 4), label + " star4 selected");
+            Check(StarDescText(island).Contains("4 星"), label + " star4 description shown");
+            Check(InvokeStar(island, 4), label + " same star clicked again");
+            Check(StarDescText(island).Length == 0, label + " cancel clears star description");
+            Check(island.FindRatingNote()!.Text == "cancel-draft-note", label + " cancel keeps note");
+            Check(IsChipSelected(island, "性能") && IsChipSelected(island, "内存占用"), label + " cancel keeps kind and tag");
+            Check(island.FindRatingButton("Submit")!.IsEnabled, label + " note/kind/tag still submit after cancel");
+
+            // 第一次提交失败 → 草稿为 stars=null、kind 保留、正文/标签保留
+            InvokeButton(island.FindRatingButton("Submit")!);
+            Check(PumpUntil(() => FeedbackSubmit.PendingPaths(dir).Length == 1 && island.RatingStatusText().Contains("已保存到本地草稿"), 4000),
+                label + " failed submit saved draft");
+            var p1 = FeedbackSubmit.PendingPaths(dir);
+            var d0 = p1.Length == 1 ? FeedbackSubmit.LoadPending(p1[0]) : null;
+            Check(d0 is { Stars: null, Kind: "performance", Note: "cancel-draft-note" } && d0.Tags.Contains("内存占用"),
+                label + " draft stores stars=null and keeps kind/tag/note");
+            string key1 = d0?.IdempotencyKey ?? "";
+
+            // 重新选星 → 草稿换新幂等键，旧文件删除
+            Check(InvokeStar(island, 5), label + " star5 re-selected");
+            Check(PumpUntil(() =>
+            {
+                var paths = FeedbackSubmit.PendingPaths(dir);
+                if (paths.Length != 1) return false;
+                var d = FeedbackSubmit.LoadPending(paths[0]);
+                return d != null && d.Stars == 5 && d.IdempotencyKey != key1 && d.Kind == "performance" && d.Note == "cancel-draft-note";
+            }, 3000), label + " re-selected star rotates draft key and stores stars=5");
+            var d1 = FeedbackSubmit.LoadPending(FeedbackSubmit.PendingPaths(dir)[0])!;
+            string key2 = d1.IdempotencyKey;
+
+            // 再次取消 → 再换新键，stars=null，正文/分类/标签不变
+            Check(InvokeStar(island, 5), label + " star5 clicked again to cancel");
+            Check(StarDescText(island).Length == 0, label + " second cancel clears star description");
+            Check(PumpUntil(() =>
+            {
+                var paths = FeedbackSubmit.PendingPaths(dir);
+                if (paths.Length != 1) return false;
+                var d = FeedbackSubmit.LoadPending(paths[0]);
+                return d != null && d.Stars == null && d.IdempotencyKey != key2 && d.Note == "cancel-draft-note" && d.Kind == "performance";
+            }, 3000), label + " cancel rotates draft key again and stores stars=null");
+            Check(island.RatingStatusText().Contains("尚未发送"), label + " draft edit status truthful: " + island.RatingStatusText());
+            var d2 = FeedbackSubmit.LoadPending(FeedbackSubmit.PendingPaths(dir)[0])!;
+
+            // 用旋转后的键重试成功：请求体 stars=null，草稿清空
+            server.EnqueueDynamic(200);
+            InvokeButton(island.FindRatingButton("Submit")!);
+            Check(PumpUntil(() => !island.RatingSheetOpen, 4000), label + " retry with rotated draft succeeds");
+            var bodies = server.BodiesForBody("cancel-draft-note").ToArray();
+            Check(bodies.Length == 2 && bodies[^1].Contains("\"stars\":null") && bodies[^1].Contains("\"kind\":\"performance\""),
+                label + $" retry payload stars=null keeps kind, bodies={bodies.Length}");
+            Check(server.KeysForBody("cancel-draft-note").LastOrDefault() == d2.IdempotencyKey,
+                label + " retry sent rotated idempotency key");
+            Check(FeedbackSubmit.PendingPaths(dir).Length == 0, label + " success cleared rotated draft");
+
+            // 纯建议（不选星）：正文即可提交，stars=null，kind=suggestion
+            server.EnqueueDynamic(200);
+            Check(island.OpenRatingCard("manual") == null, label + " pure-suggestion card opens");
+            Check(!island.FindRatingButton("Submit")!.IsEnabled, label + " pure-suggestion starts disabled");
+            island.FindRatingNote()!.Text = "pure-suggestion-no-star";
+            Check(island.FindRatingButton("Submit")!.IsEnabled, label + " note alone enables submit without stars");
+            InvokeButton(island.FindRatingButton("Submit")!);
+            Check(PumpUntil(() => !island.RatingSheetOpen, 4000), label + " pure suggestion accepted and closes");
+            var sent = server.BodiesForBody("pure-suggestion-no-star").LastOrDefault() ?? "";
+            Check(sent.Contains("\"stars\":null") && sent.Contains("\"kind\":\"suggestion\""),
+                label + " pure suggestion payload has stars=null kind=suggestion: " + sent);
+        }
+        catch (Exception ex)
+        {
+            Check(false, label + " threw " + ex.ToString());
+        }
+        finally
+        {
+            ForceClose(island);
+        }
+    }
+
     private static void RunSettingsRetryAndDedupe(FakeServer server, string root)
     {
         var label = "settings-retry";
@@ -838,6 +938,9 @@ internal static class RatingFailureUi
 
         public IEnumerable<string> KeysForBody(string bodyPart)
             => _requests.Where(r => r.Body.Contains(bodyPart, StringComparison.Ordinal)).Select(r => r.Key);
+
+        public IEnumerable<string> BodiesForBody(string bodyPart)
+            => _requests.Where(r => r.Body.Contains(bodyPart, StringComparison.Ordinal)).Select(r => r.Body);
 
         public IEnumerable<string> KeysForBodies(string a, string b)
             => _requests.Where(r => r.Body.Contains(a, StringComparison.Ordinal) || r.Body.Contains(b, StringComparison.Ordinal)).Select(r => r.Key);

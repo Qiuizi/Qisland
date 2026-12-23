@@ -858,16 +858,19 @@ public sealed partial class IslandWindow : Window
         var visible = show >= 0.02 || _show.Target > 0.5;
         var diameter = CompactH * _bubbleScale.ScaleX;
         var (spread, drop) = IslandShadow.Hull(shapeP);
-        var hull = new Rect(shell.X - spread, shell.Y - spread + drop, shell.Width + 2 * spread, shell.Height + 2 * spread);
-        var tight = (Body: visible ? Shape(hull, radius + spread) : default,
+        // 动画期间阴影层隐藏，命中区域只罩住胶囊本身（外扩 1.5 DIP 容纳抗锯齿边缘），
+        // 不把看不见的软影包络算进去；停稳阴影出现后再扩展到「胶囊 + 软影包络」。
+        var margin = _animating ? 1.5 : spread;
+        var shift = _animating ? 0 : drop;
+        var hull = new Rect(shell.X - margin, shell.Y - margin + shift, shell.Width + 2 * margin, shell.Height + 2 * margin);
+        var tight = (Body: visible ? Shape(hull, radius + margin) : default,
             Bubble: visible && bubbleOp > 0.01
                 ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
-        // 动画期间区域固定为整窗矩形：每帧调 SetWindowRgn 会让 DWM 在重设裁剪时留下上一帧轮廓弧。
-        // 停稳后收回到「胶囊 + 软影包络」。底板窗口始终按胶囊本体裁剪，动画中格子不会把它露出成整块方形。
-        var key = _animating
-            ? (Body: Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0), Bubble: (IslandRegion?)null)
-            : tight;
+        // 动画中同样逐帧收紧到「胶囊 + 软影包络」：整窗矩形会让透明角落挡住下层窗口的鼠标。
+        // 旧轮廓弧线的根因是几何原地改 Rect（见 _pillGeo 注释）与独立阴影分层窗口，已分别修掉；
+        // 逐帧换新几何并逐帧设置精确区域后，录像逐帧确认没有上一帧轮廓残留。
+        var key = tight;
         if (visible && !Side) FitHeight(Math.Max(tight.Body.Bottom, tight.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
         if (key != _lastRgn)
         {
@@ -880,11 +883,11 @@ public sealed partial class IslandWindow : Window
                 else Native.DeleteObject(region);
             }
         }
-        // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；按胶囊本体裁剪并逐帧跟随，不跟整窗矩形走。
+        // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；停稳时按胶囊本体裁剪并逐帧跟随。
+        // 动画期间底板保持整窗 region（避免裁剪它的合成视觉），同时整个窗口加上
+        // WS_EX_LAYERED | WS_EX_TRANSPARENT：系统命中测试会直接跳过它，跨进程也不会挡住下层窗口。
         if (_sysOn && _sys != null)
         {
-            // 动画中同样固定为整窗（和岛窗口一致）：逐帧 SetWindowRgn 底板会让重设窗口区域与同步合成互相等待。
-            // 底板画面本身由合成视觉的胶囊裁剪决定，透明角落只在动画期间短暂可命中，停稳即收回胶囊本体。
             var bodyKey = _animating ? Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0) : Shape(shell, radius);
             var pillKey = (Body: visible ? bodyKey : default, Bubble: _animating ? null : tight.Bubble);
             if (pillKey != _lastSysRgn)
@@ -892,8 +895,13 @@ public sealed partial class IslandWindow : Window
                 _lastSysRgn = null;
                 if (_sys.SetRegion(pillKey.Body.CreateRegion(pillKey.Bubble))) _lastSysRgn = pillKey;
             }
+            _sys.SetHitPassthrough(_animating);
         }
-        else _lastSysRgn = null;
+        else
+        {
+            _lastSysRgn = null;
+            _sys?.SetHitPassthrough(false);
+        }
     }
 
     private (IslandRegion Body, IslandRegion? Bubble)? _lastSysRgn;

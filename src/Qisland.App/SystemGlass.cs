@@ -310,17 +310,37 @@ internal sealed class SystemGlass : IDisposable
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr h);
 
     private bool _locked;
+    private bool _hitPassthrough;
 
     /// <summary>
-    /// 岛的穿透锁定：底板本来就回 HTTRANSPARENT，但那只对同线程有效，别的程序照样被它挡住；锁定时加上 WS_EX_LAYERED（它已有 WS_EX_TRANSPARENT），系统命中测试才会跳过它。合成视觉照常画，模糊不受影响。
+    /// 岛的穿透锁定 / 动画期间命中穿透：底板本来就回 HTTRANSPARENT，但那只对同线程有效，别的程序照样被它挡住；
+    /// 加上 WS_EX_LAYERED（它已有 WS_EX_TRANSPARENT），系统命中测试才会跳过它。合成视觉照常画，模糊不受影响。
+    /// 动画期间岛窗口逐帧收紧 region、底板维持整窗 region，靠这层样式保证透明区域不挡下层应用。
     /// </summary>
     public void SetClickLock(bool on)
     {
         _locked = on;
+        ApplyLayeredStyle();
+    }
+
+    /// <summary>动画期间让底板整体从系统命中测试里跳过（跨进程有效），停稳后恢复。</summary>
+    public void SetHitPassthrough(bool on)
+    {
+        if (_hitPassthrough == on) return;
+        _hitPassthrough = on;
+        ApplyLayeredStyle();
+    }
+
+    private void ApplyLayeredStyle()
+    {
         if (!Ok || _hwnd == IntPtr.Zero) return;
+        var on = _locked || _hitPassthrough;
         var ex = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
-        Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(on ? ex | Native.WS_EX_LAYERED : ex & ~(long)Native.WS_EX_LAYERED));
+        var want = on ? ex | Native.WS_EX_LAYERED : ex & ~(long)Native.WS_EX_LAYERED;
+        if (want != ex) Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(want));
         if (on) SetLayeredWindowAttributes(_hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
+        // 样式变了要让 DWM 重新取一次画面（不挪不改大小不激活）
+        SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 /*NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED*/);
     }
 
     /// <summary>「截图录屏时隐藏」：底板也一起排除，不然截图里会留一块没有岛的模糊。</summary>

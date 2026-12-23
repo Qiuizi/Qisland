@@ -87,7 +87,8 @@ public sealed partial class IslandWindow
 
         // ───── 标题行 ─────
         var title = Txt(15, FontWeights.SemiBold, Theme.Primary);
-        title.Text = "Qisland 用得怎么样？";
+        // 托盘 / 设置 / 右键统一走这张卡；手动入口统一叫「意见反馈」，主动邀请保留问句语气。
+        title.Text = source == "invite" ? "Qisland 用得怎么样？" : "意见反馈";
         title.Margin = new Thickness(6, 0, 4, 0);
         title.VerticalAlignment = VerticalAlignment.Center;
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -95,7 +96,7 @@ public sealed partial class IslandWindow
         close.Width = close.Height = 26;
         close.ToolTip = "关闭 (Esc)";
         AutomationProperties.SetAutomationId(close, "Qisland.Rating.Close");
-        AutomationProperties.SetName(close, "关闭评价卡片");
+        AutomationProperties.SetName(close, source == "invite" ? "关闭评价卡片" : "关闭意见反馈卡片");
         DockPanel.SetDock(close, System.Windows.Controls.Dock.Right);
         header.Children.Add(close);
         header.Children.Add(title);
@@ -103,7 +104,7 @@ public sealed partial class IslandWindow
 
         // ───── 星级行 ─────
         var starLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
-        starLabel.Text = "选个星级（可不选）";
+        starLabel.Text = "星级（选填，再点一次可取消）";
         var starRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 2, 0, 0) };
         var starPaths = new Path[5];
         var starDesc = Txt(12, FontWeights.Normal, Theme.Secondary);
@@ -138,6 +139,7 @@ public sealed partial class IslandWindow
             };
             AutomationProperties.SetAutomationId(btn, $"Qisland.Rating.Star{value}");
             AutomationProperties.SetName(btn, $"{value} 星：{StarLabels[i]}");
+            AutomationProperties.SetHelpText(btn, "再点一次可取消评分");
             btn.MouseEnter += (_, _) => PaintStars(value);
             btn.MouseLeave += (_, _) => PaintStars(null);
             starRow.Children.Add(btn);
@@ -264,20 +266,35 @@ public sealed partial class IslandWindow
         AutomationProperties.SetHelpText(submit, privacy.Text);
         submit.IsEnabled = false;
 
-        var laterLabel = Txt(12.5, FontWeights.Normal, Theme.Secondary);
-        laterLabel.Text = source == "invite" ? "稍后再说" : "邮件反馈";
-        var laterChip = new Border { Padding = new Thickness(10, 0, 10, 0), Child = laterLabel, Height = 32, CornerRadius = new CornerRadius(10) };
+        bool inviteEntry = source == "invite";
+        var laterLabel = Txt(inviteEntry ? 12.5 : 12, FontWeights.Normal, Theme.Secondary);
+        laterLabel.Text = inviteEntry ? "稍后再说" : "邮件反馈";
         laterLabel.VerticalAlignment = VerticalAlignment.Center;
-        later = IslandButton(laterChip, () =>
+        if (inviteEntry)
         {
-            if (_toolSheet != body || submitted || dismissed) return;
-            if (source == "invite") { inviteState?.MarkSnoozed(); ReturnFromTools(); onDone?.Invoke(); }
-            else
+            var laterChip = new Border { Padding = new Thickness(10, 0, 10, 0), Child = laterLabel, Height = 32, CornerRadius = new CornerRadius(10) };
+            later = IslandButton(laterChip, () =>
             {
+                if (_toolSheet != body || submitted || dismissed) return;
+                inviteState?.MarkSnoozed(); ReturnFromTools(); onDone?.Invoke();
+            });
+        }
+        else
+        {
+            // 邮件反馈只是在线服务之外的备用渠道：降级为低优先级文字链接，不与「提交」争主按钮位。
+            laterLabel.TextDecorations = TextDecorations.Underline;
+            later = IslandButton(laterLabel, () =>
+            {
+                if (_toolSheet != body || submitted || dismissed) return;
                 ReturnFromTools();
                 _ = Dispatcher.BeginInvoke(new Action(() => OpenFeedbackFromTray()), DispatcherPriority.Background);
-            }
-        });
+            });
+            later.HorizontalAlignment = HorizontalAlignment.Left;
+            later.VerticalAlignment = VerticalAlignment.Center;
+            later.Padding = new Thickness(4, 0, 4, 0);
+            later.MinHeight = 26;
+            later.ToolTip = "备用渠道：用本机邮件客户端写信给我们";
+        }
         AutomationProperties.SetAutomationId(later, "Qisland.Rating.Later");
         AutomationProperties.SetName(later, laterLabel.Text);
 
@@ -506,7 +523,8 @@ public sealed partial class IslandWindow
 
         void PaintSubmit()
         {
-            bool hasContent = stars != null || kind != null || edit.Text.Trim().Length > 0 || chosenTags.Count > 0;
+            // 与服务端空反馈校验一致：至少要有星级、标签或正文之一；只选分类不算内容。
+            bool hasContent = stars != null || chosenTags.Count > 0 || edit.Text.Trim().Length > 0;
             submit.IsEnabled = hasContent && !submitted;
             submitChip.Background = !submit.IsEnabled ? Theme.Fill :
                 submit.IsPressed ? Theme.Press : submit.IsMouseOver || submit.IsKeyboardFocusWithin ? Theme.Hover : Theme.Card;
@@ -522,7 +540,8 @@ public sealed partial class IslandWindow
             starBtn.Click += (_, _) =>
             {
                 if (_toolSheet != body || dismissed || submitted) return;
-                stars = value;
+                // 同星再点一次取消评分：清空星级与描述（不改分类/标签/正文），状态与草稿跟着联动。
+                stars = stars == value ? null : value;
                 pendingKey = null;
                 invalidateDraft();
                 PaintStars(null);
@@ -562,6 +581,7 @@ public sealed partial class IslandWindow
                 submitLabel.FontFamily = laterLabel.FontFamily = Theme.Text;
             title.Foreground = edit.Foreground = edit.CaretBrush = status.Foreground =
                 submitLabel.Foreground = laterLabel.Foreground = Theme.Primary;
+            laterLabel.Foreground = source == "invite" ? Theme.Primary : Theme.Secondary;
             edit.SelectionBrush = Theme.Blue;
             hint.Foreground = privacy.Foreground = starLabel.Foreground = starDesc.Foreground = Theme.Secondary;
             PaintStars(null);

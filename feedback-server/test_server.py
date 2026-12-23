@@ -194,6 +194,12 @@ def main():
         check("averageStars" in stats and "starDistribution" in stats, "stats fields")
         check(stats.get("ratingCount") == stats.get("ratedCount") and "ratingCountNote" in stats,
               "stats distinguishes anonymous rating count")
+        check(stats.get("ratingCount") == 3 and abs((stats.get("averageStars") or 0) - 4.0) < 1e-9
+              and stats.get("starDistribution") == {"3": 1, "4": 1, "5": 1},
+              f"stars=null feedback excluded from rating count/average/distribution: {stats.get('ratingCount')}/{stats.get('averageStars')}/{stats.get('starDistribution')}")
+        code, body = req("GET", "/admin/list?q=希望支持中文排序", headers={"Authorization": "Bearer " + ADMIN_KEY})
+        check(code == 200 and body["total"] == 1 and body["items"][0]["stars"] is None,
+              "pure suggestion stored without stars and excluded from average")
         problem_names = [x["tag"] for x in stats.get("topProblems", [])]
         loved_names = [x["tag"] for x in stats.get("topLoved", [])]
         check("已停用" not in problem_names and "剪贴板" not in problem_names
