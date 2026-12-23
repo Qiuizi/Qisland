@@ -600,6 +600,25 @@ public sealed partial class IslandWindow : Window
         if ((int)_poll.Interval.TotalMilliseconds != want) _poll.Interval = TimeSpan.FromMilliseconds(want);
     }
 
+    // 动画期间主窗临时分层后，穿透位要在每一帧按光标是否落在胶囊上同步一次：
+    // 光标在胶囊内必须关闭 TRANSPARENT 才能接住点击（不必等 16ms 的 Poll 轮询），
+    // 光标离开胶囊就立刻恢复穿透，让透明角落的点击还给下层窗口。
+    private void SyncAnimationHitTest()
+    {
+        if (_hwnd == IntPtr.Zero || ClickLocked || !Native.GetCursorPos(out var p)) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var x = (p.X / dpi.DpiScaleX) - Left;
+        var y = (p.Y / dpi.DpiScaleY) - Top;
+        var r = _pillGeo.Rect;
+        const double slop = 6;
+        var inside = r.Width > 1 && x >= r.Left - slop && x <= r.Right + slop && y >= r.Top - slop && y <= r.Bottom + slop;
+        if (inside == _clickThrough)
+        {
+            _clickThrough = !inside;
+            Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+        }
+    }
+
     // ───────────────────────────── 动画 ─────────────────────────────
 
     private TimeSpan _animStart;
@@ -867,11 +886,17 @@ public sealed partial class IslandWindow : Window
             Bubble: visible && bubbleOp > 0.01
                 ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
-        // 动画中同样逐帧收紧到「胶囊 + 软影包络」：整窗矩形会让透明角落挡住下层窗口的鼠标。
-        // 旧轮廓弧线的另一个来源是逐帧 SetWindowRgn 时只重画新暴露的边缘：窗口变大时
-        // WPF/DWM 会保留两帧前较小的旧胶囊和旧描边在内侧。几何换新实例只能清旧外沿，
-        // 这里必须让系统在区域变化后重画整个窗口，当前视觉才会覆盖到完整的胶囊内部。
-        var key = tight;
+        // 动画期间区域固定为整窗矩形：每帧调 SetWindowRgn 会让 DWM/WPF 在重设裁剪时保留旧帧，留下上一帧轮廓。
+        // 透明角落的点击穿透改由主窗临时 WS_EX_LAYERED + Poll 维护的 WS_EX_TRANSPARENT 完成（见 ApplyAnimationLayered），
+        // 停稳后再收回到「胶囊 + 软影包络」并撤回分层样式。
+        if (_animating)
+        {
+            ApplyAnimationLayered(true);
+            SyncAnimationHitTest();
+        }
+        var key = _animating
+            ? (Body: Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0), Bubble: (IslandRegion?)null)
+            : tight;
         if (visible && !Side) FitHeight(Math.Max(tight.Body.Bottom, tight.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
         if (key != _lastRgn)
         {
@@ -880,10 +905,12 @@ public sealed partial class IslandWindow : Window
             var region = key.Body.CreateRegion(key.Bubble);
             if (region != IntPtr.Zero)
             {
-                if (Native.SetWindowRgn(_hwnd, region, true) != 0) _lastRgn = key;
+                if (Native.SetWindowRgn(_hwnd, region, false) != 0) _lastRgn = key;
                 else Native.DeleteObject(region);
             }
         }
+        // 停稳先收好最终区域，再撤掉动画分层样式，避免出现「整窗区域 + 非分层」的一瞬间挡住透明角落。
+        if (!_animating) ApplyAnimationLayered(false);
         // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；停稳时按胶囊本体裁剪并逐帧跟随。
         // 动画期间底板保持整窗 region（避免裁剪它的合成视觉），同时整个窗口加上
         // WS_EX_LAYERED | WS_EX_TRANSPARENT：系统命中测试会直接跳过它，跨进程也不会挡住下层窗口。
