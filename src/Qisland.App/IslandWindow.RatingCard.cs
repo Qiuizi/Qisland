@@ -54,7 +54,16 @@ public sealed partial class IslandWindow
     {
         if (_toolsClosed || (SnapshotMode && !allowSnapshot)) return "现在无法打开评价。";
         if (ClickLocked) return "关闭点击穿透后，才能在岛上评价。";
-        if (_hidden) return "先让岛显示，再评价。";
+        if (_hidden)
+        {
+            // 主动打开（托盘「意见反馈」/ 设置「关于与联系」）：场景自动隐藏（含全屏、窗口遮挡）里也临时把岛唤出来，
+            // 填卡期间由 UpdateVisibility 保持可见；手动隐藏与程序隐藏名单仍尊重用户的隐藏意图。
+            if (source != "manual" || _manualHide || _lastHideReason == Qisland.Core.HideReason.HideList) return "先让岛显示，再评价。";
+            _hidden = false;
+            _show.Target = 1;
+            Kick();
+            App.Log("意见反馈：从自动隐藏中临时唤出");
+        }
         if (Approvals?.Pending.Count > 0) return "先处理岛上待确认的操作。";
 
         const int transitMs = 6500;

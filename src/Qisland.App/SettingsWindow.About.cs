@@ -13,14 +13,6 @@ public sealed partial class SettingsWindow
     private void About(StackPanel p)
     {
         var feedback = new StackPanel();
-        feedback.Children.Add(DialogKit.Row("评价与建议", "在岛上打分或提一句", DialogKit.TextButton("打开", () =>
-        {
-            if (_app.Island is not { } island) return;
-            if (island.OpenRatingCard("manual") is { }) island.OpenFeedbackFromTray();
-        })));
-        feedback.Children.Add(DialogKit.Row("邮件", ContactEmail, ContactCopyButton(ContactEmail)));
-        feedback.Children.Add(DialogKit.Row("QQ", ContactQq, ContactCopyButton(ContactQq)));
-        feedback.Children.Add(DialogKit.Row("GitHub", "Issues / Discussions", DialogKit.TextButton("打开", () => Launcher.OpenUri("https://github.com/Qiuizi/Qisland/issues"))));
         var retryNote = new TextBlock
         {
             Text = "反馈匿名提交，不带日志、截图或设备信息。",
@@ -28,6 +20,15 @@ public sealed partial class SettingsWindow
             Margin = new System.Windows.Thickness(0, 6, 0, 0),
             TextWrapping = System.Windows.TextWrapping.Wrap,
         };
+        // 与托盘「意见反馈」、主动邀请共用同一张 RatingCard（星级 / 类型 / 标签 / 正文 / 草稿重试都在那张卡里）。
+        feedback.Children.Add(DialogKit.Row("意见反馈", "在岛上打分或提一句，匿名提交", DialogKit.TextButton("打开", () =>
+        {
+            if (_app.Island is not { } island) return;
+            if (island.OpenRatingCard("manual") is { } warning) retryNote.Text = warning;
+        })));
+        feedback.Children.Add(DialogKit.Row("邮件", ContactEmail, ContactCopyButton(ContactEmail)));
+        feedback.Children.Add(DialogKit.Row("QQ", ContactQq, ContactCopyButton(ContactQq)));
+        feedback.Children.Add(DialogKit.Row("GitHub", "Issues / Discussions", DialogKit.TextButton("打开", () => Launcher.OpenUri("https://github.com/Qiuizi/Qisland/issues"))));
         feedback.Children.Add(retryNote);
         var pendingHost = new StackPanel { Margin = new System.Windows.Thickness(0, 8, 0, 0) };
         feedback.Children.Add(pendingHost);

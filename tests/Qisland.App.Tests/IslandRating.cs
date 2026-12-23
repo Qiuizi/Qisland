@@ -133,10 +133,19 @@ internal static class IslandRating
                 try { Directory.Delete(markDir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
 
-            // 隐藏的岛给出解释而不是硬开卡片
+            // 场景自动隐藏（含全屏）下主动打开：临时唤出岛并打开卡片
             Put("_hidden", true);
-            Assert(island.OpenRatingCard("manual") is { Length: > 0 }, "hidden island explains instead of opening");
-            Assert(Get("_toolSheet") == null, "hidden island does not open the card");
+            Assert(island.OpenRatingCard("manual") == null, "manual entry wakes a scene-hidden island and opens the card");
+            Assert(Get("_hidden") is false && Get("_toolSheet") != null, "island temporarily shown while the card is open");
+            island.FindRatingButton("Close")?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(Get("_toolSheet") == null, "card closes after wake");
+            // 手动隐藏仍给解释而不是硬开卡片
+            Put("_manualHide", true);
+            Put("_hidden", true);
+            Assert(island.OpenRatingCard("manual") is { Length: > 0 }, "manually hidden island explains instead of opening");
+            Assert(Get("_toolSheet") == null, "manually hidden island does not open the card");
+            Put("_manualHide", false);
+            Put("_hidden", false);
         }
         finally
         {

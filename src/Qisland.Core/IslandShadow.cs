@@ -30,4 +30,15 @@ public static class IslandShadow
         var weight = 2.0 * (spec.N - index) / (spec.N * (spec.N + 1));
         return 1 - Math.Pow(1 - spec.ALight, weight);
     }
+
+    /// <summary>
+    /// 软影的外沿包络（相对胶囊四边外扩 Spread、下移 Drop、圆角加 Spread）：两层影里取更外的那个。
+    /// 阴影画在岛窗口里面，窗口区域要整块罩住这层包络，否则区域会把软影裁掉。
+    /// </summary>
+    public static (double Spread, double Drop) Hull(double progress)
+    {
+        var ambient = Ambient(progress);
+        var contact = Contact(progress);
+        return (Math.Max(ambient.S, contact.S), Math.Max(ambient.D, contact.D));
+    }
 }

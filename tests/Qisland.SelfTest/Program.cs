@@ -1185,7 +1185,7 @@ void Eq<T>(T actual, T expected, string name)
         Check(!buildPortable.Contains("Qisland-5.3.1") && buildPortable.Contains("Qisland-$projectVersion") && buildPortable.Contains("Qisland.App.csproj"),
             "Build-Portable.ps1：输出目录读取项目版本");
         Check(buildPortable.Contains("'App.cs' = '5CAF515A3EF7508F086B4200738082C5D5201006F8ADFFAFCC6A838798E5BC98'")
-            && buildPortable.Contains("'TrayControls.xaml' = 'E992F6C69FF1E42388174FDB4BA92CFFDA9DBDC9C3B5933F6CFFFCD701FE4A8F'"),
+            && buildPortable.Contains("'TrayControls.xaml' = 'B5AC47AB4271743AFF1BF9F89ACA78E505C268EB53970DD64FEF75259B88BF92'"),
             "Build-Portable.ps1：保留便携覆盖文件哈希保护");
         Check(rel.Contains("release-stage-") && rel.Contains("[IO.Directory]::Move($stageDirAbs, $candidateDir)")
             && rel.Contains("Join-Path $candidateDir $sumsName"), "release.ps1：整套生成后一次交付到新目录，保留已有候选");

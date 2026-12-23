@@ -202,6 +202,7 @@ public sealed partial class IslandWindow
     private void RepositionForCue()
     {
         _lastRgn = null;
+        _lastSysRgn = null;
         if (!_layered) Height = WinH;
         PlaceOnScreen();
         Kick();

@@ -126,7 +126,6 @@ public sealed partial class IslandWindow
         RebuildCompact();
         if (_mode == Mode.Expanded) RebuildExpanded(source: "dpi"); else _expDirty = true;
         ApplyFrame();
-        FollowShadow(restack: true);
     }
 
     private void SetupScreen()
@@ -364,6 +363,9 @@ public sealed partial class IslandWindow
         // 严格模式切入隐藏时：绝不允许旧的音量/亮度/锁键浮窗或提词器阻止隐藏。
         bool strictEntering = hide && settings.Mode == AutoHideMode.Strict;
         if (_toolKind == ToolKind.Cue && !inHideList && !_manualHide && !strictEntering) hide = false;
+        // 用户手动打开的意见反馈/评价卡片正在填写：场景自动隐藏（全屏、普通窗口遮挡）不要中途把它收走；
+        // 手动隐藏与程序隐藏名单仍优先。
+        if (_toolKind == ToolKind.Feedback && !_manualHide && !inHideList) hide = false;
         if (OsdActive && sceneHide && !strictEntering
             && AutoHideDecisionEngine.CanWake(settings, isHidden: true, manualHide: _manualHide,
                 _osd == OsdKind.Brightness ? WakeSource.BrightnessOsd : _osd == OsdKind.Lock ? WakeSource.LockOsd : WakeSource.VolumeOsd))
@@ -389,7 +391,6 @@ public sealed partial class IslandWindow
         if (hide != _hidden)
         {
             _hidden = hide;
-            if (hide) HideShadowSurface();
             if (SceneSamplerForTest == null)
             {
                 var why = decision.Reason switch
@@ -584,7 +585,6 @@ public sealed partial class IslandWindow
     {
         if (_hwnd == IntPtr.Zero || SnapshotMode) return;
         SetWindowPos(_hwnd, new IntPtr(-1) /*HWND_TOPMOST*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200 /*NOSIZE|NOMOVE|NOACTIVATE|NOOWNERZORDER*/);
-        FollowShadow(restack: true);
         _sys?.Below();
     }
 
@@ -642,7 +642,6 @@ public sealed partial class IslandWindow
         _movingTo = true;
         try { SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
         finally { _movingTo = false; }
-        FollowShadow();
     }
 
     private string ProcName(IntPtr h)

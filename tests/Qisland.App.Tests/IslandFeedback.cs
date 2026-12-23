@@ -76,19 +76,21 @@ internal static class IslandFeedback
             bool trayClosed = false;
             tray.Closed += (_, _) => trayClosed = true;
             Put("_hidden", true);
+            Put("_manualHide", true);
             entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(!trayClosed && Get("_toolSheet") == null && ((TextBlock)tray.FindName("FeedbackAvailability")).Visibility == Visibility.Visible,
-                "a hidden island leaves the explanation in the existing tray");
-            Put("_hidden", false);
+                "a manually hidden island leaves the explanation in the tray");
+            Put("_manualHide", false);
+            Put("_hidden", true);
             entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert(trayClosed && Get("_toolSheet") is StackPanel && !island.IsVisible &&
-                app.Windows.OfType<Window>().All(w => !w.IsVisible), "real menu click opens the inline note, no modal");
-            var unsent = Control<TextBox>("Note");
-            unsent.Text = "不要发";
-            var oldClose = Control<Button>("Close");
-            oldClose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert(Get("_toolSheet") == null && unsent.Text == "" && !unsent.IsUndoEnabled, "mouse dismissal wipes editor and undo");
-            Call("SetMode", Call("DesiredRestMode"));
+            Assert(trayClosed && Get("_toolSheet") is StackPanel && Get("_hidden") is false &&
+                app.Windows.OfType<Window>().All(w => !w.IsVisible), "tray feedback wakes a scene-hidden island and opens the shared rating card inline");
+            Assert(Nodes(Body()).OfType<TextBox>().Any(c => AutomationProperties.GetAutomationId(c) == "Qisland.Rating.Note"),
+                "tray 意见反馈 opens the same RatingCard as settings and invites");
+            Nodes(Body()).OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "Qisland.Rating.Close")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(Get("_toolSheet") == null, "shared card closes from tray entry");
+            Put("_hidden", false);
             var launches = 0;
             bool Fake(FeedbackDraft draft)
             {
@@ -98,6 +100,13 @@ internal static class IslandFeedback
                 if (launches == 2) throw new InvalidOperationException("fake client failure");
                 return launches == 3;
             }
+            Assert(island.OpenFeedbackFromTray(Fake) == null, "mail fallback note still opens from the card's mail action");
+            var unsent = Control<TextBox>("Note");
+            unsent.Text = "不要发";
+            var oldClose = Control<Button>("Close");
+            oldClose.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(Get("_toolSheet") == null && unsent.Text == "" && !unsent.IsUndoEnabled, "mouse dismissal wipes editor and undo");
+            Call("SetMode", Call("DesiredRestMode"));
 
             Put("_hidden", true);
             Assert(island.OpenFeedbackFromTray(Fake) != null && Get("_toolSheet") == null && launches == 0, "hidden island stays hidden");

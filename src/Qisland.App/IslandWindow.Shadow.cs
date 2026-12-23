@@ -1,7 +1,5 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using Qisland.Core;
@@ -10,13 +8,9 @@ namespace Qisland.App;
 
 public sealed partial class IslandWindow
 {
-    private const int SwHide = 0, SwShowNoActivate = 4;
     private readonly Canvas _shadowHost = new() { Width = WinW, Height = WinH, IsHitTestVisible = false };
     private readonly Path[] _ambientShadow = new Path[IslandShadow.AmbientContours];
     private readonly Path[] _contactShadow = new Path[IslandShadow.ContactContours];
-    private HwndSource? _shadowSurface;
-    private (int X, int Y, int W, int H)? _shadowBounds;
-    private bool _shadowShown;
 
     private void BuildShadow()
     {
@@ -39,88 +33,47 @@ public sealed partial class IslandWindow
         }
     }
 
+    // 阴影画在岛窗口最底层，不另开「逐像素透明」的分层窗口：那种窗口由 WPF 软件合成、更新经 UI 线程回投，
+    // 弹簧一快就跟不上，旧阴影洞和旧轮廓会留在新胶囊后面（看起来像另一个窗口没跟着动）。
+    // 放进同一棵视觉树后，阴影和胶囊同一帧提交给 DWM，形状逐帧一致；窗口区域罩住阴影包络（见 UpdateHitRegion）。
     private void SetupShadowSurface()
     {
-        if (SnapshotMode) { _root.Children.Insert(0, _shadowHost); return; }
-        if (!Native.GetWindowRect(_hwnd, out var rect)) return;
-        var window = new HwndSourceParameters("Qisland shadow")
-        {
-            WindowStyle = unchecked((int)0x80000000), // WS_POPUP
-            ExtendedWindowStyle = Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT | 0x8,
-            UsesPerPixelOpacity = true,
-            PositionX = rect.Left, PositionY = rect.Top,
-            Width = 1, Height = 1,
-        };
-        try { _shadowSurface = new HwndSource(window); }
-        catch (System.ComponentModel.Win32Exception) { return; }
         _shadowHost.RenderTransform = _rootShift;
-        _shadowSurface.RootVisual = new Canvas { Children = { _shadowHost }, IsHitTestVisible = false };
-        IsVisibleChanged += (_, _) => RefreshShadowSurface();
-        StateChanged += (_, _) => RefreshShadowSurface();
-        Closed += (_, _) => { HideShadowSurface(); _shadowSurface?.Dispose(); _shadowSurface = null; };
+        _root.Children.Insert(0, _shadowHost);
     }
 
-    private void RefreshShadowSurface() =>
-        UpdateIslandShadow(_pillGeo.Rect, _pillGeo.RadiusX, Math.Clamp(_expOp.Value, 0, 1), _root.Opacity);
-
-    private void HideShadowSurface()
+    // 胶囊几何换新实例，并把所有引用它的元素（壳体、高光、裁剪、阴影排除区）一起换掉：
+    // 只改同一个 RectangleGeometry 的属性时，WPF 脏区按新外沿算，旧轮廓的外弧不会被擦掉。
+    private void SetPillGeometry(Rect shell, double radius)
     {
-        if (!_shadowShown || _shadowSurface is not { } shadow) return;
-        ShowWindow(shadow.Handle, SwHide);
-        _shadowShown = false;
-    }
-
-    private void FollowShadow(bool restack = false)
-    {
-        if (!_shadowShown || _shadowSurface is not { } shadow || !Native.GetWindowRect(_hwnd, out var rect)) return;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        // 顶部窗口收起后可能变矮，阴影画布仍保留展开所需的空间。
-        var side = (int)Math.Ceiling(IslandShadow.AmbientSpread * dpi.DpiScaleX);
-        var bounds = (rect.Left - side, rect.Top, (int)Math.Ceiling(WinW * dpi.DpiScaleX) + 2 * side,
-            (int)Math.Ceiling((WinH + IslandShadow.BottomExtent) * dpi.DpiScaleY));
-        var left = side / dpi.DpiScaleX;
-        if (Canvas.GetLeft(_shadowHost) != left) Canvas.SetLeft(_shadowHost, left);
-        var sameBounds = _shadowBounds == bounds;
-        if (!restack && sameBounds) return;
-        var flags = 0x0010u | 0x0200u; // NOACTIVATE | NOOWNERZORDER
-        if (sameBounds) flags |= 0x0001u | 0x0002u; // NOSIZE | NOMOVE
-        if (SetWindowPos(shadow.Handle, _hwnd, bounds.Item1, bounds.Item2, bounds.Item3, bounds.Item4, flags))
-            _shadowBounds = bounds;
-    }
-
-    private void ApplyShadowCaptureHide()
-    {
-        if (_shadowSurface is { } shadow)
-            SetWindowDisplayAffinity(shadow.Handle, SystemGlass.ExcludeFromCapture || _glassRender == GlassRender.Capture ? 0x11u : 0u);
+        _pillGeo = new RectangleGeometry(shell, radius, radius);
+        _pill.Data = _pillGeo;
+        _sheen.Data = _pillGeo;
+        _specHost.Clip = _pillGeo;
+        _glass.Host.Clip = _pillGeo;
+        _shadowHost.Clip = new CombinedGeometry(GeometryCombineMode.Exclude,
+            new RectangleGeometry(new Rect(-WinW, -WinH, WinW * 3, WinH * 3)), _pillGeo);
     }
 
     private void UpdateIslandShadow(Rect shell, double radius, double progress, double opacity)
     {
-        if (!SnapshotMode && _shadowSurface == null) return;
-        var suppressForAnimation = Perf.NoShadow && _animating;
+        // 动画期间不画阴影（Perf.NoShadow 原本只是排查开关，实测这是唯一能保证零残留的方式：
+        // 阴影层 18 条轮廓每帧随弹簧换几何，WPF 增量呈现会在旧轮廓外沿留下细弧残影；
+        // 胶囊本体换新几何后已干净，阴影留到停稳那一帧以最终形状一次性出现）。
+        var suppressForAnimation = _animating;
         var visible = SnapshotMode
             ? !suppressForAnimation
-            : !shell.IsEmpty && ShouldShowIslandShadow(IsVisible, WindowState, _hidden, opacity, suppressForAnimation);
-        if (SnapshotMode)
-        {
-            var visibility = visible ? Visibility.Visible : Visibility.Hidden;
-            if (_shadowHost.Visibility != visibility) _shadowHost.Visibility = visibility;
-        }
-        else if (!visible) HideShadowSurface();
+            : ShouldShowIslandShadow(IsVisible, WindowState, _hidden, opacity, suppressForAnimation);
+        var visibility = visible ? Visibility.Visible : Visibility.Hidden;
+        if (_shadowHost.Visibility != visibility) _shadowHost.Visibility = visibility;
 
         var ambient = IslandShadow.Ambient(progress);
         var collapseAmbient = !_animating && _mode != Mode.Expanded && ambient.ALight == 0;
         if (visible || collapseAmbient) ApplyIslandShadowBand(_ambientShadow, shell, radius, ambient, collapseAmbient);
         if (!visible) return;
 
-        if (_shadowHost.Opacity != opacity) _shadowHost.Opacity = opacity;
+        // 整层随 _root.Opacity 一起淡入淡出；单独再乘一次会变成平方。
         ApplyIslandShadowBand(_contactShadow, shell, radius, IslandShadow.Contact(progress), collapse: false);
-        if (!_shadowShown && _shadowSurface is { } shadow)
-        {
-            ShowWindow(shadow.Handle, SwShowNoActivate);
-            _shadowShown = true;
-            FollowShadow(restack: true);
-        }
     }
 
     internal static bool ShouldShowIslandShadow(bool islandVisible, WindowState state, bool hidden,
@@ -139,16 +92,14 @@ public sealed partial class IslandWindow
             if (fill.Opacity != opacity) fill.Opacity = opacity;
             if (spec.ALight == 0) continue;
 
-            var geometry = (RectangleGeometry)path.Data;
             var (spread, drop) = DesignMetrics.ShadowLayer(i, spec);
             var rect = new Rect(shell.X - spread, shell.Y - spread + drop,
                 shell.Width + 2 * spread, shell.Height + 2 * spread);
-            if (geometry.Rect != rect) geometry.Rect = rect;
             var corner = radius + spread;
-            if (geometry.RadiusX != corner) geometry.RadiusX = corner;
-            if (geometry.RadiusY != corner) geometry.RadiusY = corner;
+            // 换一份新几何，不原地改 Rect：原地改的几何在 WPF 增量呈现（脏区重绘）里旧外沿不算「受损区域」，
+            // 弹簧收缩时上一帧的影子会留在屏幕上（看起来像另一个框没跟着缩）。新 Data 会让旧包围盒一起进脏区。
+            if (path.Data is RectangleGeometry geometry && geometry.Rect == rect && geometry.RadiusX == corner && geometry.RadiusY == corner) continue;
+            path.Data = new RectangleGeometry(rect, corner, corner);
         }
     }
-
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
 }

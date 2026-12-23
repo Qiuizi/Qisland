@@ -498,6 +498,8 @@ internal static class Program
         {
             island.SettleNow();
             island.UpdateLayout();
+            // 胶囊几何每帧换新实例（脏区重绘需要），布局后重新取当前实例。
+            shell = Field<RectangleGeometry>("_pillGeo");
         }
 
         (double Left, double Right) Bounds(FrameworkElement item)
@@ -531,6 +533,7 @@ internal static class Program
                 if (frame == 0)
                     Assert(spring.Value > Math.Min(from, to) && spring.Value < Math.Max(from, to), "第一帧经过中间宽度");
             }
+            shell = Field<RectangleGeometry>("_pillGeo");
             Assert(!Field<bool>("_animating") && shell.Rect.Width == to, $"形变停稳在 {to} DIP");
         }
 
@@ -889,15 +892,15 @@ internal static class Program
         Assert(!Visible(opacity: 0.009) && Visible(opacity: 0.01), "阴影显隐使用 0.01 透明度阈值");
         Assert(!Visible(suppressForAnimation: true), "NoShadow 动画期间隐藏阴影");
 
-        var geometry = new RectangleGeometry();
         var fill = new SolidColorBrush(Colors.Black) { Opacity = 0 };
-        var path = new System.Windows.Shapes.Path { Data = geometry, Fill = fill };
+        var path = new System.Windows.Shapes.Path { Fill = fill };
         var shell = new Rect(10, 20, 120, 32);
         IslandWindow.ApplyIslandShadowBand([path], shell, 16, IslandShadow.Ambient(0), collapse: true);
         Assert(path.Visibility == Visibility.Collapsed && fill.Opacity == 0, "停稳收起时折叠零透明度环境影");
 
         var expanded = IslandShadow.Ambient(1);
         IslandWindow.ApplyIslandShadowBand([path], shell, 16, expanded, collapse: false);
+        var geometry = (RectangleGeometry)path.Data!;
         Assert(path.Visibility == Visibility.Visible && fill.Opacity > 0 && !geometry.Rect.IsEmpty,
             "展开时恢复环境影轮廓和浓度");
         // 冻结后，即使写入相同值也会抛异常，可捕捉静态帧的冗余属性写入。

@@ -13,6 +13,9 @@ namespace Qisland.App;
 /// 模糊由 DWM 自己做：不截屏、不在本进程里算模糊、不往 WPF 里贴图；停稳后什么都不跑。
 /// 合成器跑在单独的后台线程（专用 DispatcherQueue）：每帧的合成提交不占 WPF 的 UI 线程，
 /// UI 线程只把最新的形状记下来、投递一次（没处理完的不重复投递）。
+/// 胶囊与边缘带的坐标都放在 _motion 容器里（原点 = 胶囊左上角），所有裁剪共用同一份局部几何，
+/// 每帧只改几何 Size/CornerRadius 与容器位移；边缘折射带只在停稳帧整组放下并显示，
+/// 动画期间只保留 30% 磨砂的胶囊本体，避免每帧挪 20 条窄条把 UI 合成拖慢。
 /// 岛的着色、高光、描边和文字仍由上层 WPF 画。
 /// </summary>
 internal sealed class SystemGlass : IDisposable
@@ -38,6 +41,10 @@ internal sealed class SystemGlass : IDisposable
     private Compositor? _comp;
     private DesktopWindowTarget? _target;
     private ContainerVisual? _root;
+    // 胶囊坐标都在 _motion 的局部坐标里（原点 = 胶囊左上角）：几何只改 Size/CornerRadius，
+    // 位移改 _motion.Offset；所有裁剪共用同一份局部几何，不再每帧改 21 个 Clip.Offset。
+    private ContainerVisual? _motion;
+    private ContainerVisual? _bandsRoot;
     private SpriteVisual? _pill;
     // 液态玻璃的边缘折射带：宿主背景模糊不能进遮罩画刷（系统报参数错误），所以用几圈「贴边的窄条」叠出来：
     // 每圈四条（上下左右），宽度递增、各自半透明，越靠外沿叠得越厚 → 外沿磨砂、往里渐清，中间通透。窄条都套胶囊的圆角裁剪。
@@ -49,9 +56,14 @@ internal sealed class SystemGlass : IDisposable
     private CompositionRoundedRectangleGeometry? _geo;
     private bool _shown;
     private volatile bool _solid, _dark;
+    // 边缘折射带只在停稳时整组显示并定位：动画每帧挪 20 条窄条在 DWM 合成里太贵，
+    // 动画期间只留 30% 磨砂的胶囊本体（几何与位置仍逐帧同步），停稳当帧再补上边缘带。
+    private bool _bandsSettled;
     private (float x, float y, float w, float h, float r, float o, float sx, float sy) _last = (-1, -1, -1, -1, -1, -1, -1, -1);
+    private (float x, float y, float w, float h, float r, float o, float sx, float sy) _applied = (-1, -1, -1, -1, -1, -1, -1, -1);
     private readonly object _gate = new();
     private (float x, float y, float w, float h, float r, float o, float sx, float sy) _want;
+    private bool _wantAnim;
     private bool _pending;
     public bool Ok { get; private set; }
 
@@ -116,12 +128,17 @@ internal sealed class SystemGlass : IDisposable
         finally { Marshal.Release(interop); }
         _root = _comp.CreateContainerVisual();
         _target.Root = _root;
+        _motion = _comp.CreateContainerVisual();
+        _root.Children.InsertAtTop(_motion);
         _pill = _comp.CreateSpriteVisual();
         _geo = _comp.CreateRoundedRectangleGeometry();
         _pill.Clip = _comp.CreateGeometricClip(_geo);
-        _root.Children.InsertAtTop(_pill);
+        _motion.Children.InsertAtTop(_pill);
         try
         {
+            _bandsRoot = _comp.CreateContainerVisual();
+            _bandsRoot.IsVisible = false;
+            _motion.Children.InsertAtTop(_bandsRoot);
             foreach (var (_, op) in Rings)
                 for (var side = 0; side < 4; side++)
                 {
@@ -129,7 +146,7 @@ internal sealed class SystemGlass : IDisposable
                     b.Clip = _comp.CreateGeometricClip(_geo);
                     b.Opacity = op;
                     b.IsVisible = false;
-                    _root.Children.InsertAtTop(b);
+                    _bandsRoot.Children.InsertAtTop(b);
                     _bands.Add(b);
                 }
         }
@@ -148,12 +165,11 @@ internal sealed class SystemGlass : IDisposable
 
     private bool _brushSet;
 
-    /// <summary>一条边缘窄条：精灵放在那块，胶囊圆角裁剪（几何在窗口坐标里）按反向偏移对齐。</summary>
+    /// <summary>一条边缘窄条（_motion 局部坐标，原点为胶囊左上角）：精灵放在那块，裁剪共用局部胶囊几何。</summary>
     private static void Place(SpriteVisual b, float x, float y, float w, float h)
     {
         b.Offset = new Vector3(x, y, 0);
         b.Size = new Vector2(Math.Max(0, w), Math.Max(0, h));
-        if (b.Clip is CompositionGeometricClip c) c.Offset = new Vector2(-x, -y);
     }
 
     /// <summary>液态玻璃：中间只留三成磨砂，模糊集中在边缘一圈（折射带）；磨砂玻璃：整块模糊。</summary>
@@ -177,9 +193,9 @@ internal sealed class SystemGlass : IDisposable
                 {
                     var blur = _comp.CreateHostBackdropBrush();
                     foreach (var b in _bands) b.Brush = blur;
-                    _last = (-1, -1, -1, -1, -1, -1, -1, -1);
                 }
-                foreach (var b in _bands) b.IsVisible = liquid;
+                UpdateBandVisibility();
+                if (liquid && _bandsSettled) PlaceBands(_applied);
             }
             catch (Exception ex)
             {
@@ -193,21 +209,22 @@ internal sealed class SystemGlass : IDisposable
     }
 
     /// <summary>
-    /// 每帧（ApplyFrame）调：胶囊在岛窗口里的位置大小（物理像素）、整体透明度、藏起时的平移。
+    /// 每帧（ApplyFrame）在 UI 线程调：胶囊在岛窗口里的位置大小（物理像素）、整体透明度、藏起时的平移、是否在动画中。
     /// 和上一帧一样就不碰合成；看不见时把底板窗口藏掉，DWM 不再为它合成模糊。
     /// </summary>
-    public void Update(double x, double y, double w, double h, double r, double opacity, double shiftX, double shiftY)
+    public void Update(double x, double y, double w, double h, double r, double opacity, double shiftX, double shiftY, bool animating)
     {
-        if (!Ok || _geo == null || _pill == null || _root == null) return;
+        if (!Ok || _geo == null || _pill == null || _motion == null || _root == null) return;
         var visible = opacity > 0.01 && w > 1 && h > 1;
         Show(visible);
         if (!visible) return;
         var k = ((float)x, (float)y, (float)w, (float)h, (float)r, (float)Math.Round(opacity, 3), (float)shiftX, (float)shiftY);
-        if (k == _last) return;
+        if (k == _last && animating == _wantAnim) return;
         _last = k;
         lock (_gate)
         {
             _want = k;
+            _wantAnim = animating;
             if (_pending) return; // 合成线程还没取走上一份：只换成最新的，不再投递
             _pending = true;
         }
@@ -217,25 +234,57 @@ internal sealed class SystemGlass : IDisposable
     /// <summary>合成线程：取最新形状写进视觉（同一批里提交给 DWM）。</summary>
     private void Apply()
     {
-        (float, float, float, float, float, float, float, float) k;
-        lock (_gate) { k = _want; _pending = false; }
-        if (_geo == null || _pill == null || _root == null) return;
-        _geo.Offset = new Vector2(k.Item1, k.Item2);
-        _geo.Size = new Vector2(k.Item3, k.Item4);
-        _geo.CornerRadius = new Vector2(k.Item5, k.Item5);
-        _pill.Size = new Vector2(k.Item1 + k.Item3 + 2, k.Item2 + k.Item4 + 2);
-        if (_liquid && _bands.Count == Rings.Length * 4)
-            for (var i = 0; i < Rings.Length; i++)
-            {
-                var t = Math.Min(Rings[i].px, Math.Min(k.Item3, k.Item4) / 2);
-                var (x, y, w, h) = (k.Item1, k.Item2, k.Item3, k.Item4);
-                Place(_bands[i * 4 + 0], x, y, w, t);             // 上
-                Place(_bands[i * 4 + 1], x, y + h - t, w, t);     // 下
-                Place(_bands[i * 4 + 2], x, y + t, t, h - 2 * t); // 左
-                Place(_bands[i * 4 + 3], x + w - t, y + t, t, h - 2 * t); // 右
-            }
-        _root.Opacity = k.Item6;
-        _root.Offset = new Vector3(k.Item7, k.Item8, 0);
+        (float x, float y, float w, float h, float r, float o, float sx, float sy) k;
+        bool anim;
+        lock (_gate) { k = _want; anim = _wantAnim; _pending = false; }
+        if (_geo == null || _pill == null || _motion == null || _root == null) return;
+        _applied = k;
+        ApplyGeom(k);
+        if (anim)
+        {
+            if (_bandsSettled) { _bandsSettled = false; UpdateBandVisibility(); }
+        }
+        else
+        {
+            _bandsSettled = true;
+            PlaceBands(k);
+            UpdateBandVisibility();
+        }
+    }
+
+    /// <summary>把最新形状写进视觉：几何只改局部 Size/CornerRadius，位移交给 _motion 容器。</summary>
+    private void ApplyGeom((float x, float y, float w, float h, float r, float o, float sx, float sy) k)
+    {
+        if (_geo == null || _pill == null || _motion == null || _root == null) return;
+        _geo.Offset = new Vector2(0, 0);
+        _geo.Size = new Vector2(Math.Max(0, k.w), Math.Max(0, k.h));
+        _geo.CornerRadius = new Vector2(k.r, k.r);
+        _motion.Offset = new Vector3(k.x, k.y, 0);
+        _pill.Size = new Vector2(k.w + 2, k.h + 2);
+        _root.Opacity = k.o;
+        _root.Offset = new Vector3(k.sx, k.sy, 0);
+    }
+
+    /// <summary>把五圈边缘折射带贴到当前胶囊四边（_motion 局部坐标）。</summary>
+    private void PlaceBands((float x, float y, float w, float h, float r, float o, float sx, float sy) k)
+    {
+        if (_bands.Count != Rings.Length * 4) return;
+        for (var i = 0; i < Rings.Length; i++)
+        {
+            var t = Math.Min(Rings[i].px, Math.Min(k.w, k.h) / 2);
+            Place(_bands[i * 4 + 0], 0, 0, k.w, t);                 // 上
+            Place(_bands[i * 4 + 1], 0, k.h - t, k.w, t);           // 下
+            Place(_bands[i * 4 + 2], 0, t, t, k.h - 2 * t);         // 左
+            Place(_bands[i * 4 + 3], k.w - t, t, t, k.h - 2 * t);   // 右
+        }
+    }
+
+    private void UpdateBandVisibility()
+    {
+        var on = _liquid && !_solid && _bandsSettled && !_edgeFailed && _bands.Count == Rings.Length * 4;
+        if (_bandsRoot != null) _bandsRoot.IsVisible = on;
+        if (!on || _bands.Count == 0) return;
+        foreach (var b in _bands) if (!b.IsVisible) b.IsVisible = true;
     }
 
     public void Show(bool on)
@@ -263,8 +312,7 @@ internal sealed class SystemGlass : IDisposable
     private bool _locked;
 
     /// <summary>
-    /// 岛的穿透锁定：底板本来就回 HTTRANSPARENT，但那只对同线程有效，别的程序照样被它挡住；
-    /// 锁定时加上 WS_EX_LAYERED（它已有 WS_EX_TRANSPARENT），系统命中测试才会跳过它。合成视觉照常画，模糊不受影响。
+    /// 岛的穿透锁定：底板本来就回 HTTRANSPARENT，但那只对同线程有效，别的程序照样被它挡住；锁定时加上 WS_EX_LAYERED（它已有 WS_EX_TRANSPARENT），系统命中测试才会跳过它。合成视觉照常画，模糊不受影响。
     /// </summary>
     public void SetClickLock(bool on)
     {
@@ -305,7 +353,7 @@ internal sealed class SystemGlass : IDisposable
         void Free()
         {
             try { if (_target != null) { _target.Root = null; _target.Dispose(); } } catch { }
-            _target = null; _pill = null; _bands.Clear(); _geo = null; _root = null;
+            _target = null; _pill = null; _bands.Clear(); _geo = null; _motion = null; _bandsRoot = null; _root = null;
             try { _comp?.Dispose(); } catch { }
             _comp = null;
         }

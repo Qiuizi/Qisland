@@ -37,9 +37,11 @@ public sealed partial class IslandWindow : Window
     private readonly bool _layered;
 
     private readonly Canvas _root = new() { Width = WinW, Height = WinH };
-    // 胶囊、阴影都是 Path + RectangleGeometry：每帧只改几何参数，只触发重绘，不触发布局
-    private readonly RectangleGeometry _pillGeo = new();
-    private readonly RectangleGeometry _rimGeo = new();
+    // 胶囊、阴影都是 Path + RectangleGeometry：每帧只改几何参数，只触发重绘，不触发布局。
+    // 几何每帧换新实例而不是原地改 Rect：原地修改时 WPF 增量呈现只按新外沿算脏区，
+    // 弹簧收缩后上一帧留下的外沿弧线不会被重绘，屏幕上就挂着旧胶囊的边（旧构建实测有残弧）。
+    private RectangleGeometry _pillGeo = new();
+    private RectangleGeometry _rimGeo = new();
     private static Brush ShellFill => Theme.Current == Theme.Look.Dark && Theme.Pack?.Background == null ? Brushes.Black : Theme.Pill;
     private readonly Path _pill = new() { Fill = ShellFill };
     private static readonly Brush ShellRim = Theme.Freeze(new LinearGradientBrush(
@@ -47,7 +49,7 @@ public sealed partial class IslandWindow : Window
     private readonly Path _rim = new() { Stroke = ShellRim, IsHitTestVisible = false };
     private readonly Path _sheen = new() { IsHitTestVisible = false };
     // 液态玻璃：内圈斜面亮边 + 一团随弹簧晃的镜面高光（其它外观隐藏）
-    private readonly RectangleGeometry _innerRimGeo = new();
+    private RectangleGeometry _innerRimGeo = new();
     private readonly Path _innerRim = new() { StrokeThickness = 1.2, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly System.Windows.Shapes.Ellipse _spec = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly TranslateTransform _specShift = new();
@@ -78,7 +80,7 @@ public sealed partial class IslandWindow : Window
         Stats.Count("dwmDropped", (int)(b.dropped - a.dropped));
         Stats.Count("dwmMissed", (int)(b.missed - a.missed));
     }
-    private readonly RectangleGeometry _clip = new();
+    private RectangleGeometry _clip = new();
     private readonly Grid _idle = new(), _compact = new(), _expanded = new();
     private readonly Border _bubble = new() { Background = ShellFill, Width = CompactH, Height = CompactH, CornerRadius = new CornerRadius(CompactH / 2) };
     private readonly TranslateTransform _rootShift = new();
@@ -223,7 +225,7 @@ public sealed partial class IslandWindow : Window
         }
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreferencesChanged;
-        LocationChanged += (_, _) => { _sys?.Follow(); FollowShadow(); };
+        LocationChanged += (_, _) => _sys?.Follow();
         SizeChanged += (_, _) => _sys?.Follow();
         Closed += (_, _) =>
         {
@@ -627,7 +629,6 @@ public sealed partial class IslandWindow : Window
         }
         if (_animating) return;
         _animating = true;
-        if (Perf.NoShadow) HideShadowSurface();
         _lastRender = TimeSpan.Zero;
         CompositionTarget.Rendering += OnRendering;
         StartPacer();
@@ -697,24 +698,24 @@ public sealed partial class IslandWindow : Window
         var shapeP = Math.Clamp(_expOp.Value, 0, 1);
 
         var shell = new Rect(left, top, w, h);
-        if (_pillGeo.Rect != shell) _pillGeo.Rect = shell;
-        if (_pillGeo.RadiusX != r) _pillGeo.RadiusX = r;
-        if (_pillGeo.RadiusY != r) _pillGeo.RadiusY = r;
+        if (_pillGeo.Rect != shell || _pillGeo.RadiusX != r) SetPillGeometry(shell, r);
         // 内容层按「顶部居中」排版，整体平移到胶囊实际位置（侧边停靠时贴边、竖直居中）
         var cl = (WinW - w) / 2;
-        _clip.Rect = new Rect(cl, TopGap, w, h);
-        _clip.RadiusX = _clip.RadiusY = r;
+        var contentClip = new Rect(cl, TopGap, w, h);
+        if (_clip.Rect != contentClip || _clip.RadiusX != r) { _clip = new RectangleGeometry(contentClip, r, r); _content.Clip = _clip; }
         _dockShift.X = left - cl; _dockShift.Y = top - TopGap;
         var pixel = 1 / VisualTreeHelper.GetDpi(this).PixelsPerDip;
         _rim.StrokeThickness = pixel;
         _rim.Opacity = 0.8 + 0.2 * shapeP;
-        _rimGeo.Rect = new Rect(left + pixel / 2, top + pixel / 2, w - pixel, h - pixel);
-        _rimGeo.RadiusX = _rimGeo.RadiusY = IslandLayout.InnerRadius(r, pixel / 2);
+        var rimRect = new Rect(left + pixel / 2, top + pixel / 2, Math.Max(0, w - pixel), Math.Max(0, h - pixel));
+        var rimRadius = IslandLayout.InnerRadius(r, pixel / 2);
+        if (_rimGeo.Rect != rimRect || _rimGeo.RadiusX != rimRadius) { _rimGeo = new RectangleGeometry(rimRect, rimRadius, rimRadius); _rim.Data = _rimGeo; }
         if (_innerRim.Visibility == Visibility.Visible)
         {
             // 内圈亮边离外沿 2.5 DIP；高光在左上，形变时按弹簧离目标的偏差晃一下（停稳就回原位，不跑循环）
-            _innerRimGeo.Rect = new Rect(left + 2.5, top + 2.5, Math.Max(0, w - 5), Math.Max(0, h - 5));
-            _innerRimGeo.RadiusX = _innerRimGeo.RadiusY = Math.Max(0, r - 2.5);
+            var innerRect = new Rect(left + 2.5, top + 2.5, Math.Max(0, w - 5), Math.Max(0, h - 5));
+            var innerRadius = Math.Max(0, r - 2.5);
+            if (_innerRimGeo.Rect != innerRect || _innerRimGeo.RadiusX != innerRadius) { _innerRimGeo = new RectangleGeometry(innerRect, innerRadius, innerRadius); _innerRim.Data = _innerRimGeo; }
             var sw = Math.Min(w * 0.55, 220); var sh = Math.Min(h * 0.9, 90);
             _spec.Width = sw; _spec.Height = sh;
             Canvas.SetLeft(_spec, left + w * 0.06); Canvas.SetTop(_spec, top - sh * 0.38);
@@ -737,11 +738,11 @@ public sealed partial class IslandWindow : Window
         if (_rootShift.X != shiftX) _rootShift.X = shiftX;
         if (_rootShift.Y != shiftY) _rootShift.Y = shiftY;
         UpdateIslandShadow(shell, r, shapeP, SnapshotMode ? 1 : opacity);
-        UpdateHitRegion(shell, r, bo, show);
+        UpdateHitRegion(shell, r, shapeP, bo, show);
         if (_sysOn && _sys != null)
         {
             var s = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            _sys.Update(left * s, top * s, w * s, h * s, r * s, show, _rootShift.X * s, _rootShift.Y * s);
+            _sys.Update(left * s, top * s, w * s, h * s, r * s, show, _rootShift.X * s, _rootShift.Y * s, _animating);
         }
     }
 
@@ -803,13 +804,12 @@ public sealed partial class IslandWindow : Window
             else { _sys.SetSolid(want == GlassRender.SystemSolid, !SystemLook.AppsLight); _sys.SetLiquid(Theme.IsLiquid); }
         }
         if (!sys) _sys?.Show(false);
-        if (sys && !_sysOn) _lastRgn = null;   // 底板刚打开：下一帧把当前区域也套给它
+        if (sys && !_sysOn) { _lastRgn = null; _lastSysRgn = null; }   // 底板刚打开：下一帧把当前区域也套给它
         _sysOn = sys;
         _glass.Enable(_hwnd, want == GlassRender.Capture);
         _glass.Host.Opacity = Theme.IsLiquid ? 0.4 : 1; // 液态玻璃：截屏模糊只透出四成，中间更通透
         if (want != _glassRender) App.Log($"玻璃背景: {want}（设置 {GlassPref.Serialize(GlassModePref)}，系统 {Environment.OSVersion.Version.Build}，透明效果 {(SystemLook.TransparencyOn ? "开" : "关")}）");
         _glassRender = want;
-        ApplyShadowCaptureHide();
     }
 
     /// <summary>托盘 / 设置里换玻璃背景做法。</summary>
@@ -843,8 +843,9 @@ public sealed partial class IslandWindow : Window
 
     private (IslandRegion Body, IslandRegion? Bubble)? _lastRgn;
 
-    // 非分层岛靠窗口区域把点击还给桌面。这个区域还会硬裁画面，必须保留圆弧边缘的部分覆盖像素。
-    private void UpdateHitRegion(Rect shell, double radius, double bubbleOp, double show)
+    // 非分层岛靠窗口区域把点击还给桌面。这个区域还会硬裁画面：阴影现在画在窗口里，
+    // 所以区域取「胶囊 + 软影外沿包络」（圆角同步外扩），软影和圆弧边缘的覆盖像素都保留。
+    private void UpdateHitRegion(Rect shell, double radius, double shapeP, double bubbleOp, double show)
     {
         if (_hwnd == IntPtr.Zero || SnapshotMode) return;
         var dpi = VisualTreeHelper.GetDpi(this);
@@ -856,28 +857,46 @@ public sealed partial class IslandWindow : Window
             r * dpi.DpiScaleX, r * dpi.DpiScaleY);
         var visible = show >= 0.02 || _show.Target > 0.5;
         var diameter = CompactH * _bubbleScale.ScaleX;
-        var key = (Body: visible ? Shape(shell, radius) : default,
+        var (spread, drop) = IslandShadow.Hull(shapeP);
+        var hull = new Rect(shell.X - spread, shell.Y - spread + drop, shell.Width + 2 * spread, shell.Height + 2 * spread);
+        var tight = (Body: visible ? Shape(hull, radius + spread) : default,
             Bubble: visible && bubbleOp > 0.01
                 ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
-        if (visible && !Side) FitHeight(Math.Max(key.Body.Bottom, key.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
-        if (key == _lastRgn) return;
-        Stats.Count("rgn");
-
-        // 传空句柄会移除整个裁剪；创建失败时保留旧区域，设置成功后句柄才归系统。
-        var region = key.Body.CreateRegion(key.Bubble);
-        if (region == IntPtr.Zero) return;
-        if (Native.SetWindowRgn(_hwnd, region, false) == 0)
+        // 动画期间区域固定为整窗矩形：每帧调 SetWindowRgn 会让 DWM 在重设裁剪时留下上一帧轮廓弧。
+        // 停稳后收回到「胶囊 + 软影包络」。底板窗口始终按胶囊本体裁剪，动画中格子不会把它露出成整块方形。
+        var key = _animating
+            ? (Body: Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0), Bubble: (IslandRegion?)null)
+            : tight;
+        if (visible && !Side) FitHeight(Math.Max(tight.Body.Bottom, tight.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
+        if (key != _lastRgn)
         {
-            Native.DeleteObject(region);
-            return;
+            Stats.Count("rgn");
+            // 传空句柄会移除整个裁剪；创建失败时保留旧区域，设置成功后句柄才归系统。
+            var region = key.Body.CreateRegion(key.Bubble);
+            if (region != IntPtr.Zero)
+            {
+                if (Native.SetWindowRgn(_hwnd, region, false) != 0) _lastRgn = key;
+                else Native.DeleteObject(region);
+            }
         }
-        // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；两个窗口各要一份相同区域。
-        // 若其中一个失败，不能命中旧缓存；下一次绘制再试，不启动轮询。
-        _lastRgn = null;
-        if (_sysOn && (_sys == null || !_sys.SetRegion(key.Body.CreateRegion(key.Bubble)))) return;
-        _lastRgn = key;
+        // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；按胶囊本体裁剪并逐帧跟随，不跟整窗矩形走。
+        if (_sysOn && _sys != null)
+        {
+            // 动画中同样固定为整窗（和岛窗口一致）：逐帧 SetWindowRgn 底板会让重设窗口区域与同步合成互相等待。
+            // 底板画面本身由合成视觉的胶囊裁剪决定，透明角落只在动画期间短暂可命中，停稳即收回胶囊本体。
+            var bodyKey = _animating ? Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0) : Shape(shell, radius);
+            var pillKey = (Body: visible ? bodyKey : default, Bubble: _animating ? null : tight.Bubble);
+            if (pillKey != _lastSysRgn)
+            {
+                _lastSysRgn = null;
+                if (_sys.SetRegion(pillKey.Body.CreateRegion(pillKey.Bubble))) _lastSysRgn = pillKey;
+            }
+        }
+        else _lastSysRgn = null;
     }
+
+    private (IslandRegion Body, IslandRegion? Bubble)? _lastSysRgn;
 
     // 截图工具（PixPin、Snow Shot…）的「窗口识别」按窗口矩形框选，不看窗口区域：
     // 收起停稳后把窗口本身的高度收到岛 + 阴影那么高（左上角不动，内容不用挪，不会闪），
