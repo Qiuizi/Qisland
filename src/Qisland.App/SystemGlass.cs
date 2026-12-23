@@ -98,6 +98,7 @@ internal sealed class SystemGlass : IDisposable
             if (!done.Wait(3000)) throw new TimeoutException("合成线程没响应");
             if (err != null) throw err;
             Ok = true;
+            ApplyLayeredStyle();
             Follow();
             if (_locked) SetClickLock(true);
             if (ExcludeFromCapture) ApplyCaptureHide();
@@ -331,16 +332,23 @@ internal sealed class SystemGlass : IDisposable
         ApplyLayeredStyle();
     }
 
+    private bool _layeredOn;
+
+    /// <summary>
+    /// 底板窗口常驻 WS_EX_LAYERED | WS_EX_TRANSPARENT：命中测试永远跳过它（点击由上层岛窗口按真实圆角决定收或放），
+    /// 不再在动画开始/停稳时来回加减分层样式——动态切样式 + FRAMECHANGED 会让 DWM 用旧表面多合成一帧。
+    /// 合成视觉（模糊）在分层样式下照常显示。
+    /// </summary>
     private void ApplyLayeredStyle()
     {
-        if (!Ok || _hwnd == IntPtr.Zero) return;
-        var on = _locked || _hitPassthrough;
+        if (!Ok || _hwnd == IntPtr.Zero || _layeredOn) return;
         var ex = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
-        var want = on ? ex | Native.WS_EX_LAYERED : ex & ~(long)Native.WS_EX_LAYERED;
+        var want = ex | Native.WS_EX_LAYERED;
         if (want != ex) Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(want));
-        if (on) SetLayeredWindowAttributes(_hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
+        SetLayeredWindowAttributes(_hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
         // 样式变了要让 DWM 重新取一次画面（不挪不改大小不激活）
         SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 /*NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED*/);
+        _layeredOn = true;
     }
 
     /// <summary>「截图录屏时隐藏」：底板也一起排除，不然截图里会留一块没有岛的模糊。</summary>

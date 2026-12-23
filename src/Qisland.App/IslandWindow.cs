@@ -108,6 +108,9 @@ public sealed partial class IslandWindow : Window
     private DateTime _lastTopUpdated;
     private IntPtr _hwnd;
     private readonly DispatcherTimer _poll = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
+    // 主窗一直分层，透明角落靠 WS_EX_TRANSPARENT 跨进程放行；这个轻量节拍只按真实光标位置维护这一位。
+    // 和 Poll 分开：几何固定、没有悬停逻辑要跑时也必须继续工作（探针停掉 Poll 固定几何时也不受影响）。
+    private readonly DispatcherTimer _hitSync = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
     private string _clockText = "";
     private WeatherSnapshot? _weather;
@@ -212,11 +215,12 @@ public sealed partial class IslandWindow : Window
             foreach (var src in new[] { "wechat", "qq", "music", "qqmusic", "codex", "deepseek-harness", "doubao", "trae", "workbuddy", "info-station", "spotify", "kugou", "kuwo", "potplayer", "applemusic", "foobar" })
                 AppIcons.Warm(src);
         _poll.Tick += (_, _) => Poll();
+        _hitSync.Tick += (_, _) => SyncClickThroughFromCursor();
         _tick.Tick += (_, _) => OnSecond();
         SourceInitialized += (_, _) => SetupHwnd();
         SetupPages();
         SetupMotion();
-        Loaded += (_, _) => { App.Log($"render tier {RenderCapability.Tier >> 16}, layered={_layered}"); PlaceOnScreen(); OnSecond(); RebuildIdle(); ApplyFrame(); _poll.Start(); _tick.Start(); };
+        Loaded += (_, _) => { App.Log($"render tier {RenderCapability.Tier >> 16}, layered={_layered}"); PlaceOnScreen(); OnSecond(); RebuildIdle(); ApplyFrame(); _poll.Start(); _hitSync.Start(); _tick.Start(); };
         void OnDisplaysChanged(object? _, EventArgs args) => WhenOpen(PlaceOnScreen);
         void OnPreferencesChanged(object? _, Microsoft.Win32.UserPreferenceChangedEventArgs e)
         {
@@ -226,7 +230,12 @@ public sealed partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreferencesChanged;
         LocationChanged += (_, _) => _sys?.Follow();
-        SizeChanged += (_, _) => _sys?.Follow();
+        SizeChanged += (_, e) =>
+        {
+            _sys?.Follow();
+            // 窗口从收起的小高度变回整高：DWM/WPF 可能沿用旧表面，强制整窗重绘，避免首帧露出上一次展开的残片。
+            if (e.NewSize.Height > e.PreviousSize.Height + 0.5 && !SnapshotMode) _root.InvalidateVisual();
+        };
         Closed += (_, _) =>
         {
             _windowClosed = true;
@@ -236,6 +245,8 @@ public sealed partial class IslandWindow : Window
             _store.Changed -= QueueStoreRefresh;
             _storeRefresh?.Abort();
             _poll.Stop();
+            _hitSync.Stop();
+            _fitShrinkTimer?.Stop();
             _tick.Stop();
             _dpiTimer.Stop();
             _gestureEnd?.Stop();
@@ -352,6 +363,11 @@ public sealed partial class IslandWindow : Window
         SetupClickLock();
         if (!SnapshotMode) RegisterParking();
         if (_layered) return;
+        // 主窗从显示起一直保持 WS_EX_LAYERED + LWA_ALPHA(255)：点击穿透由 WS_EX_TRANSPARENT 按真实圆角形体
+        // 逐帧 / 按光标维护（跨进程生效）。不再在动画、穿透锁定、停稳时临时加减分层样式——运行时切换分层会让
+        // DWM 先用旧表面合成一帧，出现「小胶囊叠着上一次的宽框」的残帧（4871621 复验 real-stretch 第 2168 帧）。
+        Native.SetExStyle(_hwnd, Native.WS_EX_LAYERED, true);
+        SetLayeredWindowAttributes(_hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
 
         var src = HwndSource.FromHwnd(_hwnd);
         if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
@@ -527,22 +543,26 @@ public sealed partial class IslandWindow : Window
         var dpi = VisualTreeHelper.GetDpi(this);
         var x = (p.X / dpi.DpiScaleX) - Left;
         var y = (p.Y / dpi.DpiScaleY) - Top;
+        // 点击穿透只看真实圆角形体（圆角胶囊 + 可见气泡）；先按它维护穿透位，再算带容差的悬停范围。
+        SyncClickThrough(x, y);
         var (pillLeft, pillTop) = Origin(_w.Value, _h.Value);
-        // 极简小条很细：判定范围放宽一点，好够着
+        // 极简小条很细：悬停容差放宽一点，好够着。容差只管胀大 / 悬停展开，不让透明区域挡点击
         var slop = Minimal && _mode == Mode.Idle ? 10 : 6;
         var side = ActiveDock != DockSide.Top;
-        var inPill = side
-            ? x >= (Dock == DockSide.Left ? 0 : pillLeft - slop) && x <= (Dock == DockSide.Right ? WinW : pillLeft + _w.Value + slop) && y >= pillTop - slop && y <= pillTop + _h.Value + slop
-            : x >= pillLeft - slop && x <= pillLeft + _w.Value + slop && y >= 0 && y <= TopGap + _h.Value + slop;
-        var bx = pillLeft + _w.Value + 8;
-        var inBubble = _bubble.Opacity > 0.5 && x >= bx && x <= bx + CompactH && y >= TopGap && y <= TopGap + CompactH;
-        var inside = !_hidden && !ClickLocked && (inPill || inBubble);   // 穿透锁定时整座岛都当不在
-
-        if (inside == _clickThrough)
+        var (gx, gy) = (x - _rootShift.X, y - _rootShift.Y);
+        var pill = _pillGeo.Rect;
+        var inPill = pill.Width > 1 && pill.Height > 1
+                     && IslandHit.InHoverRoundedRect(gx, gy, pill.X, pill.Y, pill.Width, pill.Height, _pillGeo.RadiusX, slop);
+        var inBubble = false;
+        if (_bubble.Opacity > 0.5)
         {
-            _clickThrough = !inside;
-            Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+            var diameter = CompactH * _bubbleScale.ScaleX;
+            var bx = _bubbleShift.X;
+            var by = TopGap + (CompactH - diameter) / 2;
+            inBubble = IslandHit.InCircle(gx, gy, bx + diameter / 2, by + diameter / 2, diameter / 2 + slop);
         }
+        var onShape = !_clickThrough;                                   // 指针落在真实形体上（SyncClickThrough 刚算过）
+        var inside = !_hidden && !ClickLocked && (inPill || inBubble);   // 悬停触发的容差范围；穿透锁定时整座岛都当不在
 
         var now = DateTime.Now;
 
@@ -580,8 +600,9 @@ public sealed partial class IslandWindow : Window
             if (_hoverSince == DateTime.MaxValue) _hoverSince = now;
             _outsideSince = DateTime.MinValue;
             _edgeSummoned = false;
-            // 收起的岛：指针停稳一下才展开（擦过去不展开）；已经展开的岛照常
-            SetSwell(_mode != Mode.Expanded && !buttons);
+            // 收起的岛：指针停稳一下才展开（擦过去不展开）；已经展开的岛照常。
+            // 胀大只给真正踩在形体上的指针：只蹭到容差边 / 软影的指针不能把胶囊“涨到”自己脚下再吃掉点击
+            SetSwell(onShape && _mode != Mode.Expanded && !buttons);
             if (_mode != Mode.Expanded && _hoverGate.Update(!buttons, dipX, dipY, now)) { _hoverGate.Reset(); SetMode(Mode.Expanded); }
         }
         else
@@ -600,23 +621,44 @@ public sealed partial class IslandWindow : Window
         if ((int)_poll.Interval.TotalMilliseconds != want) _poll.Interval = TimeSpan.FromMilliseconds(want);
     }
 
-    // 动画期间主窗临时分层后，穿透位要在每一帧按光标是否落在胶囊上同步一次：
-    // 光标在胶囊内必须关闭 TRANSPARENT 才能接住点击（不必等 16ms 的 Poll 轮询），
-    // 光标离开胶囊就立刻恢复穿透，让透明角落的点击还给下层窗口。
-    private void SyncAnimationHitTest()
+    /// <summary>
+    /// 光标是否踩在真实可点击形体上（圆角胶囊本体 + 可见的圆形气泡），窗口内 DIP 坐标。
+    /// Poll、逐帧同步和 _hitSync 都用这一份判定；软影、容差、窗口矩形都不算。
+    /// </summary>
+    private bool PointHitsIsland(double x, double y)
     {
-        if (_hwnd == IntPtr.Zero || ClickLocked || !Native.GetCursorPos(out var p)) return;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        var x = (p.X / dpi.DpiScaleX) - Left;
-        var y = (p.Y / dpi.DpiScaleY) - Top;
-        var r = _pillGeo.Rect;
-        const double slop = 6;
-        var inside = r.Width > 1 && x >= r.Left - slop && x <= r.Right + slop && y >= r.Top - slop && y <= r.Bottom + slop;
-        if (inside == _clickThrough)
+        if (_hidden || ClickLocked) return false;
+        var (gx, gy) = (x - _rootShift.X, y - _rootShift.Y);   // _pillGeo / 气泡在 _root 坐标里，显隐滑动由 _rootShift 平移
+        var pill = _pillGeo.Rect;
+        if (IslandHit.InRoundedRect(gx, gy, pill.X, pill.Y, pill.Width, pill.Height, _pillGeo.RadiusX)) return true;
+        if (_bubble.Opacity > 0.5)
         {
-            _clickThrough = !inside;
-            Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+            var diameter = CompactH * _bubbleScale.ScaleX;
+            var bx = _bubbleShift.X;
+            var by = TopGap + (CompactH - diameter) / 2;
+            return IslandHit.InCircle(gx, gy, bx + diameter / 2, by + diameter / 2, diameter / 2);
         }
+        return false;
+    }
+
+    /// <summary>
+    /// 按真实圆角形状维护 WS_EX_TRANSPARENT（主窗一直分层，这一位跨进程生效）：
+    /// 光标在形体上 → 关穿透，接住点击（不必等 16 ms 的 Poll）；光标在圆角外沿 / 软影 / 窗口空白 → 立刻恢复穿透。
+    /// </summary>
+    private void SyncClickThrough(double x, double y)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var inside = PointHitsIsland(x, y);
+        if (inside == !_clickThrough) return;
+        _clickThrough = !inside;
+        Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+    }
+
+    private void SyncClickThroughFromCursor()
+    {
+        if (_hwnd == IntPtr.Zero || !Native.GetCursorPos(out var p)) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        SyncClickThrough((p.X / dpi.DpiScaleX) - Left, (p.Y / dpi.DpiScaleY) - Top);
     }
 
     // ───────────────────────────── 动画 ─────────────────────────────
@@ -649,6 +691,8 @@ public sealed partial class IslandWindow : Window
         if (_animating) return;
         _animating = true;
         _lastRender = TimeSpan.Zero;
+        // 动画首帧整窗重绘一遍：之前停稳时留下的表面只覆盖了胶囊附近，不整窗清一次容易露出旧画面残片。
+        if (!_layered && !SnapshotMode) _root.InvalidateVisual();
         CompositionTarget.Rendering += OnRendering;
         StartPacer();
     }
@@ -823,7 +867,7 @@ public sealed partial class IslandWindow : Window
             else { _sys.SetSolid(want == GlassRender.SystemSolid, !SystemLook.AppsLight); _sys.SetLiquid(Theme.IsLiquid); }
         }
         if (!sys) _sys?.Show(false);
-        if (sys && !_sysOn) { _lastRgn = null; _lastSysRgn = null; }   // 底板刚打开：下一帧把当前区域也套给它
+        if (sys && !_sysOn) { _lastSysRgn = null; }   // 底板刚打开：下一帧把当前区域也套给它
         _sysOn = sys;
         _glass.Enable(_hwnd, want == GlassRender.Capture);
         _glass.Host.Opacity = Theme.IsLiquid ? 0.4 : 1; // 液态玻璃：截屏模糊只透出四成，中间更通透
@@ -860,7 +904,7 @@ public sealed partial class IslandWindow : Window
         return new Rect(gx - 8, gy - 4, w, h);
     }
 
-    private (IslandRegion Body, IslandRegion? Bubble)? _lastRgn;
+    // 主窗区域恒为整窗，见 UpdateHitRegion 里关于旧表面残留的说明。
 
     // 非分层岛靠窗口区域把点击还给桌面。这个区域还会硬裁画面：阴影现在画在窗口里，
     // 所以区域取「胶囊 + 软影外沿包络」（圆角同步外扩），软影和圆弧边缘的覆盖像素都保留。
@@ -886,31 +930,13 @@ public sealed partial class IslandWindow : Window
             Bubble: visible && bubbleOp > 0.01
                 ? (IslandRegion?)Shape(new Rect(_bubbleShift.X, TopGap + (CompactH - diameter) / 2, diameter, diameter), diameter / 2)
                 : null);
-        // 动画期间区域固定为整窗矩形：每帧调 SetWindowRgn 会让 DWM/WPF 在重设裁剪时保留旧帧，留下上一帧轮廓。
-        // 透明角落的点击穿透改由主窗临时 WS_EX_LAYERED + Poll 维护的 WS_EX_TRANSPARENT 完成（见 ApplyAnimationLayered），
-        // 停稳后再收回到「胶囊 + 软影包络」并撤回分层样式。
-        if (_animating)
-        {
-            ApplyAnimationLayered(true);
-            SyncAnimationHitTest();
-        }
-        var key = _animating
-            ? (Body: Shape(new Rect(-_rootShift.X, -_rootShift.Y, WinW, WinH), 0), Bubble: (IslandRegion?)null)
-            : tight;
+        // 主窗不使用 SetWindowRgn（保持系统默认的整窗区域）。运行时在「动画→整窗 / 停稳→胶囊+软影包络」之间
+        // 来回改窗口区域，会在区域重新放大时把之前被区域挡住的旧表面像素露出来：小胶囊旁边叠着上一次展开的
+        // 宽框残片、或下一次展开的头几帧露出上一次展开的顶部（rework-4871621 复验帧 2168 及 r3 四个外观录像）。
+        // 画面裁剪由 _pillGeo / _content.Clip / 阴影排除几何各自负责；点击穿透由 WS_EX_TRANSPARENT 按真实
+        // 圆角形体维护（见 SyncClickThrough），都不依赖窗口区域。
+        if (_animating) SyncClickThroughFromCursor();
         if (visible && !Side) FitHeight(Math.Max(tight.Body.Bottom, tight.Bubble?.Bottom ?? 0), dpi.DpiScaleY);
-        if (key != _lastRgn)
-        {
-            Stats.Count("rgn");
-            // 传空句柄会移除整个裁剪；创建失败时保留旧区域，设置成功后句柄才归系统。
-            var region = key.Body.CreateRegion(key.Bubble);
-            if (region != IntPtr.Zero)
-            {
-                if (Native.SetWindowRgn(_hwnd, region, false) != 0) _lastRgn = key;
-                else Native.DeleteObject(region);
-            }
-        }
-        // 停稳先收好最终区域，再撤掉动画分层样式，避免出现「整窗区域 + 非分层」的一瞬间挡住透明角落。
-        if (!_animating) ApplyAnimationLayered(false);
         // 底板对其它进程的窗口不能只靠 HTTRANSPARENT；停稳时按胶囊本体裁剪并逐帧跟随。
         // 动画期间底板保持整窗 region（避免裁剪它的合成视觉），同时整个窗口加上
         // WS_EX_LAYERED | WS_EX_TRANSPARENT：系统命中测试会直接跳过它，跨进程也不会挡住下层窗口。
@@ -946,10 +972,51 @@ public sealed partial class IslandWindow : Window
         double want;
         if (_mode == Mode.Expanded || _animating) want = need > cur ? WinH : cur;
         else want = Math.Min(WinH, need);
+        if (want < cur - 0.5)
+        {
+            // 变矮晚两帧再改窗口高度（尤其是强制停稳 SettleNow 从整高一下收到胶囊高）：
+            // 同一次调用里内容与 Height 一起变时，DWM 会先拿上一帧的旧表面按新高度裁着合成一帧，
+            // 露出上一次展开内容的残片。先让新内容在整高下呈现，再把窗口高度收回来。
+            _fitShrink = want;
+            _fitShrinkTimer ??= CreateFitShrinkTimer();
+            if (!_fitShrinkTimer.IsEnabled) _fitShrinkTimer.Start();
+            return;
+        }
+        CancelFitShrink();
         if (Math.Abs(want - cur) < 0.5) return;
+        ApplyFitHeight(want);
+    }
+
+    private double _fitShrink = -1;
+    private DispatcherTimer? _fitShrinkTimer;
+
+    private void CancelFitShrink()
+    {
+        _fitShrink = -1;
+        _fitShrinkTimer?.Stop();
+    }
+
+    private void ApplyFitHeight(double want)
+    {
+        var cur = Height;
         Height = want;
         Stats.Count("height");
         if (DebugHeight) { Native.GetWindowRect(_hwnd, out var r); App.Log($"window height {cur:0} → {want:0} DIP（实际 {r.Bottom - r.Top} px）"); }
+    }
+
+    private DispatcherTimer CreateFitShrinkTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Loaded) { Interval = TimeSpan.FromMilliseconds(45) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            var want = _fitShrink;
+            _fitShrink = -1;
+            if (want < 0 || SnapshotMode || _layered || _windowClosed) return;
+            if (_mode == Mode.Expanded || _animating) return;   // 这期间又展开了：保持整高，后面由 FitHeight 自己拉回
+            if (Height > want + 0.5) ApplyFitHeight(want);
+        };
+        return timer;
     }
     private static readonly bool DebugHeight = Environment.GetEnvironmentVariable("QISLAND_DEBUG") == "1" || System.IO.File.Exists(System.IO.Path.Combine(App.DataDir, "debug", "height"));
 

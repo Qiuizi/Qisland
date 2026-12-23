@@ -130,7 +130,6 @@ public sealed partial class IslandWindow
         if (sideChanged)
         {
             if (!SnapshotMode && !_layered) Height = WinH;   // 顶部收起时窗口高度会被收到岛那么高，侧边要整高
-            _lastRgn = null;
             _lastSysRgn = null;
             PlaceOnScreen();
         }

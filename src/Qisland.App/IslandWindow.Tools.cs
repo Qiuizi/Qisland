@@ -201,7 +201,6 @@ public sealed partial class IslandWindow
     // Camera mode temporarily uses the top edge. Do not persist a layout change.
     private void RepositionForCue()
     {
-        _lastRgn = null;
         _lastSysRgn = null;
         if (!_layered) Height = WinH;
         PlaceOnScreen();

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Windows.Media;
 using Qisland.Core;
 
 namespace Qisland.App;
@@ -63,60 +64,37 @@ public sealed partial class IslandWindow
         if (on) CancelRelay();
         if (on && _mode == Mode.Expanded) { _pinned = false; SetMode(DesiredRestMode()); }
         if (on) { _hoverGate.Reset(); _edgeGate.Reset(); SetSwell(false); }
-        if (!on) _clickThrough = false;
         ApplyClickLockStyle();
-        if (!on && _hwnd != IntPtr.Zero)
-        {
-            // 解锁后先把跨进程穿透样式收回（即使 ShowLock 的 OSD 动画还在跑）；
-            // 之后由 Poll 按鼠标是否在岛上重新维护，避免残留 TRANSPARENT 让胶囊点击漏到下层。
-            Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, false);
-        }
         App.Log($"点击穿透锁定：{(on ? "开" : "关")}（{from}）");
         ShowLock("点击穿透", on);
         ClickLockChanged?.Invoke();
     }
 
-    private bool _animLayered;
-
     /// <summary>
-    /// 动画期间主窗保持整窗区域（避免逐帧 SetWindowRgn 留下旧轮廓），临时加上 WS_EX_LAYERED，
-    /// 让 Poll 维护的 WS_EX_TRANSPARENT 能跨进程把透明角落的鼠标让给下层窗口；停稳后收回区域并撤掉样式。
+    /// 主窗从显示起一直分层（见 SetupHwnd），这里只维护 WS_EX_TRANSPARENT：
+    /// 锁定期间整岛穿透；解锁后立刻按「真实圆角形体 + 当前光标位置」重算（之后由 _hitSync / 逐帧同步 / Poll 接着维护）。
+    /// 不再临时加减 WS_EX_LAYERED、也不再发 SWP_FRAMECHANGED——运行时切换分层样式会让 DWM 先用旧表面合成一帧残影。
     /// </summary>
-    private void ApplyAnimationLayered(bool on)
-    {
-        if (_animLayered == on || _hwnd == IntPtr.Zero) return;
-        _animLayered = on;
-        ApplyClickLockStyle();
-    }
-
     private void ApplyClickLockStyle()
     {
-        var on = ClickLocked;
-        var layered = on || _animLayered;
-        if (on) _clickThrough = true;
-        // 先记录期望的穿透状态：WPF 处理分层样式变更时可能用缓存的旧扩展样式覆盖 TRANSPARENT，
-        // KeepLayered 会按 _clickThrough 把它改回来。
-        Native.SetExStyle(_hwnd, Native.WS_EX_LAYERED, layered);
-        if (layered)
+        if (_hwnd == IntPtr.Zero) return;
+        if (ClickLocked) _clickThrough = true;
+        else if (Native.GetCursorPos(out var p))
         {
-            // 分层窗口要先给一次不透明度，不然 DWM 认为还没内容、整块不画
-            SetLayeredWindowAttributes(_hwnd, 0, 255, 0x2 /*LWA_ALPHA*/);
-            Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+            var dpi = VisualTreeHelper.GetDpi(this);
+            _clickThrough = !PointHitsIsland((p.X / dpi.DpiScaleX) - Left, (p.Y / dpi.DpiScaleY) - Top);
         }
-        _sys?.SetClickLock(on);
-        // 摘掉 / 加上 LAYERED 后让 DWM 重新取一次画面（不挪不改大小不激活）
-        SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 /*NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED*/);
-        var ex = (long)Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE);
-        if (layered && (ex & Native.WS_EX_LAYERED) == 0) App.Log("点击穿透锁定：分层样式没加上，胶囊本身可能仍会挡鼠标");
+        Native.SetExStyle(_hwnd, Native.WS_EX_TRANSPARENT, _clickThrough);
+        _sys?.SetClickLock(ClickLocked);
     }
 
-    /// <summary>WndProc 里调用：穿透锁定 / 动画分层期间别让 WPF 把 WS_EX_LAYERED 摘掉。</summary>
+    /// <summary>WndProc 里调用：主窗一直分层，别让 WPF 缓存的旧扩展样式把 WS_EX_LAYERED / 穿透位覆盖掉。</summary>
     private bool KeepLayered(int msg, IntPtr wParam, IntPtr lParam)
     {
-        if (msg != 0x007C /*WM_STYLECHANGING*/ || wParam.ToInt64() != Native.GWL_EXSTYLE || !(ClickLocked || _animLayered)) return false;
+        if (msg != 0x007C /*WM_STYLECHANGING*/ || wParam.ToInt64() != Native.GWL_EXSTYLE) return false;
         var styleNew = Marshal.ReadInt32(lParam, 4);   // STYLESTRUCT { styleOld, styleNew }
         styleNew |= Native.WS_EX_LAYERED;
-        // 穿透位由 _clickThrough 决定（锁定=true，动画/解锁时按光标位置维护），不让 WPF 的旧缓存覆盖
+        // 穿透位由 _clickThrough 决定（锁定=true，其余按真实圆角形体 + 光标位置维护），不让 WPF 的旧缓存覆盖
         styleNew &= ~Native.WS_EX_TRANSPARENT;
         if (_clickThrough) styleNew |= Native.WS_EX_TRANSPARENT;
         Marshal.WriteInt32(lParam, 4, styleNew);

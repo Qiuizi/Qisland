@@ -78,6 +78,7 @@ internal static class Program
         if (args is ["--workbuddy-bind-lifecycle"]) return WorkBuddyBindingTests.Run(full: true);
         if (args is ["--split-530"]) return SplitTests.Run();
         if (args is ["--edge-530"]) return IslandEdges.Run();
+        if (args is ["--island-hit"]) return IslandHitTests.Run();
         if (args is ["--feedback-530"]) return IslandFeedback.Run();
         if (args is ["--island-rating"]) return IslandRating.Run();
         if (args is ["--rating-failure-ui"]) return RatingFailureUi.Run();
@@ -137,6 +138,7 @@ internal static class Program
         Run("Fluent controls: switch geometry and scrolling at 100–200% DPI", VerifyFluentControls);
         Run("Activity click: consumed snapshots, push warnings and dry-run jump plans", VerifyActivityClickIntegration);
         Run("Island layout: concentric cards and aligned notice text", VerifyIslandLayout);
+        Run("Island hit geometry: rounded capsule, bubble and hover tolerance", () => Assert(IslandHitTests.Run() == 0, "island hit geometry regression failed"));
         Run("Island weather: flat forecast layouts and theme colors", VerifyIslandWeather);
         Run("Island shadow: visibility and contour updates", VerifyIslandShadow);
         Run("Island store refresh and animation", VerifyIslandStoreRefresh);
