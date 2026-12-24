@@ -6,7 +6,7 @@
 
 **A lightweight, native Dynamic Island for Windows, built for developers and students.**
 
-![version](https://img.shields.io/badge/version-5.4.0-ff9f0a?style=flat-square)
+![version](https://img.shields.io/badge/version-5.5.0-ff9f0a?style=flat-square)
 ![platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0a84ff?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET%208-WPF-512bd4?style=flat-square)
 ![license](https://img.shields.io/github/license/Qiuizi/Qisland?style=flat-square&color=30d158)
@@ -24,14 +24,13 @@ Qisland turns a small capsule at the top of your screen into a status bar for th
 > The UI is in Chinese for now. Most labels are short and the screenshots below show what each card looks like.
 
 
-## What's new in 5.4.0
+## What's new in 5.5.0
 
-- **M3 synthetic stress boundaries:** After 50 synthetic 4K images, clearing history and waiting five minutes, private bytes rose by 10.6, 11.3 and 13.2 MiB across three runs, below the 50 MiB limit. Working set rose by 85.0, 85.3 and 87.8 MiB, including two shared mappings totaling about 63.3 MiB. The older fixture exceeded the private memory limit in some runs. Real Windows clipboard usage remains unverified.
-- **Memory and clipboard stability:** The 4K image encode queue keeps at most one encoding and one pending item with a bounded cache. Low-memory pauses discard unusable history entries and allow retrying the same image. Clearing history invalidates queued or debounced clipboard reads, so old entries cannot reappear or overwrite newer clipboard content. Idle and animation cleanup is reduced, but this is not a claim that every memory leak is eliminated.
-- **Portable start-on-login (standalone portable build only):** Optionally creates a Startup-folder shortcut for the current copy, off by default. It verifies the config/instance identity, shows "needs verification" and blocks automatic launch on conflicts or corruption, and re-checks the entry before repairing a moved path. Rollback only restores a verified snapshot and never overwrites another copy or the installed build's startup entry.
-- **Broader auto-hide:** Compatible-mode defaults are unchanged (hide on split windows; do not hide on ordinary maximized, near-fullscreen or small-window occlusion by default). Smart and strict modes add maximized, near-fullscreen, small-window occlusion, top-edge hover, volume/brightness/lock OSD and notification wake controls, while keeping manual hide, app lists, hotkey priority and multi-monitor settings. Strict mode blocks accidental wake-ups.
+- Open Feedback from the tray or Settings. Send a suggestion, a rating, or both. Click the same star again to clear the rating and keep your text.
+- Smoother sliding and resizing in Liquid Glass mode reduce lingering outlines and overlapping text. Clicks outside rounded corners pass through to the window below.
+- You choose when to send feedback. Please leave out passwords, keys and other sensitive information.
 
-[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.4.0) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.4.0/SHA256SUMS-5.4.0.txt)
+[Release notes (Chinese)](https://github.com/Qiuizi/Qisland/releases/tag/v5.5.0) · [SHA-256 checksums](https://github.com/Qiuizi/Qisland/releases/download/v5.5.0/SHA256SUMS-5.5.0.txt)
 
 ## Highlights
 
@@ -108,12 +107,12 @@ Windows 10 or 11 (x64). Pick one of the assets from the [latest release](https:/
 
 | File | For | Notes |
 |---|---|---|
-| `Qisland-5.4.0-full-x64.zip` | Most people | Bundles the .NET 8 runtime. Unzip and run `Qisland.exe`. About 87 MB |
-| `Qisland-5.4.0-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 10 MB; this is the asset used by the official updater |
-| `Qisland-5.4.0-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
-| `Qisland-5.4.0-portable-x64.zip` | Isolated standalone portable build | Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). Extract to a writable folder; configuration and data live in `PortableData` next to `Qisland.exe`, isolated from the regular app data folder, and this package is not used by the official updater |
+| `Qisland-5.5.0-full-x64.zip` | Most people | Bundles the .NET 8 runtime. Unzip and run `Qisland.exe`. About 87 MB |
+| `Qisland-5.5.0-win-x64.zip` | You already have the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | About 11 MB; this is the asset used by the official updater |
+| `Qisland-5.5.0-Setup.exe` | You prefer a regular installer | New in 5.0. Bundles the runtime, no admin rights, installs to `%LOCALAPPDATA%\Programs\Qisland` by default. About 61 MB |
+| `Qisland-5.5.0-portable-x64.zip` | Isolated standalone portable build | Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). Extract to a writable folder; configuration and data live in `PortableData` next to `Qisland.exe`, isolated from the regular app data folder, and this package is not used by the official updater |
 
-Extract a ZIP to a writable folder and run `Qisland.exe`. For a manual upgrade from 5.3.1 or earlier, quit the old copy, extract the new version to a new folder and keep the old folder. The official `win-x64` / `full-x64` ZIPs use the usual app data folder; only `portable-x64.zip` uses the `PortableData` folder next to the executable. Start-on-login is off by default in the standalone portable build and only manages its own Startup-folder shortcut; the regular build keeps its existing startup behavior. Both official ZIPs passed Windows 11 x64 regression checks; Setup is unsigned and has not been installed for testing, and in-app upgrades have not been tested end to end. See the [release notes](https://github.com/Qiuizi/Qisland/releases/tag/v5.4.0).
+Extract a ZIP to a writable folder and run `Qisland.exe`. For a manual upgrade from 5.3.1 or earlier, quit the old copy, extract the new version to a new folder and keep the old folder. The official `win-x64` / `full-x64` ZIPs use the usual app data folder; only `portable-x64.zip` uses the `PortableData` folder next to the executable. Start-on-login is off by default in the standalone portable build and only manages its own Startup-folder shortcut; the regular build keeps its existing startup behavior. Setup is unsigned and has not been installed for testing, and in-app upgrades have not been tested end to end. See the [release notes](https://github.com/Qiuizi/Qisland/releases/tag/v5.5.0).
 
 - Codex approval: open Settings → Integrations (`接入其他软件`) → Codex and turn on "approve Codex requests on the island", or run `scripts\install-codex-hooks.ps1`.
 - DeepSeek Harness: install [integrations/dsh-qisland-bridge](integrations/dsh-qisland-bridge).
