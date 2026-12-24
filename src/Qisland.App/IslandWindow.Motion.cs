@@ -153,13 +153,52 @@ public sealed partial class IslandWindow
         return span < 1 ? (_mode == Mode.Expanded ? 1 : 0) : MotionMath.Clamp01((h - _restH) / span);
     }
 
+    // 收起态交接的“当前可见层”归属：只有归属层可以显示/淡出；另一层只有在目标要求它出场、
+// 且归属层已淡到几乎看不见时才淡入。归属跨 Expanded 保持，因此动画中途切换目标或折返
+// 不会把已被遮住的层突然放出。停稳/强制归位时按弹簧终值重新确定归属。
+    private Mode? _restOwner = Mode.Idle;
+
     /// <summary>三层内容的透明度和缩放：展开时小岛内容放大淡出（像穿过去），展开内容在形体走到一半后才浮现，带一点模糊和缩放。</summary>
     private void ApplyLayers(double h)
     {
         // 收起态 Idle / Compact 接替时先让旧层淡到几乎不可见，再放出新层：两层文字同位置叠字会让
-        // 时间/星期与「点击穿透 / 已锁定 / 已解除」互相干扰。只串行化这两层的透明度，形体弹簧照常跑。
-        var idleOp = _idleOp.Value * (_mode == Mode.Idle ? IslandMotion.RestHandoffGate(_compactOp.Value) : 1);
-        var compactOp = _compactOp.Value * (_mode == Mode.Compact ? IslandMotion.RestHandoffGate(_idleOp.Value) : 1);
+        // 时间/星期与「点击穿透 / 已锁定 / 已解除」互相干扰。只串行化这两层的透明度，形体弹簧照常跑；
+        // 归属与目标解耦，Idle / Compact / Expanded 及动画中断、反向、快速切换都遵守同一套闸门。
+        var ri = _idleOp.Value;
+        var rc = _compactOp.Value;
+        double idleOp, compactOp;
+        if (!_animating)
+        {
+            idleOp = ri;
+            compactOp = rc;
+            _restOwner = ri > 0.04 ? Mode.Idle : rc > 0.04 ? Mode.Compact : null;
+        }
+        else
+        {
+            var targetIdle = _idleOp.Target >= 0.5;
+            var targetCompact = _compactOp.Target >= 0.5;
+            if (_restOwner == Mode.Idle && ri <= 0.0005 && targetCompact) _restOwner = Mode.Compact;
+            else if (_restOwner == Mode.Compact && rc <= 0.0005 && targetIdle) _restOwner = Mode.Idle;
+            else if (_restOwner == null)
+            {
+                if (targetIdle) _restOwner = Mode.Idle;
+                else if (targetCompact) _restOwner = Mode.Compact;
+            }
+            if (_restOwner == Mode.Idle)
+            {
+                idleOp = ri;
+                compactOp = targetCompact ? rc * IslandMotion.RestHandoffGate(ri) : 0;
+            }
+            else if (_restOwner == Mode.Compact)
+            {
+                compactOp = rc;
+                idleOp = targetIdle ? ri * IslandMotion.RestHandoffGate(rc) : 0;
+            }
+            else
+            {
+                idleOp = compactOp = 0;
+            }
+        }
         if (!_morphing)
         {
             Fade(IdleLayer, idleOp);
